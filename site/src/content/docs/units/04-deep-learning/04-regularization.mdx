@@ -1,0 +1,313 @@
+---
+title: Regularization
+description: How neural networks overfit, and the tools that change what they learn - weight decay and why AdamW decouples it, early stopping and its link to ridge regression, dropout and stochastic depth, label smoothing and mixup, and data augmentation - with a controlled comparison of all of them.
+sidebar:
+  label: 04.04 Regularization
+lesson:
+  id: '04.04'
+  hours: 4
+  accurateAsOf: '2026-12-17'
+  prereqs:
+    hard: ['04.01']
+    soft: ['01.08', '01.10', '03.01', '04.03']
+  subskills:
+    - Why neural networks can memorize their training data, and what regularization changes
+    - Weight decay as an L2 penalty and a Gaussian prior, and why AdamW decouples it from the gradient
+    - Early stopping, its relation to ridge regression, and validation loss versus validation accuracy
+    - Dropout, its expectation-preserving scaling, and its interpretation as adaptive ridge
+    - Stochastic depth (drop path) for residual networks
+    - Label smoothing and mixup, and what they do to confidence
+    - Data augmentation as a way to state invariances, and why it often beats generic regularizers
+---
+
+import TutorCheckpoint from '../../../../components/TutorCheckpoint.astro';
+import Lab from '../../../../components/Lab.astro';
+
+## Why this matters
+
+A network with enough parameters can fit almost any training set exactly, including one with random labels.
+Whether it then works on new data depends on more than the training loss: on the architecture, the optimizer, the data, and the many small choices that **regularize** training.
+Every training recipe in this course has these choices in it.
+A Llama pretraining run uses AdamW with weight decay 0.1 and no dropout; a vision transformer uses stochastic depth, heavy data augmentation, mixup, and label smoothing; a fine-tuning run often adds dropout back.
+This lesson explains what each of these does, derives the simple cases exactly, and then compares them all on one small problem, where the result is instructive: the regularizer that matches the structure of the task beats all the generic ones by a wide margin.
+
+Lesson 03.01 introduced ridge and lasso penalties for linear models, and lesson 01.10 discussed why classical generalization theory struggles with deep networks.
+This lesson is about the practical tools.
+
+**Buzzword decoder.**
+
+- **Regularization:** anything that changes which function training finds, beyond fitting the training data, usually to make it generalize better.
+- **Weight decay:** shrinking every weight toward zero by a small fraction at each step.
+- **AdamW:** Adam with weight decay applied directly to the weights rather than added to the gradient.
+- **Early stopping:** ending training at the point of best validation performance.
+- **Dropout:** randomly zeroing activations during training.
+- **Stochastic depth (drop path):** randomly skipping whole residual blocks during training.
+- **Label smoothing:** training against targets that put a little probability on every wrong class.
+- **Mixup:** training on weighted averages of pairs of examples and of their labels.
+- **Data augmentation:** training on transformed copies of the data (shifts, crops, flips) that should not change the label.
+
+## 1. Networks can memorize
+
+The lab's dataset makes the problem concrete.
+Each example is a 1-D signal of length 64: one of 8 class-specific bump shapes, placed at a random position, plus Gaussian noise.
+The label depends only on the shape, not on the position.
+We train a two-hidden-layer MLP with 256 units per layer (about 85,000 parameters) on 500 examples with Adam.
+
+On the true labels, the network reaches 100% training accuracy after 23 epochs.
+On **random** labels for the same 500 signals, it reaches 100% after 28 epochs, barely slower, and its validation accuracy is 0.138, chance level for 8 classes.
+The network has more than enough capacity to memorize the training set, so nothing about its size alone forces it to learn the real pattern.
+Zhang et al. (2017) showed the same for image classifiers on CIFAR-10, and lesson 01.10 discusses what this means for generalization theory.
+
+On the true labels, the same network reaches only 0.39 validation accuracy.
+It fits the training set perfectly and generalizes poorly: it has **overfit**.
+The tools below fall into four groups: penalties on the weights, stopping early, noise injected into training, and more (synthetic) training data.
+
+## 2. Weight decay
+
+The oldest regularizer adds an L2 penalty to the loss: minimize $L(w) + \frac\lambda2\lVert w \rVert^2$.
+As lesson 03.01 showed for ridge regression, this is the same as maximum a posteriori estimation with a Gaussian prior on the weights, and it shrinks the solution toward zero, most strongly in directions the data constrain weakly.
+
+With plain gradient descent, the penalty's gradient is $\lambda w$, and one step is
+
+$$
+w \leftarrow w - \eta\big(\nabla L(w) + \lambda w\big) = (1 - \eta\lambda)\,w - \eta\nabla L(w).
+$$
+
+So the L2 penalty is the same as multiplying every weight by $1 - \eta\lambda$ before each step, which is why it is called **weight decay**.
+
+As lesson 01.08 showed, the two are different with Adam.
+If the penalty is added to the loss, its gradient $\lambda w$ is divided by Adam's $\sqrt{\hat v}$ along with the rest of the gradient, so weights with a history of large gradients are barely decayed.
+**AdamW** (Loshchilov and Hutter, 2019) applies the decay directly to the weights, outside Adam's normalization, so that every weight shrinks at the same relative rate $\eta\lambda$.
+It is what essentially every transformer is trained with.
+In PyTorch, `torch.optim.Adam(weight_decay=...)` is the coupled version and `torch.optim.AdamW` the decoupled one.
+
+Two practical details:
+
+- With AdamW, typical values are $\lambda = 0.1$ for language-model pretraining and $0.05$ for vision transformers. Biases and the gains of normalization layers are usually excluded from decay.
+- The strength of a penalty depends on how the loss is scaled. Most code averages the loss over examples, so a fixed $\lambda$ corresponds to a Gaussian prior that gets tighter as the dataset grows: unlike a Bayesian prior, the penalty never fades as data accumulates (problem 1).
+- In a network with normalization layers, the weights feeding into a normalization are scale-invariant (lesson 04.03). For them, decay does not change the function at all; it only shrinks the weights' norm, which raises the effective learning rate. Much of what weight decay does in modern networks is this effect on the optimization, not a penalty on complexity.
+
+## 3. Early stopping
+
+The simplest regularizer is to stop training before the network has fit the noise.
+Hold out a validation set, evaluate after every epoch, and keep the weights from the best epoch.
+
+**Early stopping behaves like ridge.**
+For least squares with gradient descent from $w = 0$, the solution after $t$ steps of size $\eta$ multiplies the component of the least-squares solution along each eigendirection of $X^\top X$, with eigenvalue $s$, by $1 - (1 - \eta s)^t$.
+Ridge with penalty $\lambda$ multiplies it by $s/(s + \lambda)$.
+Both are near 1 for directions with large $s$ and near 0 for those with small $s$, and they match closely when $\lambda \approx 1/(\eta t)$ (problem 2).
+Training longer is like weakening the penalty.
+
+**Which validation metric?**
+Here is the baseline network's learning curve from the lab, on the validation set:
+
+| Epoch | Training accuracy | Validation accuracy | Validation loss |
+| --- | --- | --- | --- |
+| 1 | 0.178 | 0.127 | 2.07 |
+| 13 | 0.856 | 0.333 | 1.86 |
+| 26 | 1.000 | 0.379 | 2.26 |
+| 51 | 1.000 | 0.378 | 2.86 |
+| 150 | 1.000 | 0.386 | 3.63 |
+
+Validation loss is lowest at epoch 13 and then nearly doubles, while validation accuracy keeps creeping up.
+The two disagree because after the training set is fit, the network keeps making its predictions more confident.
+The 61% of validation examples it gets wrong are predicted wrongly with growing confidence, and each one contributes $-\log p_{\text{true}}$ to the loss, which grows without bound (problem 8).
+If you need accurate probabilities, stop on validation loss, or train on and then fix the confidence with temperature scaling (lesson 03.07).
+If you only need the argmax, stop on accuracy.
+
+## 4. Dropout and stochastic depth
+
+**Dropout** (Srivastava et al., 2014) zeroes each activation independently with probability $p$ during training.
+The surviving activations are divided by $1 - p$, so the expected value of every unit is unchanged:
+
+$$
+\tilde h = \frac{m\,h}{1 - p}, \qquad m \sim \text{Bernoulli}(1 - p), \qquad \mathbb E[\tilde h] = h.
+$$
+
+At evaluation, dropout is switched off and the network is used as is.
+This version, which scales during training rather than at test time, is called **inverted dropout** and is the one every library implements (problem 4).
+
+Why should random damage help?
+Two views:
+
+- **An ensemble.** Each dropout mask selects a subnetwork, and training with dropout trains all $2^n$ of them at once with shared weights. Using the full network at test time approximates averaging their predictions.
+- **Noise that discourages co-adaptation.** A unit cannot rely on any particular other unit being present, so the network spreads information across many units.
+
+For a linear model the effect can be computed exactly.
+With dropout on the inputs, the expected squared error is (problem 3)
+
+$$
+\mathbb E\,\big\lVert y - \tilde Xw \big\rVert^2 = \lVert y - Xw \rVert^2 + \frac p{1 - p}\sum_jw_j^2\lVert x_j \rVert^2,
+$$
+
+where $x_j$ is the $j$th column of $X$.
+Dropout is a ridge penalty, but with each weight's penalty scaled by its feature's size: ridge regression on standardized features.
+Wager, Wang, and Liang (2013) extended this to generalized linear models, where the penalty also adapts to the model's confidence on each example.
+The lab checks the formula by Monte Carlo.
+
+**Where dropout is used today.**
+Dropout was essential in the early 2010s, when networks were trained for many epochs on small datasets.
+Large language models are pretrained for about one pass over their data, where overfitting is not the main problem, and most recent ones use no dropout at all.
+It is still common in fine-tuning and in smaller models trained for many epochs.
+
+**Stochastic depth** (Huang et al., 2016) applies the same idea to residual networks: during training, each residual block's branch is skipped entirely with probability $p_\ell$, so the block computes just $x$ instead of $x + F(x)$.
+The kept branches are scaled by $1/(1 - p_\ell)$, the same as in dropout.
+The skip probability usually grows linearly with depth, so early blocks are almost always kept (problem 7).
+Training is cheaper, because skipped blocks need not be computed, and the network behaves like an ensemble of networks of different depths.
+In vision transformers, the per-example version, called **drop path**, is a standard ingredient.
+
+## 5. Noise on the targets: label smoothing and mixup
+
+Cross-entropy with a one-hot target is minimized only when the predicted probability of the true class is 1, which needs infinitely large logits.
+On a training set it can fit, the network keeps growing its logits, and its predictions become overconfident.
+
+**Label smoothing** (Szegedy et al., 2016) trains against the target
+
+$$
+t = (1 - \varepsilon)\,\text{one\_hot}(y) + \frac\varepsilon K\mathbf 1,
+$$
+
+which puts probability $\varepsilon/K$ on every class.
+The smoothed loss is minimized at finite logits, with the true class ahead of the others by $\log\big(1 + K(1 - \varepsilon)/\varepsilon\big)$ (problem 5).
+With $\varepsilon = 0.1$ and $K = 8$ that gap is about 4.3.
+Müller, Kornblith, and Hinton (2019) showed that label smoothing makes networks better calibrated and makes each class's representations cluster more tightly, but that it hurts the network as a teacher for distillation, because it erases the information about which wrong classes are similar.
+
+**Mixup** (Zhang et al., 2018) trains on convex combinations of pairs of examples:
+
+$$
+\tilde x = \lambda x_a + (1 - \lambda)x_b, \qquad \tilde t = \lambda t_a + (1 - \lambda)t_b, \qquad \lambda \sim \text{Beta}(\alpha, \alpha).
+$$
+
+It asks the network to behave linearly between training examples, which smooths its decision boundaries and lowers its confidence away from the data.
+Because cross-entropy is linear in the target, training on $\tilde t$ is the same as weighting two ordinary losses (problem 6).
+Mixup and its relative CutMix, which pastes a patch of one image onto another, are standard in image classification.
+
+## 6. Data augmentation
+
+The most effective regularizer, when it is available, is more data.
+**Data augmentation** creates it by applying transformations that should not change the label: random crops, flips, color changes, and rotations for images; time shifts, pitch changes, and noise for audio; back-translation and synonym replacement for text.
+
+Each transformation states an **invariance**: a fact about the task that the network would otherwise have to learn from examples.
+In the lab, the label does not depend on where the bump is, but an MLP has no way to know that: to the MLP, the same bump at position 10 and at position 40 are unrelated inputs, so it must learn each shape at each of the 64 positions from just 500 examples.
+Shifting every training signal by a random amount each time it is used shows it the shapes at every position.
+
+Augmentation and architecture are two ways of stating the same knowledge.
+A convolutional network (lesson 04.06) builds translation invariance into its structure, so it needs no shift augmentation to generalize across positions.
+Modern vision models with weaker built-in assumptions, such as vision transformers, depend more heavily on augmentation.
+
+## 7. What works on the lab's problem
+
+The lab trains the same MLP on the same 500 signals for 150 epochs with each regularizer, averaging three seeds.
+Confidence is the mean largest predicted probability on the validation set:
+
+| Training | Train acc. | Val. acc. | Confidence |
+| --- | --- | --- | --- |
+| Baseline | 1.000 | 0.388 | 0.807 |
+| Weight decay 0.1 | 1.000 | 0.387 | 0.783 |
+| Weight decay 1.0 | 1.000 | 0.388 | 0.681 |
+| Dropout 0.5 | 1.000 | 0.369 | 0.768 |
+| Label smoothing 0.1 | 1.000 | 0.374 | 0.465 |
+| Mixup, $\alpha = 0.4$ | 1.000 | 0.330 | 0.559 |
+| Random shifts | 0.899 | 0.845 | 0.840 |
+| Shifts, dropout 0.3, smoothing 0.1 | 0.871 | 0.808 | 0.605 |
+
+Reading the table:
+
+- None of the generic regularizers changes validation accuracy much. Weight decay, dropout, and label smoothing all land between 0.37 and 0.39, and mixup is worse. They cannot supply the one thing the network lacks: the knowledge that position does not matter.
+- Random shifts more than double the validation accuracy, from 0.39 to 0.85. The training accuracy drops below 1, which is a good sign: the network can no longer memorize.
+- The baseline is badly overconfident: its average confidence is 0.81 while it is right 39% of the time. Label smoothing brings the confidence down to 0.47, close to its accuracy, without improving the accuracy. The augmented network is well calibrated on its own (confidence 0.84, accuracy 0.85), because it does not overfit.
+- Adding dropout and smoothing on top of the shifts makes things slightly worse at this training length: with augmentation, the network is no longer overfitting, so more regularization only slows it down.
+
+The general lessons: regularize the way the task demands; check whether a model is overfitting before adding regularization; and measure confidence as well as accuracy.
+
+## Summary
+
+- Large networks can memorize random labels, so what they learn on real data depends on the training procedure, not on capacity alone.
+- Weight decay multiplies weights by $1 - \eta\lambda$ each step. With SGD it equals an L2 penalty; with Adam it does not, and AdamW's decoupled decay is the standard.
+- Early stopping acts like ridge with $\lambda \approx 1/(\eta t)$. Validation loss and accuracy can disagree, because overconfident mistakes inflate the loss.
+- Dropout zeroes units and rescales the rest by $1/(1 - p)$; for a linear model it is exactly ridge on standardized features. Stochastic depth drops whole residual branches.
+- Label smoothing caps the logit gap and lowers confidence; mixup trains on interpolated examples and labels.
+- Data augmentation states invariances of the task, and when it matches the task, it beats every generic regularizer.
+
+## Readings
+
+- **Required:** Goodfellow, Bengio, and Courville, [*Deep Learning*, chapter 7](https://www.deeplearningbook.org/contents/regularization.html), sections 7.1, 7.4, 7.8, and 7.12 (about 1.5 hours): parameter norm penalties, augmentation, early stopping (with the ridge equivalence), and dropout.
+- **Required:** Srivastava et al., ["Dropout: A Simple Way to Prevent Neural Networks from Overfitting"](https://jmlr.org/papers/v15/srivastava14a.html) (2014), sections 1-4 and 9 (about 45 minutes).
+- **Required:** Müller, Kornblith, and Hinton, ["When Does Label Smoothing Help?"](https://arxiv.org/abs/1906.02629) (2019), sections 1-4 (about 45 minutes): calibration, representation clusters, and why smoothing hurts distillation.
+- **Optional:** Zhang et al., ["mixup: Beyond Empirical Risk Minimization"](https://arxiv.org/abs/1710.09412) (2018): the method and its motivation as vicinal risk minimization.
+- **Optional:** Huang et al., ["Deep Networks with Stochastic Depth"](https://arxiv.org/abs/1603.09382) (2016), section 3.
+
+## Tutor checkpoint
+
+<TutorCheckpoint />
+
+## Problem set
+
+Write your answers in `workspace/problems/04.04.md`.
+[Solutions](/units/04-deep-learning/04-regularization-solutions/) are on a separate page.
+
+**Problem 1 (weight decay as a prior).**
+A classifier is trained on $n$ examples by minimizing $\frac1n\sum_{i=1}^n\ell_i(w) + \frac\lambda2\lVert w \rVert^2$, where $\ell_i$ is the negative log-likelihood of example $i$.
+Show that this is maximum a posteriori estimation with a Gaussian prior $\mathcal N(0, \sigma^2I)$, and find $\sigma^2$ in terms of $\lambda$ and $n$.
+If the dataset grows tenfold and $\lambda$ is kept fixed, what happens to the implied prior? How would you change $\lambda$ to keep the prior the same?
+
+**Problem 2 (early stopping as ridge).**
+For $L(w) = \frac12\lVert Xw - y \rVert^2$ with $X^\top X$ invertible, gradient descent from $w_0 = 0$ with step $\eta < 1/s_{\max}$, and $w^*$ the least-squares solution:
+(a) Show that $w_t = \big(I - (I - \eta X^\top X)^t\big)w^*$.
+(b) Compare its shrinkage of each eigendirection with that of ridge regression, and show that they roughly agree when $\lambda \approx 1/(\eta t)$.
+
+**Problem 3 (dropout as adaptive ridge).**
+Each entry of $X$ is independently multiplied by $m_{ij}/(1 - p)$ with $m_{ij} \sim \text{Bernoulli}(1 - p)$, giving $\tilde X$.
+Prove the formula for $\mathbb E\lVert y - \tilde Xw \rVert^2$ in section 4, and show that it is ridge regression after rescaling every column of $X$ to unit norm.
+
+**Problem 4 (inverted dropout).**
+Compute the mean and variance of a single inverted-dropout unit $\tilde h$.
+Explain why the evaluation-mode network, which uses $h$ itself, matches the training-time network in expectation for a linear layer but not exactly after a nonlinearity.
+Why do libraries scale during training rather than at test time?
+
+**Problem 5 (label smoothing).**
+For one example, find the logits that minimize cross-entropy against the smoothed target, up to an additive constant.
+Show that the gap between the true class and the others is $\log\big(1 + K(1 - \varepsilon)/\varepsilon\big)$, and compute it for $\varepsilon = 0.1$, $K = 8$.
+What happens to the logits under plain cross-entropy on a training set the network fits perfectly?
+
+**Problem 6 (mixup).**
+Show that cross-entropy against a mixed target $\lambda t_a + (1 - \lambda)t_b$ equals $\lambda\,\text{CE}(z, t_a) + (1 - \lambda)\,\text{CE}(z, t_b)$.
+Mixup made the lab's network worse. Suggest a reason, based on what a mixed signal looks like in this task.
+
+**Problem 7 (stochastic depth).**
+(a) Show that drop path leaves the expected output of a residual block unchanged.
+(b) With $L$ blocks and skip probabilities $p_\ell = \frac\ell Lp_L$, find the expected number of active blocks. Evaluate it for $L = 50$ and $p_L = 0.5$.
+
+**Problem 8 (loss versus accuracy).**
+In the lab's baseline, validation loss rises from 1.86 to 3.63 between epochs 13 and 150, while validation accuracy rises from 0.33 to 0.39.
+Explain how both can happen.
+Which epoch would you choose for a classifier judged by accuracy, and which for one whose probabilities feed a decision? Is there a way to get both?
+
+## Lab
+
+<Lab dir="04.04-regularization" compute="Laptop CPU" hours={2} />
+
+You will implement inverted dropout, drop path, label smoothing, random shifts, and mixup, check dropout's ridge equivalence by Monte Carlo, write a training loop that combines them, and use it to watch a network memorize random labels, to compare augmentation with generic regularizers, and to measure what label smoothing does to confidence.
+
+## Rabbit holes
+
+- **Dropout as Bayesian inference.**
+  Gal and Ghahramani (2016) interpreted dropout as approximate variational inference, so keeping dropout on at test time and averaging many forward passes gives an estimate of the model's uncertainty ("Monte Carlo dropout").
+- **Grokking.**
+  On small algorithmic tasks, networks with weight decay sometimes memorize first and then, thousands of epochs later, suddenly generalize (Power et al., 2022), which complicates the early-stopping picture.
+- **Learned augmentation policies.**
+  AutoAugment searched for augmentation policies with reinforcement learning; RandAugment showed that two random transformations at a tuned strength do about as well. Cutout and CutMix erase or replace image patches.
+- **Double descent and implicit regularization.**
+  Lesson 01.10 covers how test error can fall again as models grow past the point of fitting the training set, and how the optimizer itself biases which solution is found.
+- **Sharpness-aware minimization.**
+  SAM minimizes the worst-case loss in a small ball around the weights, preferring flat minima, and often improves generalization at twice the cost per step.
+
+## External resources
+
+All free:
+
+- [Dive into Deep Learning, "Weight Decay"](https://d2l.ai/chapter_linear-regression/weight-decay.html) and ["Dropout"](https://d2l.ai/chapter_multilayer-perceptrons/dropout.html): short chapters with runnable code for both.
+- [CS231n notes, "Neural Networks Part 2"](https://cs231n.github.io/neural-networks-2/): practical advice on L2, dropout, and their use in real training, from Stanford's vision course.
+- [Andrew Ng, "Dropout Regularization"](https://www.youtube.com/watch?v=D8PJAL-MZv8): a short explanation of inverted dropout, from the deeplearning.ai course.
+- [Simon Prince, *Understanding Deep Learning*](https://udlbook.github.io/udlbook/), chapter 9: a modern, well-illustrated treatment of regularization, including implicit regularization and augmentation.
+- [Wager, Wang, and Liang, "Dropout Training as Adaptive Regularization"](https://arxiv.org/abs/1307.1493): the full version of problem 3 for generalized linear models.

@@ -1,0 +1,130 @@
+---
+title: 'Solutions: Regularization'
+description: Worked solutions to the lesson 04.04 problem set.
+sidebar:
+  hidden: true
+---
+
+Solutions to the [lesson 04.04](/units/04-deep-learning/04-regularization/) problem set.
+Try each problem seriously before reading its solution; the point is the reasoning, not the answer.
+
+## Problem 1
+
+With prior $w \sim \mathcal N(0, \sigma^2I)$, the posterior satisfies
+
+$$
+-\log p(w \mid \text{data}) = \sum_{i=1}^n\ell_i(w) + \frac1{2\sigma^2}\lVert w \rVert^2 + \text{const}.
+$$
+
+Dividing by $n$ does not change the minimizer, and gives $\frac1n\sum_i\ell_i(w) + \frac1{2n\sigma^2}\lVert w \rVert^2$.
+This matches the training objective when $\lambda = 1/(n\sigma^2)$, that is, $\sigma^2 = 1/(n\lambda)$.
+
+If $n$ grows tenfold with $\lambda$ fixed, $\sigma^2$ shrinks tenfold: the implied prior becomes ten times tighter.
+In Bayesian inference the prior is fixed and its influence fades as data accumulates; with an averaged loss and a fixed $\lambda$, the penalty keeps the same weight relative to the data term no matter how much data there is.
+To keep the prior the same, scale $\lambda$ as $1/n$.
+In practice, $\lambda$ is tuned rather than derived from a prior, but this explains why values tuned on a small dataset are often too strong on a large one.
+
+## Problem 2
+
+(a) The gradient is $X^\top(Xw - y) = H(w - w^*)$, with $H = X^\top X$ and $w^* = H^{-1}X^\top y$.
+So the error $e_t = w_t - w^*$ evolves as $e_{t+1} = e_t - \eta He_t = (I - \eta H)e_t$, and $e_t = (I - \eta H)^te_0 = -(I - \eta H)^tw^*$.
+Therefore $w_t = w^* + e_t = \big(I - (I - \eta H)^t\big)w^*$.
+
+(b) Write $H = \sum_is_iu_iu_i^\top$.
+Along $u_i$, gradient descent multiplies the component of $w^*$ by $g_t(s_i) = 1 - (1 - \eta s_i)^t$, and ridge, $w_\lambda = (H + \lambda I)^{-1}Hw^*$, multiplies it by $r_\lambda(s_i) = s_i/(s_i + \lambda)$.
+For small $s$ (with $\eta st \ll 1$), $g_t(s) \approx \eta ts$, and for $s \ll \lambda$, $r_\lambda(s) \approx s/\lambda$; these agree when $\lambda = 1/(\eta t)$.
+For large $s$, both are close to 1.
+At the crossover $s = \lambda = 1/(\eta t)$, ridge gives $1/2$ and gradient descent gives $1 - (1 - 1/t)^t \approx 1 - 1/e \approx 0.63$.
+So the two filters have the same shape: directions the data determine strongly are fit almost fully, weakly determined directions are shrunk toward zero, and the threshold between them moves down as training continues, like a ridge penalty that weakens as $1/t$.
+
+## Problem 3
+
+Write $\tilde X_{ij} = \delta_{ij}X_{ij}$ with $\delta_{ij} = m_{ij}/(1 - p)$, so $\mathbb E\,\delta_{ij} = 1$ and
+
+$$
+\operatorname{Var}(\delta_{ij}) = \mathbb E\,\delta_{ij}^2 - 1 = \frac{1 - p}{(1 - p)^2} - 1 = \frac p{1 - p}.
+$$
+
+The prediction for example $i$ is $\hat y_i = \sum_j\delta_{ij}X_{ij}w_j$, with mean $(Xw)_i$ and, since the $\delta_{ij}$ are independent, variance $\frac p{1 - p}\sum_jX_{ij}^2w_j^2$.
+For any random variable, $\mathbb E(y - Z)^2 = (y - \mathbb EZ)^2 + \operatorname{Var}Z$, so
+
+$$
+\begin{aligned}
+\mathbb E\,\lVert y - \tilde Xw \rVert^2 &= \sum_i\big(y_i - (Xw)_i\big)^2 + \frac p{1 - p}\sum_i\sum_jX_{ij}^2w_j^2 \\
+&= \lVert y - Xw \rVert^2 + \frac p{1 - p}\sum_jw_j^2\lVert x_j \rVert^2.
+\end{aligned}
+$$
+
+Let $D = \operatorname{diag}(\lVert x_1 \rVert, \ldots, \lVert x_d \rVert)$, $X' = XD^{-1}$ (unit-norm columns), and $v = Dw$.
+Then $Xw = X'v$ and the penalty is $\frac p{1 - p}\lVert v \rVert^2$: ridge regression with $\lambda = p/(1 - p)$ on the normalized features.
+Unlike plain ridge, the result does not depend on the units in which each feature is measured.
+
+## Problem 4
+
+$\tilde h$ equals $h/(1 - p)$ with probability $1 - p$ and $0$ otherwise, so $\mathbb E\,\tilde h = h$ and $\operatorname{Var}\tilde h = \frac{h^2}{1 - p} - h^2 = \frac p{1 - p}h^2$.
+
+A linear layer gives $\mathbb E[W\tilde h + b] = Wh + b$, so the evaluation-mode output equals the average training-time output exactly.
+After a nonlinearity $f$, $\mathbb E\,f(W\tilde h + b) \ne f(Wh + b)$ in general; for a convex $f$ such as ReLU, Jensen's inequality gives $\ge$.
+The evaluation-mode network is therefore only an approximation to the average over dropout masks, although a good one in practice.
+
+Scaling during training means the model used for inference is just the network with dropout removed: nothing at inference time needs to know $p$, and the deployed code is the same whether or not dropout was used.
+With the original formulation, which multiplied activations by $1 - p$ at test time, forgetting that factor silently breaks the model.
+
+## Problem 5
+
+The smoothed loss is $-\sum_kt_k\log p_k$.
+By Gibbs' inequality, $-\sum_kt_k\log p_k \ge -\sum_kt_k\log t_k$ with equality exactly when $p = t$, so the minimum is at $p = t$.
+Softmax gives $p = t$ when $z_k = \log t_k + c$ for any constant $c$.
+The true class has $t_y = 1 - \varepsilon + \varepsilon/K$ and every other class has $\varepsilon/K$, so the gap is
+
+$$
+z_y - z_k = \log\frac{1 - \varepsilon + \varepsilon/K}{\varepsilon/K} = \log\Big(1 + \frac{K(1 - \varepsilon)}\varepsilon\Big).
+$$
+
+For $\varepsilon = 0.1$ and $K = 8$: $\log(1 + 72) = \log 73 \approx 4.29$.
+
+With plain cross-entropy, the loss $-\log p_y$ keeps decreasing as the gap grows and is never minimized.
+On a training set the network classifies perfectly, gradient descent keeps pushing the gap up, so logits and confidence grow without bound, as for logistic regression on separable data.
+
+## Problem 6
+
+Cross-entropy is linear in the target:
+
+$$
+\begin{aligned}
+-\sum_k\big(\lambda t_{a,k} + (1 - \lambda)t_{b,k}\big)\log p_k &= \lambda\Big(-\sum_kt_{a,k}\log p_k\Big) \\
+&\quad + (1 - \lambda)\Big(-\sum_kt_{b,k}\log p_k\Big).
+\end{aligned}
+$$
+
+So a mixup step is the same as training the mixed input toward both labels, weighted by $\lambda$ and $1 - \lambda$.
+
+A mixed signal in the lab contains two bumps at unrelated positions, at reduced heights $\lambda$ and $1 - \lambda$, over a blend of two noise patterns.
+Nothing like it occurs in the real data, and the target asks the network to report how much of each shape it contains.
+The network's real difficulty is that it does not know position is irrelevant, and mixup does nothing about that; a likely effect is that it spends its limited data and capacity on a harder, artificial task.
+Mixup's assumption, that the right prediction varies linearly between examples, fits natural images reasonably well, where it is mainly used, but there is no reason it should hold for every input space.
+
+## Problem 7
+
+(a) With $\tilde F = \frac m{1 - p}F(x)$ and $m \sim \text{Bernoulli}(1 - p)$, $\mathbb E[x + \tilde F] = x + \frac{1 - p}{1 - p}F(x) = x + F(x)$.
+
+(b) Block $\ell$ is active with probability $1 - \frac\ell Lp_L$, so the expected number of active blocks is
+
+$$
+\sum_{\ell = 1}^L\Big(1 - \frac\ell Lp_L\Big) = L - \frac{p_L}L\cdot\frac{L(L + 1)}2 = L - \frac{p_L(L + 1)}2.
+$$
+
+For $L = 50$ and $p_L = 0.5$: $50 - 12.75 = 37.25$ blocks, so training computes about a quarter fewer blocks on average.
+Huang et al. report a similar saving of about 25% for their 110-layer ResNet with $p_L = 0.5$.
+
+## Problem 8
+
+Validation accuracy only asks whether the largest probability is on the right class.
+Validation loss averages $-\log p_{\text{true}}$, which is small for confident correct predictions and very large for confident wrong ones.
+After epoch 13, training keeps pushing the training examples' logits apart, and the network becomes more confident everywhere.
+On the 61% of validation examples it gets wrong, $p_{\text{true}}$ shrinks toward 0 and the loss on each grows without bound, while a few borderline examples flip to correct, which nudges the accuracy up.
+Both trends happen at once.
+
+For a classifier judged by accuracy, choose the epoch with the best validation accuracy (here late in training).
+For probabilities that feed a decision, the epoch with the lowest validation loss is better calibrated.
+To get both, train to the best accuracy and then apply temperature scaling (lesson 03.07): dividing the logits by a single $T > 1$ fit on the validation set does not change any argmax, so accuracy is untouched, while the confidence comes back down and the loss falls.
