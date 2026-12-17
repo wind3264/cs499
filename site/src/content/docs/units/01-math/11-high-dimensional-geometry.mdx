@@ -1,0 +1,262 @@
+---
+title: High-dimensional geometry
+description: How space behaves in hundreds or thousands of dimensions - concentration of norms and angles, volume near the surface, near-orthogonality of random vectors, the Johnson-Lindenstrauss lemma with proof, why nearest-neighbor search gets hard and how locality-sensitive hashing helps, and how networks pack more features than dimensions (superposition).
+sidebar:
+  label: 01.11 High-dimensional geometry
+lesson:
+  id: '01.11'
+  hours: 7
+  accurateAsOf: '2026-12-17'
+  prereqs:
+    hard: ['01.04']
+    soft: ['01.01', '01.03']
+  subskills:
+    - Concentration of the norm of a Gaussian vector (the Gaussian annulus)
+    - Volume near the surface and near the equator of high-dimensional balls and spheres
+    - Near-orthogonality of random vectors and its consequences (initialization, attention scaling)
+    - The Johnson-Lindenstrauss lemma and its proof
+    - Distance concentration and the difficulty of exact nearest-neighbor search
+    - Random-hyperplane locality-sensitive hashing and approximate nearest neighbors
+    - Packing exponentially many nearly orthogonal vectors, and the superposition hypothesis
+---
+
+import TutorCheckpoint from '../../../../components/TutorCheckpoint.astro';
+import Lab from '../../../../components/Lab.astro';
+
+## Why this matters
+
+Every object a modern model works with is a point in a space of hundreds or thousands of dimensions: a token embedding in a large language model has 4,096 or more coordinates, and a sentence embedding for retrieval has 768 or 1,536.
+Intuition built in two and three dimensions is actively misleading there.
+In high dimensions, random vectors are almost always nearly perpendicular, almost all of a ball's volume is in a thin shell at its surface, all the points of a random dataset are nearly the same distance from each other, and yet you can map them into a space of a few hundred dimensions while keeping every distance nearly intact.
+
+These facts explain practical choices you will meet throughout the course: why attention divides by $\sqrt{d}$ (Unit 5), why weights are initialized with variance $1/d$ (Unit 4), why vector databases use approximate search (Unit 16), and why interpretability researchers believe networks store far more concepts than they have neurons (Unit 19).
+This lesson is the last of Unit 1, and it draws on the concentration inequalities of lesson 01.04.
+
+**Buzzword decoder.**
+
+- **Concentration of measure:** in high dimensions, well-behaved functions of many independent variables are nearly constant.
+- **Curse of dimensionality:** the many ways in which methods that work in low dimensions (grids, nearest neighbors, density estimation) break down as dimension grows.
+- **Johnson-Lindenstrauss (JL) lemma:** any $n$ points can be mapped into $O(\log n / \varepsilon^2)$ dimensions with all pairwise distances preserved within a factor $1 \pm \varepsilon$, by a random linear map.
+- **Approximate nearest neighbor (ANN) search:** finding a point that is close to the nearest, much faster than checking every point.
+- **Locality-sensitive hashing (LSH):** a hash function under which nearby points are likely to collide.
+- **Superposition:** representing more features than there are dimensions, as nearly orthogonal directions.
+
+## 1. Norms concentrate
+
+Let $z = (z_1, \ldots, z_d)$ have independent standard normal coordinates.
+Then $\lVert z \rVert^2 = \sum_i z_i^2$ is a sum of $d$ independent terms with mean 1 and variance 2, so $\mathbb{E}\lVert z\rVert^2 = d$ and $\operatorname{Var}\lVert z\rVert^2 = 2d$.
+Its relative fluctuation is $\sqrt{2d}/d = \sqrt{2/d}$, which goes to zero.
+More precisely, $\lVert z \rVert = \sqrt{d} + O(1)$: by the delta method (lesson 01.04), its standard deviation is about $\frac{\sqrt{2d}}{2\sqrt{d}} = \frac{1}{\sqrt{2}}$, **whatever the dimension**.
+A sub-exponential tail bound makes this rigorous: $P(|\lVert z\rVert - \sqrt{d}| \ge t) \le 2e^{-ct^2}$ for a constant $c$.
+So a high-dimensional Gaussian is not a fuzzy ball concentrated at the origin, where its density is highest.
+Almost all its probability lies in a thin shell of radius $\sqrt{d}$ and constant thickness, the **Gaussian annulus**.
+In the lab, for $d = 3$, $30$, $300$, and $3{,}000$, the standard deviation of the norm was 0.65, 0.70, 0.71, and 0.70.
+
+The density is highest at the origin, but there is very little volume there; in high dimensions, volume wins.
+This is why a sample from a high-dimensional Gaussian almost never looks like its mode, a point that matters for sampling from generative models (Unit 18).
+
+**Volume lives near the surface.**
+The volume of a ball of radius $r$ in $\mathbb{R}^d$ is proportional to $r^d$.
+So the fraction of the unit ball within $\varepsilon$ of its surface is $1 - (1 - \varepsilon)^d \ge 1 - e^{-\varepsilon d}$.
+In 1,000 dimensions, more than 99.99% of the volume is within 1% of the surface.
+
+**Area lives near every equator.**
+For a uniform random point $x$ on the unit sphere $S^{d-1}$, each coordinate satisfies $\mathbb{E}[x_1^2] = 1/d$ by symmetry (the $d$ coordinates have equal second moments that sum to 1).
+In fact $x_1$ is approximately $N(0, 1/d)$, and $P(|x_1| \ge t) \le 2e^{-dt^2/2}$.
+Since "coordinate 1" can be any direction, **almost all of the sphere is near the equator perpendicular to any given direction**.
+In three dimensions, $x_1$ is exactly uniform on $[-1, 1]$ (a theorem of Archimedes), so the band $|x_1| < 0.1$ holds 10% of the sphere's area; in the lab, in 1,000 dimensions, it held over 99%.
+
+## 2. Random vectors are nearly orthogonal
+
+Take two independent uniform random unit vectors $u, v$ in $\mathbb{R}^d$.
+By rotational symmetry, fix $u = e_1$: then $u \cdot v = v_1$, which by section 1 is approximately $N(0, 1/d)$.
+So **the cosine similarity of two random directions is typically of size $1/\sqrt{d}$**, and the angle between them is $90° \pm O(1/\sqrt{d})$ radians.
+In the lab, among 400 random vectors in 500 dimensions (79,800 pairs), the cosines had standard deviation about $0.045 \approx 1/\sqrt{500}$, and the largest $|\cos|$ was below 0.3.
+
+Three consequences appear all over deep learning:
+
+- **Initialization.** A neuron computes $w \cdot x$. If $w$ and $x$ have independent entries with variances $\sigma_w^2$ and 1, then $\operatorname{Var}(w \cdot x) = d\sigma_w^2$. To keep activations at a constant scale through many layers, initialize with $\sigma_w^2 \propto 1/d$ (Xavier and He initialization, Unit 4).
+- **Attention scaling.** A query $q$ and key $k$ in $\mathbb{R}^{d_k}$ with roughly independent unit-variance entries have $q \cdot k$ of standard deviation $\sqrt{d_k}$. Without correction, softmax over such large scores is nearly one-hot and its gradients vanish, so scaled dot-product attention uses $q \cdot k / \sqrt{d_k}$ (Unit 5).
+- **Cosine similarity of embeddings.** A cosine of 0.2 between two 1,000-dimensional vectors is about 6 standard deviations above chance, so it is a strong signal, not a weak one. Learned embeddings are not uniform on the sphere, though: they often occupy a narrow cone, so comparing raw cosines across models is unreliable.
+
+## 3. The Johnson-Lindenstrauss lemma
+
+Near-orthogonality suggests that a random projection to fewer dimensions should roughly preserve lengths, because a random direction sees about $k/d$ of any vector's squared length.
+The JL lemma makes this precise and, surprisingly, the required dimension depends only on the number of points, not on the original dimension.
+
+**Lemma (Johnson-Lindenstrauss).**
+Let $0 < \varepsilon < 1$, let $x_1, \ldots, x_n \in \mathbb{R}^d$, and let
+
+$$
+k \ge \frac{6 \ln n}{\varepsilon^2/2 - \varepsilon^3/3}.
+$$
+
+Let $P$ be a $d \times k$ matrix of independent $N(0, 1/k)$ entries.
+Then with probability at least $1 - 1/n$, for all $i, j$,
+
+$$
+(1 - \varepsilon)\lVert x_i - x_j\rVert^2 \le \lVert (x_i - x_j)P\rVert^2 \le (1 + \varepsilon)\lVert x_i - x_j\rVert^2.
+$$
+
+**Proof.**
+Fix a nonzero vector $v$; by linearity we may assume $\lVert v\rVert = 1$.
+Each coordinate of $vP$ is $\sum_l v_l P_{lm}$, a sum of independent normals with total variance $\lVert v\rVert^2/k = 1/k$, and different coordinates use different columns of $P$, so they are independent.
+Hence $k\lVert vP\rVert^2 = \sum_{m=1}^{k}g_m^2$ with $g_m$ independent standard normals: a chi-squared variable with $k$ degrees of freedom and mean $k$.
+A Chernoff bound for the chi-squared distribution (problem 4; the same method as lesson 01.04) bounds each tail:
+
+$$
+P\left(\lVert vP\rVert^2 > 1 + \varepsilon\right) \le e^{-\frac{k}{2}\left(\frac{\varepsilon^2}{2} - \frac{\varepsilon^3}{3}\right)}, \qquad P\left(\lVert vP\rVert^2 < 1 - \varepsilon\right) \le e^{-\frac{k}{2}\left(\frac{\varepsilon^2}{2} - \frac{\varepsilon^3}{3}\right)}.
+$$
+
+With the stated $k$, each exponent is at most $-3\ln n$, so each tail is at most $n^{-3}$ and the two together at most $2n^{-3}$.
+Apply this to each of the $\binom{n}{2} < n^2/2$ difference vectors $v = x_i - x_j$ (the projection of a difference is the difference of projections, by linearity), and take a union bound: the probability that any pair fails is less than $\frac{n^2}{2}\cdot\frac{2}{n^3} = \frac{1}{n}$. $\square$
+
+With 4 instead of 6 in the numerator, the same argument shows that the projection succeeds with probability at least $1/n$ (the version of Dasgupta and Gupta).
+That is enough to prove that a good map **exists**, and in practice random projections do much better than either bound suggests.
+
+The numbers are striking.
+For $n = 500$ points and $\varepsilon = 0.25$, the existence version gives $k = 955$, whether the points started in 1,000 or 1,000,000 dimensions; for a million points, $k$ is only about 2.2 times larger.
+In the lab, projecting 500 points from 10,000 dimensions to 955 kept every pairwise squared distance within 22%.
+Random $\pm 1$ entries (Achlioptas, 2003) work as well as Gaussian ones and are cheaper.
+
+JL explains why randomized linear algebra works (the sketching and randomized SVD of lesson 01.01) and why random projections are a reasonable baseline for compressing embeddings.
+It is also tight up to constants: some sets of $n$ points need $\Omega(\log n/\varepsilon^2)$ dimensions for any linear or nonlinear map (Larsen and Nelson, 2017).
+
+## 4. Nearest neighbors in high dimensions
+
+**Distances concentrate too.**
+Draw $n$ points uniformly from the cube $[0, 1]^d$ and a query point.
+The squared distance from the query to each point is a sum of $d$ independent terms, so, like a norm, it concentrates: all distances are about $\sqrt{d/6}$, with fluctuations of constant size.
+The **relative contrast** $(\text{max distance} - \text{min distance}) / \text{min distance}$ therefore goes to zero.
+In the lab, with 1,000 points, it averaged 76 in 2 dimensions, 2.7 in 10, 0.44 in 100, and 0.13 in 1,000.
+When the nearest point is only 13% closer than the farthest, "nearest neighbor" carries little information about uniformly random data, and index structures that prune by distance, such as k-d trees, end up checking almost every point.
+
+Real data are not uniform: they lie near lower-dimensional structures and form clusters, which is why nearest-neighbor search on embeddings is still useful.
+But exact search must, in the worst case, scan everything, so large systems use **approximate** nearest-neighbor search.
+
+**Locality-sensitive hashing for cosine similarity.**
+Pick a random Gaussian vector $r$ and hash $x$ to the bit $1[r \cdot x > 0]$, which side of a random hyperplane $x$ is on.
+Two vectors at angle $\theta$ fall on different sides exactly when the hyperplane passes between them, which happens with probability $\theta/\pi$ (problem 7).
+So
+
+$$
+P(\text{same bit}) = 1 - \frac{\theta}{\pi}:
+$$
+
+nearby vectors usually agree, and distant ones usually disagree.
+Concatenating $b$ bits gives a bucket id; similar vectors are likely to share a bucket, and a query is compared only with the points in its bucket.
+Since even similar vectors sometimes get separated, one uses $L$ independent tables and takes the union of the candidates.
+In the lab, on 20,000 clustered vectors in 64 dimensions, 8 tables of 12 bits found the true most-similar vector for 97% of queries while scanning only 0.7% of the data.
+
+Production vector databases mostly use other ANN methods with the same goal: graph-based search (HNSW), clustering with an inverted file (IVF), and compressed codes (product quantization), all of which return in Unit 16.
+
+## 5. Exponentially many nearly orthogonal directions
+
+In $d$ dimensions, there are at most $d$ exactly orthogonal directions.
+But if "nearly orthogonal" means $|\cos| < \varepsilon$, there are exponentially many.
+Choose $N$ random unit vectors.
+Each pair has $|\cos| \ge \varepsilon$ with probability at most $2e^{-d\varepsilon^2/2}$ (section 1), so by the union bound over fewer than $N^2/2$ pairs, all pairs are nearly orthogonal with positive probability as long as $N^2 e^{-d\varepsilon^2/2} < 1$, that is, for
+
+$$
+N < e^{d\varepsilon^2/4}.
+$$
+
+For $d = 1{,}000$ and $\varepsilon = 0.1$, that is $e^{2.5} \approx 12$ guaranteed by this crude bound, but for $\varepsilon = 0.2$ it is $e^{10} \approx 22{,}000$, and real constructions do much better.
+In the lab, a greedy search kept 102 directions with $|\cos| < 0.3$ in 40 dimensions and 728 in 80.
+
+**Superposition.**
+This is the geometric basis of the **superposition hypothesis** in interpretability: a layer with $d$ neurons can represent many more than $d$ features, each as a direction, if the features are **sparse** (rarely active at the same time), because the small interference between nearly orthogonal directions rarely matters.
+Elhage et al. (2022) demonstrated it in a toy model: a vector of $n$ sparse features $x$ is compressed to $Wx$ with $W \in \mathbb{R}^{m \times n}$, $m < n$, and reconstructed as $\operatorname{ReLU}(W^\top Wx + b)$.
+In the lab, with $n = 20$ features and $m = 5$ dimensions:
+
+- With dense features, the model stores the 5 most important features in 5 orthogonal directions and ignores the rest, as PCA would.
+- When each feature is active 30% of the time, it stores 10 features as 5 **antipodal pairs** ($w_j = -w_i$): the ReLU and a bias filter out the negative interference, and the two features are rarely active together.
+- When each feature is active 3% of the time, it stores 16 features in 5 dimensions, with overlaps up to about 0.27 and negative biases that suppress interference.
+
+The cost is that single neurons stop meaning single things: a feature is a direction that is not aligned with any neuron, and each neuron participates in many features ("polysemanticity").
+That is why interpretability work searches for feature directions with sparse dictionary learning, such as sparse autoencoders, instead of inspecting neurons one at a time (Unit 19).
+
+## Summary
+
+- A Gaussian vector in $\mathbb{R}^d$ has norm $\sqrt{d} \pm O(1)$. Most of a ball's volume is near its surface, and most of a sphere is near any equator: a coordinate of a uniform unit vector is about $N(0, 1/d)$.
+- Random unit vectors have cosine about $N(0, 1/d)$: nearly orthogonal. Hence $1/d$ initialization variance and the $1/\sqrt{d_k}$ in attention.
+- Johnson-Lindenstrauss: a random Gaussian or sign matrix maps $n$ points to $k = O(\log n/\varepsilon^2)$ dimensions with all squared distances within $1 \pm \varepsilon$, independently of the original dimension. The proof is a chi-squared tail bound plus a union bound.
+- Distances between random points concentrate, so exact nearest-neighbor search degrades; random-hyperplane LSH collides with probability $1 - \theta/\pi$ and trades recall for speed.
+- Exponentially many directions ($e^{\Omega(d\varepsilon^2)}$) can be pairwise nearly orthogonal. Networks exploit this to store more sparse features than dimensions (superposition), which makes individual neurons polysemantic.
+
+## Readings
+
+- **Required:** Blum, Hopcroft, and Kannan, [*Foundations of Data Science*](https://www.cs.cornell.edu/jeh/book.pdf) (free PDF), chapter 2, "High-Dimensional Space" (about 2 hours): the law of large numbers in high dimensions, the geometry of balls and spheres, the Gaussian annulus theorem, random projection and JL.
+- **Required:** Elhage et al., ["Toy Models of Superposition"](https://transformer-circuits.pub/2022/toy_model/index.html) (2022): the introduction and the sections on the toy model, superposition as a phase change, and the geometry of superposition (about 1.5 hours; the figures carry most of it).
+- **Optional:** Vershynin, [*High-Dimensional Probability*](https://www.math.uci.edu/~rvershyn/papers/HDP-book/HDP-book.pdf) (free PDF), chapters 3 and 5: concentration of norms, random vectors, and the sphere, at full rigor.
+- **Optional:** Dasgupta and Gupta, ["An elementary proof of a theorem of Johnson and Lindenstrauss"](https://cseweb.ucsd.edu/~dasgupta/papers/jl.pdf) (2003): the proof of section 3, in five pages.
+
+## Tutor checkpoint
+
+<TutorCheckpoint />
+
+## Problem set
+
+Write your answers in `workspace/problems/01.11.md`.
+[Solutions](/units/01-math/11-high-dimensional-geometry-solutions/) are on a separate page.
+
+**Problem 1 (the Gaussian annulus).**
+(a) Compute $\mathbb{E}\lVert z\rVert^2$ and $\operatorname{Var}\lVert z\rVert^2$ for $z \sim N(0, I_d)$.
+(b) Use Chebyshev's inequality to show that $P(|\lVert z\rVert^2 - d| \ge t\sqrt{d}) \le 2/t^2$, and conclude that $\lVert z\rVert/\sqrt{d} \to 1$ in probability.
+(c) The density of $N(0, I_d)$ is largest at the origin. Compute the probability that $\lVert z\rVert \le \sqrt{d}/2$ for $d = 100$ approximately, and explain the apparent paradox.
+
+**Problem 2 (balls).**
+(a) The volume of the unit ball in $\mathbb{R}^d$ is $V_d = \frac{\pi^{d/2}}{\Gamma(d/2 + 1)}$. Show that $V_d \to 0$ as $d \to \infty$. (Stirling's formula helps.)
+(b) What fraction of the cube $[-1, 1]^d$ is inside the unit ball, for $d = 2$, $10$, and $20$?
+(c) Show that the fraction of the unit ball within $\varepsilon$ of the surface is at least $1 - e^{-\varepsilon d}$.
+
+**Problem 3 (random unit vectors).**
+(a) Show that if $x$ is uniform on $S^{d-1}$, then $\mathbb{E}[x_1] = 0$ and $\mathbb{E}[x_1^2] = 1/d$.
+(b) Show that for independent uniform unit vectors $u, v$, $u \cdot v$ has the same distribution as $x_1$.
+(c) Among $N = 10^6$ random unit vectors in $d = 1{,}000$ dimensions, roughly how large is the largest $|\cos|$ over all pairs? (Use the Gaussian approximation and a union bound.)
+
+**Problem 4 (the JL lemma).**
+(a) For $Q \sim \chi^2_k$, show that $\mathbb{E}[e^{\lambda Q}] = (1 - 2\lambda)^{-k/2}$ for $\lambda < 1/2$.
+(b) Use the Chernoff method to show $P(Q \ge (1 + \varepsilon)k) \le \left((1 + \varepsilon)e^{-\varepsilon}\right)^{k/2}$, and with $\ln(1 + \varepsilon) \le \varepsilon - \varepsilon^2/2 + \varepsilon^3/3$, that this is at most $\exp\left(-\frac{k}{2}\left(\frac{\varepsilon^2}{2} - \frac{\varepsilon^3}{3}\right)\right)$. (The lower tail is similar and has an even better bound.)
+(c) Complete the union bound: with $k \ge \frac{6\ln n}{\varepsilon^2/2 - \varepsilon^3/3}$, all $\binom{n}{2}$ pairs are preserved with probability at least $1 - 1/n$, and with $4\ln n$ in the numerator, with probability at least $1/n$.
+
+**Problem 5 (attention scaling).**
+Let $q, k \in \mathbb{R}^{d}$ have independent entries with mean 0 and variance 1.
+(a) Compute the mean and variance of $q \cdot k$.
+(b) With 4 keys and $d = 1{,}024$, what is the typical gap between the largest and second-largest unscaled scores, and what does softmax do with such gaps? What changes after dividing by $\sqrt{d}$?
+
+**Problem 6 (distance concentration).**
+For $x, y$ independent and uniform on $[0, 1]^d$, compute $\mathbb{E}\lVert x - y\rVert^2$ and $\operatorname{Var}\lVert x - y\rVert^2$, and use them to explain why the relative contrast goes to zero.
+
+**Problem 7 (hyperplane LSH).**
+(a) Show that for a random Gaussian vector $r$ and unit vectors $u, v$ at angle $\theta$, $P(\operatorname{sign}(r \cdot u) \ne \operatorname{sign}(r \cdot v)) = \theta/\pi$. (Project $r$ onto the plane of $u$ and $v$; its direction there is uniform.)
+(b) With $b$ bits per table and $L$ tables, write the probability that two vectors at angle $\theta$ share a bucket in at least one table. Sketch it as a function of $\theta$ for $b = 12$, $L = 8$, and explain how $b$ and $L$ trade recall against the number of candidates.
+
+**Problem 8 (superposition geometry).**
+(a) In the toy model, two features stored as an antipodal pair, $w_2 = -w_1$ with $\lVert w_1\rVert = 1$, and bias $b = 0$. Compute the reconstruction when only feature 1 is active with value $x_1 > 0$, and when both are active. Why does sparsity make this arrangement worthwhile?
+(b) Five unit vectors at the vertices of a regular pentagon in a plane: what are their pairwise cosines? Why might a model with 2 dimensions store 5 very sparse features this way?
+
+## Lab
+
+<Lab dir="01.11-highdim" compute="Laptop CPU" hours={3} />
+
+You will measure the concentration of norms and angles, project hundreds of points from 5,000 dimensions with JL and check every distance, watch nearest-neighbor contrast vanish, build random-hyperplane LSH and measure its recall, count nearly orthogonal directions, and reproduce superposition in a toy model.
+
+## Rabbit holes
+
+- **Approximate nearest-neighbor indexes.**
+  [HNSW](https://arxiv.org/abs/1603.09320) (navigable small-world graphs) and [FAISS](https://arxiv.org/abs/1702.08734) (GPU similarity search with product quantization) are the engines behind vector databases; Unit 16 uses them.
+- **The geometry of superposition.**
+  The later sections of ["Toy Models of Superposition"](https://transformer-circuits.pub/2022/toy_model/index.html) find that features arrange themselves into polytopes (digons, triangles, pentagons, tetrahedra) and that the transition between arrangements behaves like a physical phase change.
+- **Concentration and the "typical set".**
+  The Gaussian annulus is a special case of the asymptotic equipartition property of information theory (lesson 01.06): long random sequences are almost all "typical", with probability close to $2^{-nH}$ each.
+
+## External resources
+
+All free:
+
+- [3Blue1Brown, "Thinking outside the 10-dimensional box"](https://www.youtube.com/watch?v=zwAD6dRSVyI): builds intuition for high-dimensional spheres and cubes, including the "spiky cube" paradox.
+- [Blum, Hopcroft, and Kannan, *Foundations of Data Science*](https://www.cs.cornell.edu/jeh/book.pdf): chapter 2 is the most accessible rigorous treatment of this lesson.
+- [Vershynin, *High-Dimensional Probability*](https://www.math.uci.edu/~rvershyn/papers/HDP-book/HDP-book.pdf): the graduate reference.
+- [Pinecone, "Random Projection for Locality Sensitive Hashing"](https://www.pinecone.io/learn/series/faiss/locality-sensitive-hashing-random-projection/): a practical walkthrough of hyperplane LSH with code.
+- [Anthropic, "Toy Models of Superposition"](https://transformer-circuits.pub/2022/toy_model/index.html): the paper behind section 5, with interactive figures.

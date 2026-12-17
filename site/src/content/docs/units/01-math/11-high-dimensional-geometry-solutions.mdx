@@ -1,0 +1,97 @@
+---
+title: 'Solutions: High-dimensional geometry'
+description: Worked solutions to the lesson 01.11 problem set.
+sidebar:
+  hidden: true
+---
+
+Solutions to the [lesson 01.11](/units/01-math/11-high-dimensional-geometry/) problem set.
+Try each problem seriously before reading its solution; the point is the reasoning, not the answer.
+
+## Problem 1
+
+(a) $\mathbb{E}[z_i^2] = 1$ and $\mathbb{E}[z_i^4] = 3$, so $\operatorname{Var}(z_i^2) = 2$.
+By independence, $\mathbb{E}\lVert z\rVert^2 = d$ and $\operatorname{Var}\lVert z\rVert^2 = 2d$.
+
+(b) Chebyshev: $P(|\lVert z\rVert^2 - d| \ge t\sqrt{d}) \le \frac{2d}{t^2 d} = \frac{2}{t^2}$.
+Dividing by $d$: $P\left(\left|\frac{\lVert z\rVert^2}{d} - 1\right| \ge \frac{t}{\sqrt{d}}\right) \le \frac{2}{t^2}$.
+For any fixed $\delta > 0$, take $t = \delta\sqrt{d}$: the probability that $\lVert z\rVert^2/d$ is off by $\delta$ is at most $2/(\delta^2 d) \to 0$.
+Since the square root is continuous, $\lVert z\rVert/\sqrt{d} \to 1$ in probability.
+
+(c) We need $P(\lVert z\rVert^2 \le 25)$ for a chi-squared variable with 100 degrees of freedom (mean 100, standard deviation 14).
+The lower-tail Chernoff bound $\left((1 - \varepsilon)e^{\varepsilon}\right)^{k/2}$ with $\varepsilon = 0.75$ gives $(0.25e^{0.75})^{50} \approx 1.5 \times 10^{-14}$.
+The density at each point near the origin is high, but the ball of radius 5 has tiny volume compared with the shell around radius 10: volume grows like $r^{d-1}$, which overwhelms the density's decay $e^{-r^2/2}$ until $r \approx \sqrt{d - 1}$.
+The product, the density of the radius, peaks there.
+
+## Problem 2
+
+(a) By Stirling, $\Gamma(d/2 + 1) \approx \sqrt{\pi d}\left(\frac{d}{2e}\right)^{d/2}$, so $V_d \approx \frac{1}{\sqrt{\pi d}}\left(\frac{2\pi e}{d}\right)^{d/2}$, which goes to zero faster than exponentially once $d > 2\pi e \approx 17$.
+(The volume actually peaks at $d = 5$.)
+
+(b) The cube has volume $2^d$, so the fraction is $V_d/2^d$: $\pi/4 \approx 0.785$ for $d = 2$, $\frac{\pi^5/120}{1024} \approx 0.0025$ for $d = 10$, and $\frac{\pi^{10}/10!}{2^{20}} \approx 2.5 \times 10^{-8}$ for $d = 20$.
+Almost all of a high-dimensional cube is in its corners: the corner $(1, \ldots, 1)$ is at distance $\sqrt{d}$ from the center, while the inscribed ball reaches only distance 1.
+
+(c) The inner ball of radius $1 - \varepsilon$ has a fraction $(1 - \varepsilon)^d$ of the volume, and $(1 - \varepsilon)^d \le e^{-\varepsilon d}$ because $1 - \varepsilon \le e^{-\varepsilon}$.
+
+## Problem 3
+
+(a) The uniform distribution on the sphere is invariant under $x \mapsto -x$, so $\mathbb{E}[x_1] = -\mathbb{E}[x_1] = 0$.
+It is invariant under permuting coordinates, so all $\mathbb{E}[x_i^2]$ are equal, and they sum to $\mathbb{E}\lVert x\rVert^2 = 1$; each is $1/d$.
+
+(b) Condition on $u$.
+Choose a rotation $R$ with $Ru = e_1$; then $u \cdot v = Ru \cdot Rv = e_1 \cdot Rv = (Rv)_1$, and $Rv$ is uniform on the sphere because $v$ is and the distribution is rotation-invariant.
+So, conditionally on any $u$, $u \cdot v$ has the distribution of $x_1$, and hence it does unconditionally.
+
+(c) There are about $N^2/2 = 5 \times 10^{11}$ pairs, each with $u \cdot v \approx N(0, 1/1000)$.
+The maximum of that many (nearly independent) Gaussians reaches about $\sqrt{2\ln(10^{12})} \approx 7.4$ standard deviations, which is $7.4/\sqrt{1000} \approx 0.23$.
+So even among a million random vectors in 1,000 dimensions, no two have a cosine much above 0.25.
+
+## Problem 4
+
+(a) For one squared standard normal, $\mathbb{E}[e^{\lambda g^2}] = \int\frac{1}{\sqrt{2\pi}}e^{-(1 - 2\lambda)g^2/2}dg = (1 - 2\lambda)^{-1/2}$ for $\lambda < 1/2$; independence multiplies these $k$ factors.
+
+(b) For $0 < \lambda < 1/2$, Markov's inequality applied to $e^{\lambda Q}$ gives $P(Q \ge (1 + \varepsilon)k) \le (1 - 2\lambda)^{-k/2}e^{-\lambda(1 + \varepsilon)k}$.
+Minimizing over $\lambda$ gives $\lambda = \frac{\varepsilon}{2(1 + \varepsilon)}$, and substituting, the bound becomes $\left((1 + \varepsilon)e^{-\varepsilon}\right)^{k/2}$.
+Then $\ln\left((1 + \varepsilon)e^{-\varepsilon}\right) = \ln(1 + \varepsilon) - \varepsilon \le -\frac{\varepsilon^2}{2} + \frac{\varepsilon^3}{3}$, giving $\exp\left(-\frac{k}{2}\left(\frac{\varepsilon^2}{2} - \frac{\varepsilon^3}{3}\right)\right)$.
+For the lower tail, the same method with $\lambda < 0$ gives $\left((1 - \varepsilon)e^{\varepsilon}\right)^{k/2} \le e^{-k\varepsilon^2/4}$, which is smaller.
+
+(c) With $k \ge \frac{6\ln n}{\varepsilon^2/2 - \varepsilon^3/3}$, each tail is at most $e^{-3\ln n} = n^{-3}$, so each pair fails with probability at most $2n^{-3}$, and the union bound over fewer than $n^2/2$ pairs gives total failure probability below $1/n$.
+With $4\ln n$, each tail is at most $n^{-2}$, each pair fails with probability at most $2n^{-2}$, and the total is below $\frac{n(n-1)}{2}\cdot\frac{2}{n^2} = 1 - \frac{1}{n}$, so the projection succeeds with probability at least $1/n$: positive, which proves existence, and $O(n)$ independent tries find a good one with high probability.
+
+## Problem 5
+
+(a) $\mathbb{E}[q \cdot k] = \sum_i\mathbb{E}[q_i]\mathbb{E}[k_i] = 0$, and $\operatorname{Var}(q \cdot k) = \sum_i\mathbb{E}[q_i^2]\mathbb{E}[k_i^2] = d$ (the terms are independent with mean zero).
+
+(b) With $d = 1{,}024$, the scores have standard deviation 32.
+The gap between the largest and second-largest of 4 such scores is typically a sizable fraction of a standard deviation, around 10 to 30.
+Softmax turns a gap of 20 into a probability ratio of $e^{20} \approx 5 \times 10^8$: the output is essentially one-hot, and its gradient with respect to the scores, $\operatorname{diag}(p) - pp^\top$, is essentially zero, so attention cannot learn.
+Dividing by $\sqrt{d} = 32$ gives scores with unit variance and gaps of order 1, where softmax is smooth.
+
+## Problem 6
+
+For one coordinate, $x_i - y_i$ has $\mathbb{E}[(x_i - y_i)^2] = \frac{1}{6}$ and $\mathbb{E}[(x_i - y_i)^4] = \frac{1}{15}$, so $\operatorname{Var}((x_i - y_i)^2) = \frac{1}{15} - \frac{1}{36} = \frac{7}{180}$.
+Summing $d$ independent coordinates: $\mathbb{E}\lVert x - y\rVert^2 = \frac{d}{6}$ and $\operatorname{Var}\lVert x - y\rVert^2 = \frac{7d}{180}$.
+The relative standard deviation is $\frac{\sqrt{7d/180}}{d/6} \approx \frac{1.18}{\sqrt{d}}$.
+All squared distances from a query lie within a few of these relative standard deviations of $d/6$ (the extremes of $n$ samples are only $O(\sqrt{\ln n})$ standard deviations out), so $\frac{\max - \min}{\min} = O\left(\sqrt{\frac{\ln n}{d}}\right) \to 0$.
+
+## Problem 7
+
+(a) Only the component of $r$ in the plane spanned by $u$ and $v$ affects the two signs, and since $r$ is Gaussian, that component's direction is uniform on the circle.
+The signs differ exactly when the line perpendicular to this direction separates $u$ and $v$, which happens for directions in two opposite arcs each of angle $\theta$: probability $\frac{2\theta}{2\pi} = \frac{\theta}{\pi}$.
+
+(b) Each table's bucket requires all $b$ bits to agree, with probability $\left(1 - \frac{\theta}{\pi}\right)^b$.
+The tables are independent, so the probability of colliding in at least one is $1 - \left(1 - \left(1 - \frac{\theta}{\pi}\right)^b\right)^L$.
+This is an S-shaped curve in $\theta$: close to 1 for small angles and close to 0 for large ones.
+For $b = 12$ and $L = 8$: at $\theta = 0.2$ rad ($11°$), one table collides with probability $0.936^{12} \approx 0.45$ and eight tables with probability about $0.99$; at $\theta = \pi/2$ ($90°$), one table collides with probability $0.5^{12} \approx 0.0002$, eight with about 0.002.
+More bits make each bucket more selective (fewer false candidates, but true neighbors are missed more often); more tables recover recall at the cost of more memory and more candidates.
+
+## Problem 8
+
+(a) Here $W = [w_1, -w_1]$, so $W^\top W = \begin{pmatrix}1 & -1 \\ -1 & 1\end{pmatrix}$.
+Only feature 1 active: $W^\top Wx = (x_1, -x_1)$, and the ReLU gives $(x_1, 0)$, a perfect reconstruction: the negative interference on feature 2 is removed by the ReLU.
+Both active: $W^\top Wx = (x_1 - x_2, x_2 - x_1)$, so the ReLU outputs only the larger feature's excess, and both reconstructions are wrong.
+If each feature is active with probability $p$, both are active together with probability $p^2$, so for sparse features the occasional error costs far less than dropping a feature entirely would.
+
+(b) Adjacent vertices are $72°$ apart and the others $144°$, so the cosines are $\cos 72° \approx 0.31$ and $\cos 144° \approx -0.81$.
+Each feature suffers positive interference of 0.31 from its two neighbors, which a negative bias can mostly filter out, and negative interference from the other two, which the ReLU removes.
+With very sparse features, two are rarely active at once, so storing 5 features in 2 dimensions this way can beat storing only the 2 most important ones.
