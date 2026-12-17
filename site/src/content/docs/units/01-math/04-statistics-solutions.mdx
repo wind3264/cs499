@@ -1,0 +1,141 @@
+---
+title: 'Solutions: Statistics and Monte Carlo'
+description: Worked solutions to the lesson 01.04 problem set.
+sidebar:
+  hidden: true
+---
+
+Solutions to the [lesson 01.04](/units/01-math/04-statistics/) problem set.
+Try each problem seriously before reading its solution; the point is the reasoning, not the answer.
+
+## Problem 1
+
+(a) $\mathbb{E}[S/c] = (n-1)\sigma^2 / c$ and $\operatorname{Var}(S/c) = 2(n-1)\sigma^4 / c^2$, so
+$$
+\operatorname{MSE}(c) = \sigma^4 \left[ \frac{2(n-1)}{c^2} + \left( \frac{n-1}{c} - 1 \right)^2 \right].
+$$
+
+(b) Write $u = 1/c$ and minimize $g(u) = 2(n-1)u^2 + ((n-1)u - 1)^2$.
+$g'(u) = 4(n-1)u + 2(n-1)((n-1)u - 1) = 2(n-1)\left[(n+1)u - 1\right]$, which vanishes at $u = 1/(n+1)$, and $g$ is a convex quadratic, so this is the minimum: $c = n + 1$.
+
+(c) For $n = 5$, in units of $\sigma^4$: $c = 4$ gives $\frac{8}{16} + 0 = 0.5$; $c = 5$ gives $\frac{8}{25} + \frac{1}{25} = 0.36$; $c = 6$ gives $\frac{8}{36} + \frac{1}{9} \approx 0.333$.
+The unbiased estimator has the largest MSE of the three.
+
+## Problem 2
+
+(a) Differentiate $\int s\, p\, dx = 0$:
+$\int (\partial_\theta s)\, p\, dx + \int s\, \partial_\theta p\, dx = 0$.
+Since $\partial_\theta p = s\, p$, the second integral is $\mathbb{E}[s^2]$, and the first is $\mathbb{E}[\partial_\theta s] = \mathbb{E}[\partial_\theta^2 \log p]$.
+So $\mathbb{E}[s^2] = -\mathbb{E}[\partial_\theta^2 \log p]$.
+
+(b) Bernoulli: $\log p = x \log p + (1 - x) \log(1 - p)$, $s = \frac{x}{p} - \frac{1 - x}{1 - p} = \frac{x - p}{p(1-p)}$, so $I = \frac{\operatorname{Var}(x)}{p^2 (1 - p)^2} = \frac{1}{p(1 - p)}$.
+Gaussian mean: $s = (x - \mu)/\sigma^2$, so $I = 1/\sigma^2$.
+Poisson: $\log p = x \log \lambda - \lambda - \log x!$, $s = x / \lambda - 1$, so $I = \operatorname{Var}(x) / \lambda^2 = 1/\lambda$.
+
+(c) In all three, the MLE is the sample mean, with variances $p(1-p)/n$, $\sigma^2 / n$, and $\lambda / n$, which are exactly $1/(n I)$.
+(This exactness is special to exponential families estimating their mean parameter; in general the MLE attains the bound only as $n \to \infty$.)
+
+## Problem 3
+
+(a) $\nabla_\theta^2\, \mathbb{E}_{x \sim p_{\theta_0}}[-\log p_\theta(x)] = -\mathbb{E}_{x \sim p_{\theta_0}}[\nabla_\theta^2 \log p_\theta(x)]$, and at $\theta = \theta_0$ this is the second form of the Fisher information matrix.
+So $I(\theta_0)$ is the curvature of the expected loss at the true parameter, which is why the Fisher matrix is a natural preconditioner.
+
+(b) For one example, $\log p(y \mid x) = y\, w^\top x - \log(1 + e^{w^\top x})$, whose Hessian in $w$ is $-\sigma(w^\top x)(1 - \sigma(w^\top x)) x x^\top = -p(1 - p) x x^\top$, which does not depend on $y$.
+So the expectation over $y$ changes nothing, and summing over the examples gives $\sum_i p_i (1 - p_i) x_i x_i^\top = X^\top \operatorname{diag}(p(1 - p)) X$, the Newton Hessian from lab 01.03.
+
+(c) The Fisher information averages $s s^\top$ over labels **sampled from the model** $p_\theta(y \mid x)$; the empirical Fisher uses the **observed** labels.
+They agree in expectation only when the model's conditional distribution equals the data's, that is, at the true parameters of a correctly specified model.
+Away from that point (early in training, or with a misspecified model), the empirical Fisher can be a poor curvature estimate: Kunstner, Balles, and Hennig (2019) give examples where preconditioning with it distorts the optimization badly.
+Many "natural gradient" implementations nonetheless use the empirical Fisher because it reuses the gradients already computed, and Adam's second-moment estimate is closely related to its diagonal (lesson 01.08).
+
+## Problem 4
+
+(a) Let $X = t$ with probability $q$ and $0$ otherwise.
+Then $P(X \ge t) = q$ and $\mathbb{E}[X]/t = q$.
+
+(b) For $\varepsilon^2 \ge \sigma^2$, let $X = \mu \pm \varepsilon$ with probability $\frac{\sigma^2}{2\varepsilon^2}$ each and $X = \mu$ otherwise.
+Then $\operatorname{Var}(X) = \sigma^2$ and $P(|X - \mu| \ge \varepsilon) = \sigma^2 / \varepsilon^2$.
+
+(c) Chebyshev's bound holds for **every** distribution with the given variance, including the three-point distribution in (b).
+An average of $n$ independent bounded variables is not an arbitrary distribution: independence forces it to have light, nearly Gaussian tails, which Hoeffding's bound exploits and Chebyshev's cannot see.
+No average of many independent variables looks like the extremal distribution in (b).
+
+## Problem 5
+
+(a) $n \ge \ln(40) / (2 \times 10^{-4}) \approx 18{,}444.4$, so 18,445.
+
+(b) $1.96^2 / (4 \times 10^{-4}) = 9{,}604$.
+Hoeffding's bound is a guarantee for every $n$ and every distribution on $[0, 1]$, while the normal approximation is an asymptotic statement (accurate for $n$ in the thousands) about this particular kind of average.
+Writing both as $n = z^2 / (4\varepsilon^2)$, the normal approximation uses $z^2 = 1.96^2 \approx 3.84$, while Hoeffding's bound corresponds to $z^2 = 2 \ln(2/\delta) \approx 7.38$, because its tail bound $2e^{-z^2/2}$ is looser than the exact Gaussian tail.
+For planning evaluation sets, the normal approximation is the realistic number.
+
+(c) $1.96^2 \times 0.95 \times 0.05 / 10^{-4} \approx 1{,}825$.
+Fewer examples suffice for the same absolute precision near 95%, because the variance is smaller.
+But for strong models the relevant differences are also smaller: going from 95% to 96% removes 20% of the errors, and resolving a 1-point difference between two models needs precision well under 1 point.
+Measuring progress on a nearly saturated benchmark therefore needs large test sets, and a benchmark becomes useless once models make only a handful of errors on it.
+
+## Problem 6
+
+(a) $n \ge \ln(2 \times 1000 / 0.05) / (2 \times 0.02^2) = \ln(40{,}000) / 0.0008 \approx 13{,}246$.
+
+(b) With probability at least 95%, every estimate is within 2 points of its true value, including the chosen model's, so the overstatement is at most 2 points.
+(Without the union bound, using the per-model guarantee for the winner is invalid: the winner was chosen **because** its estimate was high.)
+
+(c) Lesson 00.06 showed that the best of many noisy scores is biased upward.
+The union bound caps that bias at $\varepsilon$, at the price of a test set whose size grows with $\ln k$.
+Equivalently, for a fixed test set, the guaranteed accuracy degrades as $\sqrt{\ln k / n}$, slowly but without limit, as more and more variants are compared on it.
+
+## Problem 7
+
+(a) Each term $w(x) f(x)$ with $x \sim q$ has mean $\mu$ and variance $\mathbb{E}_q[w^2 f^2] - \mu^2$, and $\mathbb{E}_q[w^2 f^2] = \int \frac{p^2}{q^2} f^2 q\, dx = \int \frac{p^2 f^2}{q}\, dx$.
+
+(b) With $q^* = fp/\mu$, $w f = \frac{p}{fp/\mu} f = \mu$ for every sample, a constant, so the variance is 0.
+It is unusable because it requires $\mu$, the very quantity being estimated, and sampling from $fp$, which is usually as hard as the original problem.
+It is useful as a guide: a good proposal resembles $|f| p$.
+
+(c) $\int \frac{p^2}{q}\, dx = \int \frac{\frac{1}{2\pi\sigma^2} e^{-x^2/\sigma^2}}{\frac{1}{\sqrt{2\pi}} e^{-x^2/2}}\, dx \propto \int e^{-x^2 (1/\sigma^2 - 1/2)}\, dx$, which is finite exactly when $1/\sigma^2 > 1/2$, that is, $\sigma < \sqrt{2}$.
+For $\sigma \ge \sqrt{2}$, the target is too wide for the proposal: the weights $p/q$ grow without bound in the tails, and their variance is infinite, even though their mean is exactly 1.
+
+## Problem 8
+
+(a) With one sample, the normalized weight is $w_1 / w_1 = 1$, so the estimator returns $f(x_1)$ with $x_1 \sim q$.
+Its expectation is $\mathbb{E}_q[f]$, not $\mathbb{E}_p[f]$: it is biased, maximally.
+
+(b) Write the estimator as $\frac{\frac{1}{n} \sum_i w_i f(x_i)}{\frac{1}{n} \sum_i w_i}$ with unnormalized weights $w = \tilde{p}/q$, where $\tilde{p} = Z p$.
+By the law of large numbers, the numerator converges to $\mathbb{E}_q[w f] = Z\, \mathbb{E}_p[f]$ and the denominator to $\mathbb{E}_q[w] = Z$, almost surely.
+The ratio of two convergent sequences converges to the ratio of the limits (the denominator's limit is nonzero), so the estimator converges to $\mathbb{E}_p[f]$.
+The bias is of order $1/n$, smaller than the standard error for large $n$.
+
+## Problem 9
+
+(a) $\mathbb{E}[b\, \nabla_\theta \log p_\theta(x)] = b\, \mathbb{E}[\nabla_\theta \log p_\theta(x)] = b \cdot 0 = 0$, using the mean-zero property of the score from section 2.
+
+(b) The estimator $(f - b) s$ has mean $\nabla J$ for every $b$, so minimizing its variance means minimizing its second moment $\mathbb{E}[(f - b)^2 s^2]$.
+Its derivative in $b$ is $-2\mathbb{E}[(f - b) s^2]$, which vanishes at $b^* = \mathbb{E}[f s^2] / \mathbb{E}[s^2]$.
+This equals $\mathbb{E}[f]$ only when $f$ and $s^2$ are uncorrelated; $\mathbb{E}[f]$ is the common practical choice because it is easy to estimate and usually close.
+
+(c) With $s = \varepsilon$ and $f = (1 + \varepsilon)^2$: $\mathbb{E}[f s^2] = \mathbb{E}[\varepsilon^2 + 2\varepsilon^3 + \varepsilon^4] = 1 + 0 + 3 = 4$, and $\mathbb{E}[s^2] = 1$, so $b^* = 4$.
+Then $(f - 4) s = (\varepsilon^2 + 2\varepsilon - 3)\varepsilon$, whose square has expectation $\mathbb{E}[\varepsilon^6 + 4\varepsilon^5 - 2\varepsilon^4 - 12\varepsilon^3 + 9\varepsilon^2] = 15 - 6 + 9 = 18$.
+The variance is $18 - 2^2 = 14$, better than the 18 achieved with $b = \mathbb{E}[f] = 2$.
+
+(d) The baseline may depend on anything that is fixed when $x$ is sampled, including $\theta$, because then it can be pulled out of the expectation over $x$ and the argument in (a) still works.
+It must not depend on $x$ itself: $\mathbb{E}[b(x)\, s(x)]$ is generally nonzero, which biases the gradient.
+In RL, a trajectory is a sequence of actions, and for the term belonging to the action at time $t$, the baseline may depend on the state at time $t$ and everything before it, but not on that action or anything after it.
+That is exactly why the standard baseline is a state-value function $V(s_t)$.
+
+## Problem 10
+
+(a) For $x \sim N(\theta, 1)$, the score is $s = x - \theta = \varepsilon$, so the estimate is $f(x) s = (1 + \varepsilon)^2 \varepsilon = \varepsilon + 2\varepsilon^2 + \varepsilon^3$.
+Its mean is $0 + 2 + 0 = 2$, as it should be.
+Its second moment is $\mathbb{E}[(\varepsilon + 2\varepsilon^2 + \varepsilon^3)^2] = \mathbb{E}[\varepsilon^2 + 4\varepsilon^4 + \varepsilon^6 + 4\varepsilon^3 + 2\varepsilon^4 + 4\varepsilon^5] = 1 + 12 + 15 + 0 + 6 + 0 = 34$, so the variance is $34 - 4 = 30$.
+
+(b) $x = \theta + \varepsilon$, so $\frac{d}{d\theta} f(x) = f'(x) = 2x = 2(1 + \varepsilon)$, with variance $4 \operatorname{Var}(\varepsilon) = 4$.
+
+## Problem 11
+
+(a) $\operatorname{Var}(f - \beta g) = \operatorname{Var}(f) - 2\beta \operatorname{Cov}(f, g) + \beta^2 \operatorname{Var}(g)$, a quadratic in $\beta$ minimized at $\beta^* = \operatorname{Cov}(f, g) / \operatorname{Var}(g)$.
+Substituting: $\operatorname{Var}(f) - \frac{\operatorname{Cov}(f, g)^2}{\operatorname{Var}(g)} = \operatorname{Var}(f)\left(1 - \rho^2\right)$.
+
+(b) $\mathbb{E}[U e^U] = \int_0^1 u e^u\, du = [u e^u - e^u]_0^1 = 1$, so $\operatorname{Cov}(e^U, U) = 1 - \frac{1}{2}(e - 1) \approx 0.1409$.
+$\mathbb{E}[e^{2U}] = \frac{e^2 - 1}{2}$, so $\operatorname{Var}(e^U) = \frac{e^2 - 1}{2} - (e - 1)^2 \approx 0.2420$.
+With $\operatorname{Var}(U) = \frac{1}{12}$, $\rho^2 = \frac{0.1409^2}{0.0833 \times 0.2420} \approx 0.984$, so the variance falls by a factor of $1/(1 - 0.984) \approx 61$.

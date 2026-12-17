@@ -1,0 +1,417 @@
+---
+title: Statistics and Monte Carlo
+description: Bias, variance, and MSE of estimators; Fisher information and the Cramer-Rao bound; concentration inequalities and how many samples an estimate needs; Monte Carlo, importance sampling, and control variates; and the score-function and reparameterization gradient estimators behind RL and VAEs.
+sidebar:
+  label: 01.04 Statistics and Monte Carlo
+lesson:
+  id: '01.04'
+  hours: 9
+  accurateAsOf: '2026-12-17'
+  prereqs:
+    hard: ['01.03']
+    soft: ['00.06']
+  subskills:
+    - Bias, variance, and the MSE decomposition for estimators
+    - The score function, Fisher information, and the Cramer-Rao bound
+    - Markov, Chebyshev, Hoeffding, and Bernstein inequalities, and sample-size calculations
+    - The union bound and why multiple comparisons cost only a logarithm
+    - Monte Carlo estimation and its standard error
+    - Importance sampling, self-normalization, effective sample size, and failure modes
+    - Control variates and baselines
+    - Score-function (REINFORCE) versus reparameterization gradient estimators
+---
+
+import TutorCheckpoint from '../../../../components/TutorCheckpoint.astro';
+import Lab from '../../../../components/Lab.astro';
+
+## Why this matters
+
+Machine learning runs on estimates.
+A minibatch gradient estimates the full gradient.
+A test-set accuracy estimates the accuracy on future data.
+In reinforcement learning, almost everything is an estimate built from random rollouts: returns, values, and the policy gradient itself, whose variance is the central practical problem of policy-gradient methods (Units 11 and 14).
+
+This lesson gives you the tools to reason about estimates.
+It covers how to judge an estimator (bias, variance, and the best variance possible), how many samples you need for a given accuracy (concentration inequalities), and how to estimate expectations and their gradients by sampling with as little variance as possible (Monte Carlo, importance sampling, control variates, and the two families of gradient estimators).
+Lesson 00.06 introduced confidence intervals and the bootstrap for comparing runs; this lesson supplies the theory underneath.
+
+**Buzzword decoder.**
+
+- **Estimator:** any function of the data used to guess an unknown quantity.
+- **Bias, variance, MSE:** how far off an estimator is on average, how much it fluctuates, and the total expected squared error.
+- **Score function:** the gradient of the log-likelihood with respect to the parameters.
+- **Fisher information:** the variance of the score; how much one observation tells you about a parameter.
+- **Concentration inequality:** a bound on how likely an average is to be far from its mean.
+- **Monte Carlo:** estimating an expectation by averaging over random samples.
+- **Importance sampling:** sampling from a different distribution than the one you care about, and correcting with weights.
+- **Control variate, baseline:** subtracting a correlated quantity with known mean to reduce variance without adding bias.
+- **REINFORCE / score-function estimator, reparameterization trick:** the two ways to estimate the gradient of an expectation.
+
+## 1. Estimators
+
+An **estimator** $\hat{\theta}$ is a function of random data, so it is itself a random variable.
+Three numbers describe how good it is:
+
+$$
+\operatorname{bias}(\hat{\theta}) = \mathbb{E}[\hat{\theta}] - \theta, \qquad \operatorname{Var}(\hat{\theta}) = \mathbb{E}\left[(\hat{\theta} - \mathbb{E}\hat{\theta})^2\right], \qquad \operatorname{MSE}(\hat{\theta}) = \mathbb{E}\left[(\hat{\theta} - \theta)^2\right].
+$$
+
+**The decomposition.**
+Add and subtract $\mathbb{E}\hat{\theta}$ inside the square:
+
+$$
+\mathbb{E}\left[(\hat{\theta} - \theta)^2\right] = \mathbb{E}\left[(\hat{\theta} - \mathbb{E}\hat{\theta})^2\right] + 2 (\mathbb{E}\hat{\theta} - \theta)\, \mathbb{E}\left[\hat{\theta} - \mathbb{E}\hat{\theta}\right] + (\mathbb{E}\hat{\theta} - \theta)^2 = \operatorname{Var}(\hat{\theta}) + \operatorname{bias}(\hat{\theta})^2,
+$$
+
+since the middle expectation is zero.
+Total error is variance plus squared bias.
+
+**Unbiased is not the same as best.**
+For Gaussian data, the variance estimator $\frac{1}{n-1} \sum_i (x_i - \bar{x})^2$ is unbiased, while dividing by $n$ (the MLE) is biased low.
+But the estimator with the smallest MSE divides by $n + 1$ (problem 1): accepting a little bias buys a larger reduction in variance.
+This trade-off, giving up some bias for less variance, recurs throughout the course: regularization, shrinkage, baselines in RL, and bootstrapped value estimates in temporal-difference learning (Unit 11) all make it.
+
+An estimator is **consistent** if $\hat{\theta}_n \to \theta$ in probability as $n \to \infty$.
+All three variance estimators above are consistent; the differences between them vanish for large $n$.
+
+## 2. Fisher information and the Cramer-Rao bound
+
+How small can an estimator's variance be?
+The answer comes from the **score**, the derivative of the log-likelihood of one observation:
+
+$$
+s(x; \theta) = \frac{\partial}{\partial \theta} \log p(x \mid \theta).
+$$
+
+**The score has mean zero.**
+$\mathbb{E}_\theta[s] = \int \frac{\partial_\theta p(x \mid \theta)}{p(x \mid \theta)} p(x \mid \theta)\, dx = \partial_\theta \int p(x \mid \theta)\, dx = \partial_\theta 1 = 0$
+(assuming we may differentiate under the integral).
+This one-line identity reappears in section 6 as the reason baselines do not bias policy gradients.
+
+The **Fisher information** is the variance of the score:
+
+$$
+I(\theta) = \mathbb{E}_\theta\left[s(x; \theta)^2\right] = -\mathbb{E}_\theta\left[\frac{\partial^2}{\partial \theta^2} \log p(x \mid \theta)\right].
+$$
+
+(The second form follows by differentiating $\mathbb{E}[s] = 0$ once more; problem 2.)
+The second form says that $I(\theta)$ is the expected curvature of the log-likelihood: a sharply peaked likelihood pins the parameter down, and a flat one does not.
+For a Bernoulli($p$), $I(p) = \frac{1}{p(1-p)}$: observations are most informative about $p$ near 0 or 1.
+
+**Theorem (Cramer-Rao).**
+If $\hat{\theta}$ is an unbiased estimator of $\theta$ from $n$ i.i.d. observations, then
+
+$$
+\operatorname{Var}(\hat{\theta}) \ge \frac{1}{n I(\theta)}.
+$$
+
+**Proof.**
+Let $S = \sum_i s(x_i; \theta)$ be the score of the whole sample, with mean 0 and variance $n I(\theta)$.
+Unbiasedness says $\int \hat{\theta}(x)\, p(x \mid \theta)\, dx = \theta$ for all $\theta$.
+Differentiating in $\theta$ gives $\mathbb{E}[\hat{\theta} S] = 1$, and since $\mathbb{E}[S] = 0$, $\operatorname{Cov}(\hat{\theta}, S) = 1$.
+By Cauchy-Schwarz, $1 = \operatorname{Cov}(\hat{\theta}, S)^2 \le \operatorname{Var}(\hat{\theta}) \operatorname{Var}(S) = \operatorname{Var}(\hat{\theta})\, n I(\theta)$. $\square$
+
+The MLE attains this bound asymptotically: under regularity conditions, $\sqrt{n}(\hat{\theta}_\text{MLE} - \theta) \to N(0, I(\theta)^{-1})$ in distribution.
+No consistent, well-behaved estimator does better for large $n$, which is the main theoretical argument for maximum likelihood.
+
+**The Fisher information matrix.**
+With a vector of parameters, $I(\theta) = \mathbb{E}[s s^\top] = -\mathbb{E}[\nabla^2_\theta \log p]$, the covariance of the score and the expected Hessian of the negative log-likelihood.
+For an exponential family it equals $\nabla^2 A(\eta) = \operatorname{Cov}[T(x)]$ (lesson 01.03).
+It defines a geometry on parameter space that the **natural gradient** uses: precondition the gradient by $I(\theta)^{-1}$, so that steps are measured by how much they change the distribution, not the raw parameters.
+K-FAC (lesson 01.01) approximates exactly this matrix, and TRPO and PPO (Unit 11) are built on the same idea.
+
+## 3. Concentration: how many samples do you need?
+
+The central limit theorem says that a sample mean is approximately normal for large $n$, but it gives no guarantee at any particular $n$.
+**Concentration inequalities** do.
+
+**Markov.**
+For a nonnegative random variable $X$ and $t > 0$: $P(X \ge t) \le \mathbb{E}[X] / t$.
+(Proof: $\mathbb{E}[X] \ge \mathbb{E}[X \cdot \mathbb{1}[X \ge t]] \ge t\, P(X \ge t)$.)
+
+**Chebyshev.**
+Applying Markov to $(X - \mu)^2$: $P(|X - \mu| \ge \varepsilon) \le \operatorname{Var}(X) / \varepsilon^2$.
+For a mean of $n$ i.i.d. samples with variance $\sigma^2$, this gives $P(|\bar{X} - \mu| \ge \varepsilon) \le \sigma^2 / (n \varepsilon^2)$, which decays only like $1/n$.
+
+**Hoeffding.**
+If the samples are bounded, $X_i \in [a, b]$, the tail decays exponentially:
+
+$$
+P(|\bar{X} - \mu| \ge \varepsilon) \le 2 \exp\left( -\frac{2 n \varepsilon^2}{(b - a)^2} \right).
+$$
+
+The proof applies Markov's inequality to $e^{\lambda (\bar{X} - \mu)}$ (the **Chernoff method**), uses Hoeffding's lemma that a bounded, mean-zero variable satisfies $\mathbb{E}[e^{\lambda X}] \le e^{\lambda^2 (b-a)^2 / 8}$, and optimizes over $\lambda$.
+Variables whose moment generating function is bounded this way are called **sub-Gaussian**: their tails are at least as light as a Gaussian's.
+Vershynin's book (in the resources) develops this toolkit properly.
+
+**Bernstein.**
+Hoeffding uses only the range, which is wasteful when the variance is much smaller than the range allows.
+If $|X_i - \mu| \le c$ and $\operatorname{Var}(X_i) = \sigma^2$, then
+
+$$
+P(|\bar{X} - \mu| \ge \varepsilon) \le 2 \exp\left( -\frac{n \varepsilon^2}{2\sigma^2 + 2c\varepsilon/3} \right).
+$$
+
+For small $\varepsilon$ this behaves like a Gaussian tail with the true variance.
+
+How these compare in practice, measured over 20,000 simulated datasets of $n = 1000$ coin flips:
+
+| Setting | Chebyshev | Hoeffding | Bernstein | Measured |
+|---|---|---|---|---|
+| Fair coin, $\varepsilon = 0.05$ | 0.10 | 0.013 | - | 0.002 |
+| Coin with $p = 0.01$, $\varepsilon = 0.01$ | - | 1 (vacuous) | 0.046 | 0.003 |
+
+All bounds hold, all are loose, and using the variance matters enormously for rare events.
+
+**Sample sizes.**
+Solving Hoeffding's bound for $n$: to estimate a probability (such as an accuracy) within $\pm\varepsilon$ with probability $1 - \delta$, it suffices to have
+
+$$
+n \ge \frac{\ln(2/\delta)}{2 \varepsilon^2}.
+$$
+
+For $\pm 1\%$ at 95% confidence, that is 18,445 examples.
+The normal approximation with worst-case variance $\frac{1}{4}$ gives 9,604 (problem 5).
+Either way, the takeaway for evaluation is that **an accuracy measured on 1,000 test examples is uncertain by about $\pm 3$ percentage points**, and differences smaller than that are noise.
+
+**The union bound and multiple comparisons.**
+If you evaluate $k$ models on the same test set, the chance that **any** of their estimates is off by $\varepsilon$ is at most $k$ times the chance for one, so $n \ge \frac{\ln(2k/\delta)}{2 \varepsilon^2}$ guarantees all of them at once.
+The cost of $k$ comparisons is only an additive $\ln k$, which is why one test set can support a few thousand comparisons but not unlimited "test set hill-climbing".
+This union-bound argument is also the first step of every generalization bound in lesson 01.10.
+
+## 4. Monte Carlo and importance sampling
+
+To estimate $\mu = \mathbb{E}_{x \sim p}[f(x)]$, draw $x_1, \ldots, x_n \sim p$ and average:
+
+$$
+\hat{\mu} = \frac{1}{n} \sum_{i=1}^n f(x_i), \qquad \operatorname{SE}(\hat{\mu}) = \frac{\sigma_f}{\sqrt{n}},
+$$
+
+where $\sigma_f$ is the standard deviation of $f(x)$, estimated from the same samples.
+The estimator is unbiased, and its error shrinks like $1/\sqrt{n}$ **regardless of the dimension of $x$**.
+Grid-based numerical integration gets exponentially worse with dimension, which is why sampling is the only practical way to compute expectations over images, sequences, or trajectories.
+
+The $1/\sqrt{n}$ rate is slow: each extra digit of accuracy costs 100 times more samples.
+So the practical work is reducing $\sigma_f$.
+
+### Importance sampling
+
+Sometimes sampling from $p$ is impossible or wasteful.
+For any distribution $q$ that is positive wherever $p f$ is nonzero,
+
+$$
+\mathbb{E}_p[f(x)] = \int f(x) \frac{p(x)}{q(x)} q(x)\, dx = \mathbb{E}_q\left[ w(x) f(x) \right], \qquad w(x) = \frac{p(x)}{q(x)}.
+$$
+
+So sample from $q$ and average $w(x_i) f(x_i)$.
+This is unbiased, and its variance depends on $q$: the best $q$ is proportional to $|f(x)| p(x)$ (problem 7), which concentrates samples where they matter.
+
+**Example: a rare event.**
+Estimate $P(Z > 4) \approx 3.17 \times 10^{-5}$ for a standard normal $Z$, using $10^5$ samples.
+Plain Monte Carlo sees only about 3 samples above 4, and returned $3.0 \times 10^{-5} \pm 1.7 \times 10^{-5}$ (relative error 58%).
+Importance sampling with $q = N(4, 1)$, which puts half its samples in the region of interest, returned $3.18 \times 10^{-5} \pm 2.1 \times 10^{-7}$ (relative error 0.7%).
+The standard error is 81 times smaller, so matching it with plain Monte Carlo would take about $81^2 \approx 6{,}600$ times more samples.
+
+**Failure modes.**
+Importance sampling can also make things much worse.
+If $q$ has lighter tails than $p$, the weights $p/q$ become huge in the tails, and the variance can be infinite even though the estimator is unbiased (problem 7 gives an example with two Gaussians).
+The estimate then looks stable for a long time and jumps whenever a rare, huge weight appears.
+The **effective sample size**
+
+$$
+\text{ESS} = \frac{(\sum_i w_i)^2}{\sum_i w_i^2}
+$$
+
+measures how many equally weighted samples the weighted set is worth: $n$ when all weights are equal, and 1 when one weight dominates.
+A small ESS is a warning sign.
+
+**Self-normalized importance sampling.**
+Often $p$ is known only up to a constant: a Bayesian posterior $p(\theta \mid D) \propto p(D \mid \theta) p(\theta)$, or an energy-based model.
+Then use the normalized weights $\tilde{w}_i = w_i / \sum_j w_j$, computed from unnormalized $w_i$, and estimate $\sum_i \tilde{w}_i f(x_i)$.
+The unknown constant cancels.
+This estimator is biased for finite $n$ (problem 8) but consistent.
+
+In RL, importance sampling corrects for data collected by a different policy than the one being evaluated or improved (**off-policy** learning).
+PPO's probability ratio $\pi_\theta(a \mid s) / \pi_\text{old}(a \mid s)$ is an importance weight, and clipping it is a way of controlling exactly the variance problem above (Unit 11).
+
+### Control variates
+
+Suppose you also compute a quantity $g(x)$ on the same samples, correlated with $f(x)$, whose mean $\mathbb{E}[g]$ is known exactly.
+Then for any constant $\beta$,
+
+$$
+\hat{\mu}_\beta = \frac{1}{n} \sum_i \left( f(x_i) - \beta \left( g(x_i) - \mathbb{E}[g] \right) \right)
+$$
+
+is still unbiased, and its variance $\operatorname{Var}(f) - 2\beta \operatorname{Cov}(f, g) + \beta^2 \operatorname{Var}(g)$ is minimized at $\beta^* = \operatorname{Cov}(f, g) / \operatorname{Var}(g)$, where it equals $(1 - \rho^2) \operatorname{Var}(f)$, with $\rho$ the correlation between $f$ and $g$.
+For example, to estimate $\mathbb{E}[e^U]$ with $U$ uniform on $[0, 1]$, use $g = U$ (mean $\frac{1}{2}$): the correlation is $\rho^2 \approx 0.984$, so the variance drops by a factor of about 60.
+In practice $\beta$ is estimated from the same samples, which adds a negligible bias.
+
+## 5. Gradients of expectations
+
+Many objectives in ML are expectations over a distribution that depends on the parameters:
+
+$$
+J(\theta) = \mathbb{E}_{x \sim p_\theta}\left[ f(x) \right].
+$$
+
+In RL, $p_\theta$ is the distribution of trajectories under a policy with parameters $\theta$, and $f$ is the return.
+In a VAE, $p_\theta$ is the encoder's distribution over latent codes, and $f$ is the reconstruction quality.
+The gradient cannot be computed by differentiating samples naively, because the samples themselves depend on $\theta$.
+There are two general estimators.
+
+### The score-function estimator (REINFORCE)
+
+Differentiate under the integral and use $\nabla_\theta p_\theta = p_\theta \nabla_\theta \log p_\theta$ (the **log-derivative trick**):
+
+$$
+\nabla_\theta J = \int f(x) \nabla_\theta p_\theta(x)\, dx = \mathbb{E}_{x \sim p_\theta}\left[ f(x)\, \nabla_\theta \log p_\theta(x) \right].
+$$
+
+So sample $x \sim p_\theta$, and average $f(x)$ times the score.
+This needs only that you can sample from $p_\theta$ and differentiate its log density.
+It does **not** need $f$ to be differentiable, or even known in closed form: $f$ can be the reward from an environment, a compiler's verdict, or a human rating.
+That is why it is the basis of policy-gradient RL, from Williams's REINFORCE (1992) to the GRPO used for training reasoning models (Unit 14).
+
+Its weakness is variance.
+**Baselines** help: since the score has mean zero (section 2), $\mathbb{E}[b\, \nabla_\theta \log p_\theta(x)] = 0$ for any constant $b$, so
+
+$$
+\nabla_\theta J = \mathbb{E}\left[ \left(f(x) - b\right) \nabla_\theta \log p_\theta(x) \right]
+$$
+
+for every $b$, and choosing $b$ well reduces the variance.
+A baseline is a control variate (section 4) with the score as the correlated quantity.
+In RL, the baseline is usually a learned estimate of the expected return from the current state (a **value function**), and $f(x) - b$ becomes the **advantage**.
+
+### The reparameterization estimator
+
+If $x$ can be written as a differentiable function of $\theta$ and parameter-free noise, $x = g_\theta(\varepsilon)$ with $\varepsilon \sim p(\varepsilon)$, and $f$ is differentiable, then
+
+$$
+\nabla_\theta J = \nabla_\theta \mathbb{E}_\varepsilon\left[ f(g_\theta(\varepsilon)) \right] = \mathbb{E}_\varepsilon\left[ \nabla_\theta f(g_\theta(\varepsilon)) \right].
+$$
+
+The expectation no longer depends on $\theta$, so the gradient moves inside, and autodiff computes it through the sample.
+For a Gaussian, $x = \mu + \sigma \varepsilon$ (lesson 01.03).
+This is how VAEs and diffusion models are trained (Unit 18).
+
+### Comparing them
+
+For $f(x) = x^2$ and $x \sim N(\theta, 1)$ at $\theta = 1$, the true gradient is $\frac{d}{d\theta} (\theta^2 + 1) = 2$.
+Per-sample variances, measured over $10^5$ samples and matching the exact values (problem 10):
+
+| Estimator | Per-sample estimate | Variance |
+|---|---|---|
+| Score function | $x^2 (x - \theta)$ | 30 |
+| Score function, baseline $b = \mathbb{E}[f] = 2$ | $(x^2 - 2)(x - \theta)$ | 18 |
+| Reparameterization | $2x$ | 4 |
+
+The reparameterization estimator uses the derivative of $f$, so it knows which direction improves $f$ at each sample; the score-function estimator only sees the value of $f$ and must infer the direction from correlations, which takes more samples.
+When $f$ is differentiable and the distribution can be reparameterized, prefer reparameterization.
+When $f$ is a black box or $x$ is discrete (actions, tokens), the score-function estimator with a good baseline is the tool, and much of RL engineering is the craft of making its variance manageable.
+
+## Summary
+
+- $\text{MSE} = \text{variance} + \text{bias}^2$. A biased estimator can have lower MSE than an unbiased one.
+- The score $\partial_\theta \log p$ has mean zero; its variance is the Fisher information $I(\theta)$. Unbiased estimators have variance at least $1/(n I(\theta))$, and the MLE attains this asymptotically.
+- Chebyshev gives $1/n$ tails; Hoeffding gives exponential tails for bounded variables; Bernstein also uses the variance. Estimating an accuracy to $\pm\varepsilon$ needs about $\ln(2/\delta)/(2\varepsilon^2)$ examples, and $k$ comparisons add only $\ln k$.
+- Monte Carlo error is $\sigma_f / \sqrt{n}$ in any dimension. Importance sampling reweights samples from $q$ by $p/q$; it can reduce variance enormously or make it infinite. Watch the effective sample size.
+- Control variates subtract a correlated quantity with known mean, reducing variance by the factor $1 - \rho^2$.
+- Score-function gradients $\mathbb{E}[f \nabla \log p_\theta]$ work for black-box $f$ and discrete $x$, and baselines reduce their variance without bias. Reparameterization gradients $\mathbb{E}[\nabla_\theta f(g_\theta(\varepsilon))]$ need a differentiable $f$ and usually have much lower variance.
+
+## Readings
+
+- **Required:** Mohamed, Rosca, Figurnov, and Mnih, ["Monte Carlo Gradient Estimation in Machine Learning"](https://arxiv.org/abs/1906.10652) (2020), sections 1 to 5 (about 2 hours): a careful, unified treatment of the score-function and reparameterization estimators and their variance.
+- **Optional:** Owen, [*Monte Carlo theory, methods and examples*](https://artowen.su.domains/mc/) (free online), the chapters on importance sampling and variance reduction.
+- **Optional:** Vershynin, [*High-Dimensional Probability*](https://www.math.uci.edu/~rvershyn/papers/HDP-book/HDP-book.pdf) (free PDF), chapter 2 on concentration of sums of independent random variables. It is written for mathematicians and will suit you.
+
+## Tutor checkpoint
+
+<TutorCheckpoint />
+
+## Problem set
+
+Write your answers in `workspace/problems/01.04.md`.
+[Solutions](/units/01-math/04-statistics-solutions/) are on a separate page.
+
+**Problem 1 (the best variance estimator).**
+Let $x_1, \ldots, x_n$ be i.i.d. $N(\mu, \sigma^2)$ and $S = \sum_i (x_i - \bar{x})^2$, so $S / \sigma^2 \sim \chi^2_{n-1}$, with mean $n - 1$ and variance $2(n - 1)$.
+(a) Compute the MSE of $S / c$ as an estimator of $\sigma^2$, as a function of $c$.
+(b) Show that it is minimized at $c = n + 1$.
+(c) For $n = 5$, compare the MSEs for $c = n - 1, n, n + 1$.
+
+**Problem 2 (Fisher information).**
+(a) Show that $\mathbb{E}[s^2] = -\mathbb{E}[\partial_\theta^2 \log p]$ by differentiating $\int s(x; \theta) p(x \mid \theta)\, dx = 0$ in $\theta$.
+(b) Compute the Fisher information for: a Bernoulli($p$); the mean of $N(\mu, \sigma^2)$ with $\sigma$ known; a Poisson($\lambda$).
+(c) For each, check that the MLE from $n$ observations attains the Cramer-Rao bound exactly.
+
+**Problem 3 (Fisher information as curvature).**
+(a) Show that for a model with parameter vector $\theta$, the Hessian of the expected negative log-likelihood $\mathbb{E}_{x \sim p_{\theta_0}}[-\log p_\theta(x)]$ at $\theta = \theta_0$ is the Fisher information matrix $I(\theta_0)$.
+(b) For logistic regression with inputs $x_i$, show that the Fisher information matrix (conditioned on the inputs) is $\sum_i p_i (1 - p_i) x_i x_i^\top$, which is the Hessian used in Newton's method in lab 01.03.
+(c) The **empirical Fisher** replaces the expectation over the model's labels with the observed labels: $\sum_i \nabla \log p(y_i \mid x_i) \nabla \log p(y_i \mid x_i)^\top$. Why is it not the same as the Fisher information, and when do they agree?
+
+**Problem 4 (Markov and Chebyshev are tight).**
+(a) Find a nonnegative random variable for which Markov's inequality holds with equality at a given $t$.
+(b) Find one for which Chebyshev's inequality holds with equality.
+(c) Despite (a) and (b), Hoeffding's bound is much smaller than Chebyshev's for averages. Why is that not a contradiction?
+
+**Problem 5 (evaluation set sizes).**
+(a) How many test examples does Hoeffding's inequality require to estimate an accuracy within $\pm 1\%$ with probability 95%?
+(b) The normal approximation with the worst-case variance $p(1 - p) \le \frac{1}{4}$ gives $n = 1.96^2 / (4 \varepsilon^2)$. Compute it, and explain why it is smaller.
+(c) If the true accuracy is about 95%, what does the normal approximation give? What does this suggest about evaluating strong models?
+
+**Problem 6 (union bound).**
+A team evaluates 1,000 model variants on one test set and picks the best.
+(a) How large must the test set be so that all 1,000 accuracy estimates are within $\pm 2\%$ of their true values simultaneously, with probability 95%?
+(b) With that test set, how much can the chosen model's measured accuracy overstate its true accuracy?
+(c) Relate this to lesson 00.06's discussion of selection bias.
+
+**Problem 7 (importance sampling variance).**
+(a) Show that the variance of the importance sampling estimator (per sample) is $\mathbb{E}_q[w^2 f^2] - \mu^2 = \int \frac{p^2 f^2}{q} dx - \mu^2$.
+(b) For $f \ge 0$, show that $q^* = f p / \mu$ gives zero variance. Why is this not directly usable?
+(c) Let $p = N(0, \sigma^2)$, $q = N(0, 1)$, and $f = 1$. For which $\sigma$ is the variance of the weights finite?
+
+**Problem 8 (self-normalized IS is biased).**
+(a) With $n = 1$ sample, what does the self-normalized estimator return, and what is its expectation?
+(b) Argue that it is consistent as $n \to \infty$.
+
+**Problem 9 (baselines).**
+(a) Prove that a constant baseline does not change the expected value of the score-function estimator.
+(b) For a scalar parameter, show that the variance-minimizing constant baseline is $b^* = \mathbb{E}[f s^2] / \mathbb{E}[s^2]$, where $s$ is the score. It is not $\mathbb{E}[f]$ in general.
+(c) In the section 5 example ($f = x^2$, $x \sim N(1, 1)$), compute $b^*$ and the resulting variance.
+(d) Can the baseline depend on $x$? On $\theta$? Explain what is allowed.
+
+**Problem 10 (estimator variances).**
+For $f(x) = x^2$ and $x = \theta + \varepsilon$, $\varepsilon \sim N(0, 1)$, at $\theta = 1$:
+(a) Show that the per-sample score-function estimate is $(1 + \varepsilon)^2 \varepsilon$ and that its variance is 30. (Use $\mathbb{E}[\varepsilon^4] = 3$, $\mathbb{E}[\varepsilon^6] = 15$.)
+(b) Show that the reparameterization estimate is $2(1 + \varepsilon)$, with variance 4.
+
+**Problem 11 (control variates).**
+(a) Derive $\beta^* = \operatorname{Cov}(f, g) / \operatorname{Var}(g)$ and the variance reduction factor $1 - \rho^2$.
+(b) For $f = e^U$ and $g = U$ with $U$ uniform on $[0, 1]$, compute $\operatorname{Cov}(f, g)$, $\operatorname{Var}(f)$, and $\rho^2$.
+
+## Lab
+
+<Lab dir="01.04-montecarlo" compute="Laptop CPU" hours={3} />
+
+You will measure the bias and variance of estimators by simulation, estimate Fisher information, compare concentration bounds with simulated tail probabilities, estimate a rare-event probability with importance sampling, and compare the score-function estimator (with and without a baseline) with the reparameterization estimator.
+
+## Rabbit holes
+
+- **Optimal baselines in RL.**
+  Greensmith, Bartlett, and Baxter (2004) analyzed variance reduction for policy gradients and derived optimal baselines; generalized advantage estimation (Schulman et al., 2015) trades bias for variance more aggressively. Unit 11 uses both.
+- **Gradient estimators for discrete variables.**
+  The Gumbel-softmax (or "concrete") relaxation makes discrete samples approximately reparameterizable. How much bias does the relaxation introduce?
+- **Quasi-Monte Carlo.**
+  Replacing random samples with carefully spread low-discrepancy sequences can beat the $1/\sqrt{n}$ rate for smooth integrands in moderate dimensions.
+
+## External resources
+
+All free:
+
+- [Mohamed et al., "Monte Carlo Gradient Estimation in Machine Learning"](https://arxiv.org/abs/1906.10652): the definitive survey of section 5; also covers measure-valued gradients, a third family.
+- [MIT 18.650, "Statistics for Applications"](https://ocw.mit.edu/courses/18-650-statistics-for-applications-fall-2016/) (Philippe Rigollet): full lecture videos on estimation, Fisher information, maximum likelihood, and testing; the best way to fill a statistics gap properly.
+- [Owen, *Monte Carlo theory, methods and examples*](https://artowen.su.domains/mc/): a complete free textbook on Monte Carlo methods.
+- [Vershynin, *High-Dimensional Probability*](https://www.math.uci.edu/~rvershyn/papers/HDP-book/HDP-book.pdf): concentration inequalities and their uses in data science, rigorous and readable; also the main reference for lesson 01.11.
+- [Murphy, *Probabilistic Machine Learning: Advanced Topics*](https://probml.github.io/pml-book/book2.html): free; chapters on Monte Carlo methods and gradient estimation, for reference.
