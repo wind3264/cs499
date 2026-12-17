@@ -1,0 +1,110 @@
+---
+title: 'Solutions: Neural networks from scratch'
+description: Worked solutions to the lesson 04.01 problem set.
+sidebar:
+  hidden: true
+---
+
+Solutions to the [lesson 04.01](/units/04-deep-learning/01-neural-networks/) problem set.
+Try each problem seriously before reading its solution; the point is the reasoning, not the answer.
+
+## Problem 1
+
+Suppose $w$ and $b$ classify all four points correctly, so $w \cdot x + b < 0$ for the negatives and $> 0$ for the positives:
+
+- $(0, 0)$: $b < 0$;
+- $(1, 1)$: $w_1 + w_2 + b < 0$;
+- $(0, 1)$: $w_2 + b > 0$;
+- $(1, 0)$: $w_1 + b > 0$.
+
+Adding the first two gives $w_1 + w_2 + 2b < 0$, and adding the last two gives $w_1 + w_2 + 2b > 0$, a contradiction.
+
+## Problem 2
+
+Augment every input to $\tilde x = (x, 1)$ and the weights to $\tilde w = (w, b)$, so the classifier is $\operatorname{sign}(\tilde w \cdot \tilde x)$ and the update $\tilde w \leftarrow \tilde w + y\tilde x$ is the perceptron's update of both $w$ and $b$.
+Assume a unit vector $u$ with $y_i\,u \cdot \tilde x_i \ge \gamma$ and $\lVert \tilde x_i \rVert \le R$ for all $i$, and start from $\tilde w_0 = 0$.
+
+At the $k$-th mistake, on example $i$:
+
+- $\tilde w_k \cdot u = \tilde w_{k - 1} \cdot u + y_i\,\tilde x_i \cdot u \ge \tilde w_{k - 1} \cdot u + \gamma$, so by induction $\tilde w_k \cdot u \ge k\gamma$;
+- $\lVert \tilde w_k \rVert^2 = \lVert \tilde w_{k - 1} \rVert^2 + 2y_i\,\tilde w_{k - 1} \cdot \tilde x_i + \lVert \tilde x_i \rVert^2 \le \lVert \tilde w_{k - 1} \rVert^2 + R^2$, because the mistake means $y_i\,\tilde w_{k - 1} \cdot \tilde x_i \le 0$; so $\lVert \tilde w_k \rVert^2 \le kR^2$.
+
+By Cauchy-Schwarz, $k\gamma \le \tilde w_k \cdot u \le \lVert \tilde w_k \rVert \le \sqrt kR$, so $k \le R^2/\gamma^2$.
+Steps between mistakes do not change $\tilde w$, so this bounds the total number of mistakes.
+
+Scaling: without a bias, scaling every $x$ by 10 scales $R$ and $\gamma$ by 10, leaving the bound unchanged; the perceptron's predictions are unchanged too, since $w$ just scales along.
+With the augmented constant 1, which is not scaled, $R$ grows by about 10 while $\gamma$ grows by less if the separator needs a bias, so the bound gets worse: the bias coordinate is effectively learned with a relatively tiny step.
+This is one reason to center and standardize inputs.
+
+## Problem 3
+
+With $Y = XW + \mathbf{1}b^\top$, $dY = dX\,W + X\,dW + \mathbf{1}\,db^\top$, so
+
+$$
+dL = \operatorname{tr}(G^\top dY) = \operatorname{tr}\big((GW^\top)^\top dX\big) + \operatorname{tr}\big((X^\top G)^\top dW\big) + (G^\top\mathbf{1})^\top db,
+$$
+
+using the cyclic property of the trace.
+Reading off the coefficients gives $\partial L/\partial X = GW^\top$, $\partial L/\partial W = X^\top G$, and $\partial L/\partial b = G^\top\mathbf{1}$.
+
+For softmax cross-entropy, $L = \frac1n\sum_i\big(-z_{i, y_i} + \log\sum_c e^{z_{ic}}\big)$.
+Differentiating the $i$-th term with respect to $z_{ic}$ gives $-\mathbf{1}\{c = y_i\} + e^{z_{ic}}/\sum_{c'}e^{z_{ic'}} = p_{ic} - \mathbf{1}\{c = y_i\}$, so $\partial L/\partial z = (P - Y_{\text{onehot}})/n$.
+
+## Problem 4
+
+Let $e = f - \ell$, which vanishes at $a$ and $a + h$.
+Fix $x \in (a, a + h)$ and define $\psi(t) = e(t) - K(t - a)(t - a - h)$, with $K$ chosen so that $\psi(x) = 0$.
+Then $\psi$ has three zeros, $a$, $x$, and $a + h$, so by Rolle's theorem twice $\psi''(\xi) = 0$ for some $\xi$, which gives $K = f''(\xi)/2$ (since $\ell'' = 0$).
+Hence $e(x) = \tfrac{f''(\xi)}{2}(x - a)(x - a - h)$, and $\lvert(x - a)(x - a - h)\rvert \le h^2/4$, at the midpoint.
+So $\lvert e(x) \rvert \le \tfrac{h^2}{8}\max\lvert f'' \rvert$.
+
+For $\sin$, $\max\lvert f'' \rvert = 1$, so $h^2/8 \le 10^{-6}$ needs $h \le 2.83 \times 10^{-3}$, and covering $[0, 2\pi]$ needs $m = 2\pi/h \approx 2{,}222$ units.
+The lab's table matches the $h^2/8$ rate: with $m = 64$, $h^2/8 = (2\pi/64)^2/8 = 0.0012$, exactly the measured error.
+
+## Problem 5
+
+(a) The network is $g(x) = c + \sum_{i=1}^m a_i\operatorname{relu}(w_ix + b_i)$.
+Unit $i$ is linear in $x$ except at $x = -b_i/w_i$ (if $w_i \ne 0$), so $g$ is linear between consecutive points of this set of at most $m$ kinks, giving at most $m + 1$ pieces.
+
+(b) Claim: $t^{\circ k}$ has $2^k$ pieces on $[0, 1]$, each mapping its interval linearly onto $[0, 1]$, with slopes alternating in sign.
+For $k = 1$, $t$ maps $[0, \tfrac12]$ up onto $[0, 1]$ and $[\tfrac12, 1]$ down onto $[0, 1]$.
+If the claim holds for $k$, take one piece $I$ of $t^{\circ k}$: it maps $I$ linearly onto $[0, 1]$, and $t$ has two pieces on $[0, 1]$, so $t^{\circ(k + 1)} = t \circ t^{\circ k}$ has exactly two pieces on $I$, each mapped onto $[0, 1]$, with slopes of opposite signs.
+Adjacent pieces have slopes of opposite signs, so no two of them merge, and the count is exactly $2^{k + 1}$.
+
+(c) By (a), a one-hidden-layer network with $m$ units has at most $m + 1$ pieces, so representing $2^k$ pieces needs $m + 1 \ge 2^k$.
+
+## Problem 6
+
+Suppose all outputs of layer $\ell - 1$ are linear on each interval of a common partition of $\mathbb{R}$ into $P$ intervals.
+A unit of layer $\ell$ has a pre-activation that is a linear combination of them, hence also linear on each interval.
+A linear function changes sign at most once on an interval, so applying ReLU adds at most one new breakpoint per interval: at most $P$ per unit.
+The $w$ units of the layer add at most $wP$ breakpoints in total, so all of layer $\ell$'s outputs are linear on a common partition with at most $P + wP = (w + 1)P$ intervals.
+The input layer is linear ($P = 1$), so after $L$ hidden layers $P \le (w + 1)^L$, and the final linear layer adds no breakpoints.
+
+## Problem 7
+
+(a) By Taylor's theorem, $L(\theta \pm \varepsilon) = L \pm \varepsilon L' + \tfrac{\varepsilon^2}{2}L'' \pm \tfrac{\varepsilon^3}{6}L''' + O(\varepsilon^4)$.
+The one-sided difference is $L' + \tfrac{\varepsilon}{2}L'' + O(\varepsilon^2)$.
+In the central difference the even terms cancel: $L' + \tfrac{\varepsilon^2}{6}L''' + O(\varepsilon^4)$.
+
+(b) The total error is about $C\varepsilon^2 + u/\varepsilon$ (relative to the scale of $L$).
+Setting the derivative $2C\varepsilon - u/\varepsilon^2$ to zero gives $\varepsilon \sim u^{1/3} \approx 5 \times 10^{-6}$, where the error is about $u^{2/3} \approx 2 \times 10^{-11}$.
+In float32, $u \approx 6 \times 10^{-8}$ gives $\varepsilon \sim 4 \times 10^{-3}$ and only about $10^{-5}$ accuracy, which is why gradient checks run in float64.
+
+(c) If some ReLU's pre-activation lies within $\varepsilon$ of zero, the perturbation crosses its kink, and the central difference averages the slopes on the two sides, while the analytic gradient uses one of them.
+The relative error for that entry can then be large although the code is correct.
+Avoid it by checking with a smooth activation such as tanh, by using random inputs and a small $\varepsilon$ (kinks are then unlikely to be that close), or by skipping entries where a pre-activation is within $\varepsilon$ of zero.
+
+## Problem 8
+
+Let units $i$ and $j$ of a hidden layer have identical incoming weights and biases, and identical outgoing weights, which is the case when every weight is initialized to the same value.
+They compute identical pre-activations $z_i = z_j$ on every input, so identical activations.
+The gradient reaching unit $i$ is $\delta_i = \phi'(z_i)\sum_k W^{\text{out}}_{ik}g_k$, which equals $\delta_j$, so their incoming weights receive identical gradients $\delta_i x$.
+Their outgoing weights receive gradients $h_i g_k$ and $h_j g_k$, also identical.
+After the update they are still identical, and by induction they stay identical forever: the layer acts as one unit, repeated.
+Random initialization breaks this symmetry.
+
+With one-dimensional input and zero first-layer biases, every first-layer unit computes $\operatorname{relu}(w_ix)$, whose only kink is at $x = 0$.
+All the first-layer kinks coincide, so at initialization the first layer offers just two linear pieces, and if the later biases are zero too, the whole network is positively homogeneous: $f(cx) = cf(x)$ for $c > 0$.
+Training moves the biases, but it starts from this degenerate arrangement.
+In 2-D, as with the spirals, every first-layer boundary line starts out passing through the origin.

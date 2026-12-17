@@ -1,0 +1,323 @@
+---
+title: Neural networks from scratch
+description: The perceptron and its convergence proof, why one layer cannot compute XOR, multilayer perceptrons, universal approximation constructed by hand and what it does not promise, what depth buys in linear regions, and backpropagation organized as layers with forward and backward passes.
+sidebar:
+  label: 04.01 Neural networks from scratch
+lesson:
+  id: '04.01'
+  hours: 4
+  accurateAsOf: '2026-12-17'
+  prereqs:
+    hard: ['01.02', '03.01']
+    soft: ['01.08', '01.10']
+  subskills:
+    - The perceptron algorithm and its mistake bound
+    - Why linear models cannot compute XOR, and how one hidden layer fixes it
+    - Universal approximation, its constructive proof in one dimension, and its limits
+    - Counting linear regions, and why depth can buy exponentially many
+    - Writing forward and backward passes for layers, and gradient checking
+    - Organizing a network and its training loop as modules
+---
+
+import TutorCheckpoint from '../../../../components/TutorCheckpoint.astro';
+import Lab from '../../../../components/Lab.astro';
+
+## Why this matters
+
+A neural network is a composition of simple functions, linear maps alternating with fixed nonlinearities, whose parameters are tuned by gradient descent.
+That one sentence describes every model from a 1958 perceptron to a frontier language model.
+This lesson builds the idea from its first version, proves the two classic theorems about it, and organizes the code the way every deep learning library does.
+
+The theorems matter because they are often quoted wrongly.
+"Neural networks can approximate any function" is true and says much less than it sounds.
+"Deep networks are more expressive than shallow ones" is also true, in a precise sense you will verify by counting.
+Getting both right gives you an accurate picture of what architecture can and cannot do on its own, before optimization and data enter.
+
+**Buzzword decoder.**
+
+- **Perceptron:** a linear classifier $\operatorname{sign}(w \cdot x + b)$ trained by a mistake-driven update.
+- **Multilayer perceptron (MLP):** layers of the form $h = \phi(Wx + b)$ stacked on top of each other; also called a fully connected or feedforward network.
+- **Activation function:** the fixed nonlinearity $\phi$ applied elementwise, such as ReLU, $\max(0, z)$.
+- **Hidden layer:** any layer between the input and the output.
+- **Width and depth:** the number of units in a layer, and the number of layers.
+- **Universal approximation:** the theorem that one hidden layer, wide enough, can approximate any continuous function on a bounded region.
+- **Linear region:** a region of input space on which a ReLU network is exactly linear.
+- **Backpropagation:** reverse-mode differentiation (lesson 01.02) applied to a network, layer by layer.
+- **Gradient check:** comparing analytic gradients with finite differences to catch bugs.
+
+## 1. The perceptron
+
+Rosenblatt's perceptron (1958) classifies $x \in \mathbb{R}^d$ as $\operatorname{sign}(w \cdot x + b)$, with labels $y \in \{-1, +1\}$.
+It learns by a rule simple enough to build in hardware: go through the examples, and whenever one is misclassified, that is $y_i(w \cdot x_i + b) \le 0$, update
+
+$$
+w \leftarrow w + y_ix_i, \qquad b \leftarrow b + y_i.
+$$
+
+The update tilts the boundary toward classifying that example correctly.
+You can read it as stochastic gradient descent with step size 1 on the loss $\max(0, -y(w \cdot x + b))$, the hinge loss of lesson 03.02 without its margin.
+
+**The convergence theorem.**
+Suppose the data are separable with margin $\gamma$: some unit vector $u$ (including the bias, by appending a constant 1 to every $x$) has $y_i\,u \cdot x_i \ge \gamma$ for all $i$, and every augmented $x_i$ has $\lVert x_i \rVert \le R$.
+Then the perceptron makes at most $(R/\gamma)^2$ mistakes, no matter the order of the examples or the dimension.
+The proof (Novikoff, 1962) tracks two quantities over the mistakes (problem 2):
+
+- each mistake increases $w \cdot u$ by $y_i\,x_i \cdot u \ge \gamma$, so after $k$ mistakes $w \cdot u \ge k\gamma$;
+- each mistake increases $\lVert w \rVert^2$ by $2y_i\,w \cdot x_i + \lVert x_i \rVert^2 \le R^2$, because a mistake means $y_i\,w \cdot x_i \le 0$, so $\lVert w \rVert \le \sqrt k R$.
+
+Since $w \cdot u \le \lVert w \rVert$, we get $k\gamma \le \sqrt kR$, which gives $k \le (R/\gamma)^2$.
+In the lab, with 500 points in $\mathbb{R}^5$:
+
+| Margin $\gamma$ | Mistakes made | Bound $(R/\gamma)^2$ |
+| --- | --- | --- |
+| 0.3 | 6 | 22 |
+| 0.1 | 20 | 196 |
+| 0.03 | 100 | 1,868 |
+| 0.01 | 148 | 19,524 |
+
+The bound holds, and it is loose: it is a worst case over all orderings.
+
+**The limit.**
+The perceptron can only learn linearly separable labelings, and the simplest one it cannot learn is XOR: the four corners of the unit square, labeled by whether exactly one coordinate is 1 (problem 1).
+On XOR the lab's perceptron makes a mistake on every example of every epoch, forever.
+Minsky and Papert's 1969 book made limits like this famous, and research on neural networks slowed for over a decade, partly because no one yet had a practical way to train more than one layer.
+
+## 2. Multilayer perceptrons
+
+The fix is to add a **hidden layer**: compute new features $h = \phi(W_1x + b_1)$ and classify linearly on top of them.
+With ReLU, $\phi(z) = \max(0, z)$, two hidden units suffice for XOR:
+
+$$
+h_1 = \operatorname{relu}(x_1 + x_2), \qquad h_2 = \operatorname{relu}(x_1 + x_2 - 1), \qquad f(x) = h_1 - 2h_2.
+$$
+
+At $(0, 0)$, $(0, 1)$, $(1, 0)$, and $(1, 1)$ this gives $0, 1, 1, 0$.
+
+A **multilayer perceptron** with $L$ layers computes
+
+$$
+h_0 = x, \qquad h_\ell = \phi(W_\ell h_{\ell - 1} + b_\ell) \ \ (\ell = 1, \ldots, L - 1), \qquad f(x) = W_Lh_{L - 1} + b_L.
+$$
+
+The last layer has no activation; for classification its outputs are logits, turned into probabilities by a softmax and trained with the cross-entropy loss of lesson 03.01.
+
+The nonlinearity is essential.
+Without it, every layer is linear, and a composition of linear maps is a single linear map, so a deep network would be no more expressive than logistic regression.
+
+## 3. Universal approximation
+
+How much can one hidden layer do?
+The classical answer is: anything continuous, if it is wide enough.
+
+**Theorem (universal approximation).**
+Let $\phi$ be continuous and not a polynomial.
+For every continuous $f$ on a compact set $K \subset \mathbb{R}^d$ and every $\varepsilon > 0$, there is a one-hidden-layer network $g(x) = \sum_{i=1}^m a_i\phi(w_i \cdot x + b_i)$ with $\max_{x \in K}\lvert f(x) - g(x) \rvert < \varepsilon$.
+
+Cybenko (1989) proved it for sigmoids, Hornik (1991) for general bounded activations, and Leshno, Lin, Pinkus, and Schocken (1993) showed that "not a polynomial" is exactly the right condition.
+
+**A proof you can build, in one dimension.**
+For ReLU and $d = 1$ the theorem has a constructive proof.
+Pick knots $k_0 < k_1 < \cdots < k_m$ and let $s_j$ be the slope of the straight segment from $(k_j, f(k_j))$ to $(k_{j + 1}, f(k_{j + 1}))$.
+Then
+
+$$
+g(x) = f(k_0) + s_0\operatorname{relu}(x - k_0) + \sum_{j=1}^{m - 1}(s_j - s_{j - 1})\operatorname{relu}(x - k_j)
+$$
+
+is the piecewise-linear interpolant of $f$: each unit $\operatorname{relu}(x - k_j)$ switches on at $k_j$ and changes the slope by exactly the right amount.
+That is a network with $m$ hidden units.
+For a smooth $f$ with knots spaced $h$ apart, the interpolation error is at most $h^2\max\lvert f'' \rvert/8$ (problem 4), so doubling the number of units divides the error by four.
+The lab builds this network for $\sin$ on $[0, 2\pi]$:
+
+| Hidden units $m$ | 4 | 8 | 16 | 32 | 64 |
+| --- | --- | --- | --- | --- | --- |
+| Max error | 0.211 | 0.070 | 0.019 | 0.0048 | 0.0012 |
+
+**What the theorem does not say.**
+
+- **How wide.** In $d$ dimensions, the same grid-based construction needs about $\varepsilon^{-d}$ units, which is hopeless for $d = 100$. Approximating general functions in high dimensions is cursed for any method (lesson 01.11); networks work because real targets are far from general.
+- **Whether training finds it.** The theorem says good weights exist. Whether gradient descent from a random start reaches them is a separate question.
+- **Whether it generalizes.** Fitting a function on finitely many training points says nothing about the points in between (lesson 01.10).
+
+So universal approximation is a sanity check that the model class is not crippled, like XOR was for the perceptron.
+It is not an explanation of why deep learning works.
+
+## 4. What depth buys
+
+If one hidden layer is universal, why use many?
+Counting **linear regions** gives a clean answer.
+
+A ReLU network is piecewise linear: each unit is either off (output 0) or on (output linear in its input), and each pattern of on and off units gives a linear function.
+In one dimension, a one-hidden-layer network with $m$ units is linear except at the $m$ points where some unit switches, so it has at most $m + 1$ pieces.
+Depth can do far better.
+The **tent map** $t(x) = 2\operatorname{relu}(x) - 4\operatorname{relu}(x - \tfrac12)$ maps $[0, 1]$ onto itself, going up and then down, so composing it with itself doubles the number of teeth:
+
+$$
+t^{\circ k} = \underbrace{t \circ t \circ \cdots \circ t}_{k \text{ times}}
+$$
+
+has $2^k$ linear pieces on $[0, 1]$.
+Each copy of $t$ needs only two ReLU units, so a network of width 2 and depth $k$, with $6k + 1$ parameters, computes it.
+In the lab, $k = 10$ gives 1,024 pieces from 61 parameters.
+A one-hidden-layer network would need at least $2^k - 1 = 1{,}023$ units to represent the same function exactly (problem 5).
+Telgarsky (2016) proved the approximate version: there are functions computed by deep networks of size $O(k^3)$ that every network of depth $O(k)$ needs about $2^k$ units to approximate even roughly.
+
+Approximation fails too, not just exact representation.
+The lab fits the $k = 6$ sawtooth (64 pieces) with one hidden layer whose kink locations are random, solving for the output weights by least squares.
+The target's variance is 0.083, so a mean squared error near 0.083 means the fit is no better than a constant:
+
+| Hidden units | 8 | 16 | 32 | 64 | 128 | 256 |
+| --- | --- | --- | --- | --- | --- | --- |
+| Mean squared error | 0.083 | 0.081 | 0.075 | 0.059 | 0.021 | 0.0046 |
+
+**A caution.**
+Exponentially many regions are possible, but not typical.
+The lab counts the pieces of randomly initialized networks along a line:
+
+| Network (1-D input) | Depth 1 | Depth 2 | Depth 4 | Depth 8 |
+| --- | --- | --- | --- | --- |
+| Width 8: median pieces | 9 | 13 | 20 | 35 |
+| Width 32: median pieces | 29 | 54 | 106 | 218 |
+
+The count grows roughly in proportion to the total number of units, not exponentially in depth, as Hanin and Rolnick (2019) showed holds in general at initialization.
+Depth gives the capacity for very complex functions; whether training uses it depends on the data.
+
+**On real data.**
+The lab trains on the three interleaved spirals from lab 01.02, with the same optimizer settings for every network:
+
+| Network | Parameters | Epochs | Train accuracy | Test accuracy |
+| --- | --- | --- | --- | --- |
+| One hidden layer of 256 | 1,539 | 300 | 65.3% | 61.5% |
+| One hidden layer of 256 | 1,539 | 1,500 | 99.2% | 97.0% |
+| Two hidden layers of 16 | 371 | 300 | 98.7% | 98.7% |
+
+The wide shallow network gets there eventually, but the deeper one learns the spirals with a quarter of the parameters in a fifth of the training.
+
+## 5. Backpropagation, organized as layers
+
+Lesson 01.02 derived reverse-mode differentiation, and lab 01.02 built it as a tape: every operation recorded itself, and `backward` replayed the tape in reverse.
+Deep learning code usually organizes the same computation around **layers** (modules), each owning its parameters and knowing its own derivative.
+Every layer implements two methods:
+
+- `forward(x)`: compute the output, and save whatever the backward pass will need.
+- `backward(g)`: given $g = \partial L/\partial(\text{output})$, compute the gradients of the layer's parameters and return $\partial L/\partial x$.
+
+A network is a list of layers; its forward pass calls each layer in order, and its backward pass calls them in reverse, passing the gradient along.
+This is backpropagation: the chain rule, applied one layer at a time, with each layer computing a vector-Jacobian product without ever forming a Jacobian.
+
+**The linear layer.**
+For a batch $X \in \mathbb{R}^{n \times d_{\text{in}}}$ (one example per row), $Y = XW + \mathbf{1}b^\top$.
+With $G = \partial L/\partial Y$, the differential $dL = \operatorname{tr}(G^\top dY)$ and $dY = X\,dW + dX\,W + \mathbf{1}\,db^\top$ give (problem 3, and lesson 01.02)
+
+$$
+\frac{\partial L}{\partial W} = X^\top G, \qquad \frac{\partial L}{\partial b} = G^\top\mathbf{1}, \qquad \frac{\partial L}{\partial X} = GW^\top.
+$$
+
+The batch sum in $\partial L/\partial W$ comes for free from the matrix product, and the bias gradient sums $G$ over the batch.
+A shape check catches most mistakes: every gradient has the shape of the thing it is a gradient of.
+
+**Activations** act elementwise, so their backward pass multiplies elementwise: ReLU passes $g$ where its input was positive and zero elsewhere, and tanh multiplies by $1 - \tanh^2$, using the saved output.
+
+**The loss.**
+For softmax cross-entropy averaged over $n$ examples, the gradient with respect to the logits is $(\operatorname{softmax}(z) - \text{onehot}(y))/n$: predicted probabilities minus the truth.
+
+**Training loop.**
+Shuffle the data each epoch, and for each minibatch run forward, loss, backward, and an optimizer step.
+The lab uses SGD with heavy-ball momentum, $v \leftarrow \beta v + g$, $\theta \leftarrow \theta - \eta v$ (lesson 01.08).
+Every deep learning framework has these same pieces: PyTorch's `nn.Module` holds parameters and defines `forward`, autograd records the tape so that you never write `backward` by hand, and `torch.optim` implements the step.
+
+**Gradient checking.**
+Hand-written backward passes are easy to get subtly wrong, so verify them with **central differences**:
+
+$$
+\frac{\partial L}{\partial\theta_i} \approx \frac{L(\theta + \varepsilon e_i) - L(\theta - \varepsilon e_i)}{2\varepsilon}.
+$$
+
+Compare with the relative error $\lvert a - n \rvert/(\lvert a \rvert + \lvert n \rvert)$, in float64.
+A correct implementation gives around $10^{-7}$ or smaller; a bug usually gives something near 1.
+Problem 7 explains the choice of $\varepsilon$ and why checks can fail spuriously at ReLU kinks.
+
+## Summary
+
+- The perceptron learns separable data within $(R/\gamma)^2$ mistakes, but no linear model computes XOR.
+- An MLP alternates linear layers with elementwise nonlinearities; without the nonlinearity it collapses to one linear map.
+- One hidden layer is a universal approximator, constructively so for ReLU in 1-D, but the theorem says nothing about how wide, trainable, or generalizable the network is.
+- One-hidden-layer ReLU networks on a line have at most (units + 1) pieces; depth $k$ and width 2 can produce $2^k$. Random deep networks do not realize this, so depth is capacity, not a guarantee.
+- Backpropagation is reverse mode organized by layers: each layer saves what it needs in `forward` and returns $\partial L/\partial x$ in `backward`. Check every hand-written backward pass with central differences.
+
+## Readings
+
+- **Required:** Prince, [*Understanding Deep Learning*](https://udlbook.github.io/udlbook/) (free PDF), chapters 3 and 4 (about 2 hours): shallow and deep networks, with excellent figures of linear regions and of how depth folds input space.
+- **Required:** Nielsen, ["A visual proof that neural nets can compute any function"](http://neuralnetworksanddeeplearning.com/chap4.html) (chapter 4 of *Neural Networks and Deep Learning*; about 1 hour): universal approximation built from step functions, interactively.
+- **Optional:** Telgarsky, ["Benefits of depth in neural networks"](https://arxiv.org/abs/1602.04485) (2016): the depth-separation theorem behind section 4, with a short proof.
+- **Optional:** Hanin and Rolnick, ["Complexity of Linear Regions in Deep Networks"](https://arxiv.org/abs/1901.09021) (2019): why typical networks have far fewer regions than the maximum.
+
+## Tutor checkpoint
+
+<TutorCheckpoint />
+
+## Problem set
+
+Write your answers in `workspace/problems/04.01.md`.
+[Solutions](/units/04-deep-learning/01-neural-networks-solutions/) are on a separate page.
+
+**Problem 1 (XOR).**
+Prove that no $w \in \mathbb{R}^2$, $b \in \mathbb{R}$ satisfies $\operatorname{sign}(w \cdot x + b) = y$ on the four XOR points.
+
+**Problem 2 (perceptron convergence).**
+Complete the proof of the $(R/\gamma)^2$ mistake bound from section 1, including how the bias is handled by augmenting each $x$ with a constant 1.
+What happens to the bound if you scale all inputs by 10?
+
+**Problem 3 (the linear layer).**
+Derive the three gradients of the linear layer in section 5 from the differential $dL = \operatorname{tr}(G^\top dY)$.
+Then derive the gradient of the mean softmax cross-entropy with respect to the logits.
+
+**Problem 4 (interpolation error).**
+Let $f$ be twice continuously differentiable on $[a, a + h]$ and $\ell$ the line through its values at the endpoints.
+Show that $\lvert f(x) - \ell(x) \rvert \le \tfrac{h^2}{8}\max\lvert f'' \rvert$.
+How many ReLU units does the construction of section 3 need to approximate $\sin$ on $[0, 2\pi]$ to within $10^{-6}$?
+
+**Problem 5 (pieces and depth).**
+(a) Show that a one-hidden-layer ReLU network on $\mathbb{R}$ with $m$ hidden units has at most $m + 1$ linear pieces.
+(b) Show by induction that $t^{\circ k}$ has exactly $2^k$ pieces on $[0, 1]$.
+(c) Conclude that a one-hidden-layer network needs at least $2^k - 1$ units to represent $t^{\circ k}$ on $[0, 1]$.
+
+**Problem 6 (an upper bound for deep networks).**
+Show that a ReLU network on $\mathbb{R}$ with $L$ hidden layers of width $w$ has at most $(w + 1)^L$ linear pieces.
+Hint: if the input to a layer is piecewise linear with $P$ pieces, how many new kinks can one ReLU unit add?
+
+**Problem 7 (gradient checking).**
+(a) Show that the one-sided difference $(L(\theta + \varepsilon) - L(\theta))/\varepsilon$ has error $O(\varepsilon)$ and the central difference $O(\varepsilon^2)$.
+(b) With rounding error of size $u \approx 10^{-16}$ in each evaluation of $L$, the central difference also has an error of about $u/\varepsilon$. Which $\varepsilon$ balances the two, and what accuracy does it give?
+(c) Why can a correct ReLU network fail a gradient check, and how would you avoid it?
+
+**Problem 8 (symmetry).**
+Suppose every weight of a hidden layer is initialized to the same value.
+Show that under gradient descent all its units remain identical forever, so the layer behaves like a single unit.
+What does initializing every bias of the first layer to zero do to a network with one-dimensional input?
+
+## Lab
+
+<Lab dir="04.01-mlp" compute="Laptop CPU" hours={3} />
+
+You will train a perceptron against its mistake bound, build a layer library with hand-written backward passes and a gradient checker, train it on the spirals, set the weights of a universal approximator by hand, and build a 61-parameter network with 1,024 linear pieces.
+
+## Rabbit holes
+
+- **Approximation rates.**
+  Barron (1993) showed that functions with a bounded Fourier moment can be approximated with mean squared error $O(1/m)$ by $m$ sigmoid units in any dimension, escaping the curse for that class.
+- **Width versus depth, the other way.**
+  Narrow, arbitrarily deep ReLU networks are also universal: width $d + 1$ suffices for continuous functions on $\mathbb{R}^d$ and width $d$ does not (Hanin and Sellke, 2017; see also Lu et al., 2017).
+- **The perceptron in the dual.**
+  The perceptron's weight vector is a sum of training examples, so it can be kernelized like the SVM of lesson 03.02; its averaged version generalizes about as well as an SVM.
+- **Linear regions in practice.**
+  Exact enumeration and counting of regions in higher dimensions is an active line of work on what networks actually compute.
+
+## External resources
+
+All free:
+
+- [3Blue1Brown, "But what is a neural network?"](https://www.youtube.com/watch?v=aircAruvnKk): the clearest visual introduction to layers, weights, and biases.
+- [3Blue1Brown, "Backpropagation calculus"](https://www.youtube.com/watch?v=tIeHLnjs5U8): the chain rule through a network, drawn out term by term.
+- [Andrej Karpathy, "The spelled-out intro to neural networks and backpropagation: building micrograd"](https://www.youtube.com/watch?v=VMj-3S1tku0): a scalar autograd engine and an MLP from scratch, if you want a second pass at lab 01.02.
+- [Stanford CS231n, "Backpropagation, Intuitions"](https://cs231n.github.io/optimization-2/): gates, local gradients, and the patterns that make hand-written backward passes easy.
