@@ -1,0 +1,104 @@
+---
+title: 'Solutions: Activations and initialization'
+description: Worked solutions to the lesson 04.02 problem set.
+sidebar:
+  hidden: true
+---
+
+Solutions to the [lesson 04.02](/units/04-deep-learning/02-activations-init/) problem set.
+Try each problem seriously before reading its solution; the point is the reasoning, not the answer.
+
+## Problem 1
+
+(a) $\sigma'(z) = e^{-z}/(1 + e^{-z})^2 = \sigma(z)(1 - \sigma(z))$.
+With $s = \sigma(z) \in (0, 1)$, $s(1 - s) = \tfrac14 - (s - \tfrac12)^2 \le \tfrac14$, with equality at $z = 0$.
+
+(b) For a unit with pre-activation $z = \sum_j w_jh_j + b$, $\partial L/\partial w_j = \delta\,h_j$ with $\delta = \partial L/\partial z$, the same for every $j$.
+If every $h_j > 0$, all these gradients have the sign of $\delta$.
+So on each example, the update to the unit's weight vector points into the all-positive or the all-negative orthant.
+If the weights need to move in a direction with mixed signs, gradient descent can only get there by zigzagging between the two orthants.
+Averaging over a minibatch softens this, but zero-centered activations (tanh, or normalization layers) avoid it.
+
+## Problem 2
+
+(a) Assume the weights $W_{ij}$ are independent of each other and of $h$, with mean 0 and variance $\sigma_w^2$, and that the $h_j$ are identically distributed.
+Then $\mathbb{E}[z_i] = \sum_j\mathbb{E}[W_{ij}]\mathbb{E}[h_j] = 0$, and
+
+$$
+\mathbb{E}[z_i^2] = \sum_{j, k}\mathbb{E}[W_{ij}W_{ik}]\,\mathbb{E}[h_jh_k] = \sum_j\sigma_w^2\,\mathbb{E}[h_j^2] = n_{\text{in}}\sigma_w^2\,\mathbb{E}[h_j^2],
+$$
+
+since $\mathbb{E}[W_{ij}W_{ik}] = 0$ for $j \ne k$.
+Note that it is $\mathbb{E}[h^2]$, not $\operatorname{Var}(h)$, that appears: ReLU outputs have a nonzero mean, and it counts.
+
+(b) $\mathbb{E}[\operatorname{relu}(z)^2] = \mathbb{E}[z^2\mathbf{1}\{z > 0\}] = \tfrac12\mathbb{E}[z^2]$ by symmetry, and $\mathbb{E}[z^2] = \operatorname{Var}(z)$ since the mean is 0.
+So $\operatorname{Var}(z') = n_{\text{in}}\sigma_w^2\cdot\tfrac12\operatorname{Var}(z)$, preserved when $\sigma_w^2 = 2/n_{\text{in}}$.
+
+(c) The backward pass computes $\delta^{\text{prev}}_j = \sum_i W_{ij}\,\phi'(z_i)\,\delta_i$, a sum over the $n_{\text{out}}$ units.
+Treating $W$ as independent of $\phi'(z)$ and $\delta$ (an approximation, since $W$ was also used in the forward pass, but accurate for wide layers), the same argument gives $\mathbb{E}[(\delta^{\text{prev}}_j)^2] = n_{\text{out}}\sigma_w^2\,\mathbb{E}[\phi'(z)^2]\,\mathbb{E}[\delta_i^2]$.
+Preserving it requires $n_{\text{out}}\sigma_w^2\,\mathbb{E}[\phi'(z)^2] = 1$; for ReLU, $\mathbb{E}[\phi'^2] = \tfrac12$ and $\sigma_w^2 = 2/n_{\text{out}}$.
+
+## Problem 3
+
+(a) $\operatorname{Var}(U(-a, a)) = \int_{-a}^a\frac{x^2}{2a}\,dx = \frac{a^2}{3}$.
+Setting $a^2/3 = 2/(n_{\text{in}} + n_{\text{out}})$ gives $a = \sqrt{6/(n_{\text{in}} + n_{\text{out}})}$.
+
+(b) The variance is $1/(3n_{\text{in}})$, so each ReLU layer multiplies the pre-activation variance by $n_{\text{in}}\cdot\frac{1}{3n_{\text{in}}}\cdot\frac12 = \frac16$.
+After 50 layers that is $6^{-50} \approx 1.2 \times 10^{-39}$, below the smallest normal float32 number; the standard deviation is $6^{-25} \approx 3.5 \times 10^{-20}$.
+
+## Problem 4
+
+(a) Since $x$ is fixed, $\mathbb{E}[xm] = x\,\mathbb{E}[m] = x\Phi(x)$.
+
+(b) $\operatorname{GELU}'(x) = \Phi(x) + x\varphi(x)$, with $\varphi$ the standard normal density.
+For $x \ge 0$ both terms are nonnegative and $\Phi(x) > 0$, so the derivative is positive.
+Let $g(x) = \Phi(x) + x\varphi(x)$.
+Using $\varphi'(x) = -x\varphi(x)$, $g'(x) = 2\varphi(x) - x^2\varphi(x) = \varphi(x)(2 - x^2)$.
+So $g$ decreases on $(-\infty, -\sqrt2)$ and increases on $(-\sqrt2, \sqrt2)$.
+As $x \to -\infty$, $\Phi(x) \approx \varphi(x)/\lvert x \rvert$ is much smaller than $\lvert x \rvert\varphi(x)$, so $g < 0$ there and $g$ stays negative down to $-\sqrt2$.
+Since $g(0) = \tfrac12 > 0$, $g$ has exactly one zero, in $(-\sqrt2, 0)$, which is GELU's unique minimum.
+Numerically it is at $x \approx -0.752$, where $\operatorname{GELU}(x) \approx -0.170$.
+
+## Problem 5
+
+The standard block has $2 \cdot 4d^2 = 8d^2$ parameters, and SwiGLU has $3dh$.
+Equating them gives $h = \tfrac83 d$.
+For $d = 4{,}096$, $\tfrac83 d \approx 10{,}923$; Llama rounds up to a multiple of 256, giving $11{,}008 = 43 \times 256$.
+
+## Problem 6
+
+(a) An orthogonal $W$ satisfies $W^\top W = I$, so $\lVert Wx \rVert^2 = x^\top W^\top Wx = \lVert x \rVert^2$.
+A product of orthogonal matrices is orthogonal, so the network maps every $x$ to a vector of the same norm.
+Its Jacobian is that product, an orthogonal matrix, whose singular values are all 1.
+
+(b) For one layer, $\mathbb{E}\lVert Wx \rVert^2 = \sum_i\mathbb{E}\big(\sum_jW_{ij}x_j\big)^2 = \sum_i\sum_j\tfrac1n x_j^2 = \lVert x \rVert^2$.
+Conditioning on the output of the previous layers and applying this repeatedly gives $\mathbb{E}\lVert W_L\cdots W_1x \rVert^2 = \lVert x \rVert^2$.
+
+But the expectation is dominated by rare large values.
+The logarithm of the squared norm is a sum of $L$ independent terms $\log(\lVert W_\ell u \rVert^2)$ with $u$ a unit vector, and by Jensen's inequality each has negative mean, since $\mathbb{E}\log X < \log\mathbb{E}X = 0$.
+So the typical norm shrinks exponentially with depth while the mean stays at 1.
+The singular values of the product spread apart exponentially: a few directions are greatly amplified and most are crushed, which is exactly the ill-conditioning orthogonal initialization avoids.
+
+## Problem 7
+
+(a) With weights of variance $\sigma_w^2/n$ and equal widths $n$: $\mathbb{E}[(\delta z'_i)^2] = \frac{\sigma_w^2}{n}\lVert \delta h \rVert^2$.
+Then $\mathbb{E}[(\delta h'_i)^2] = \mathbb{E}[\phi'(z'_i)^2]\,\frac{\sigma_w^2}{n}\lVert \delta h \rVert^2$ by the assumed independence, and summing over the $n$ units gives $\mathbb{E}\lVert \delta h' \rVert^2 = \sigma_w^2\,\mathbb{E}[\phi'(z)^2]\,\lVert \delta h \rVert^2 = \chi\lVert \delta h \rVert^2$.
+The backward pass multiplies by the transposes of the same matrices and the same derivatives, so squared gradient norms scale by the same $\chi$ per layer.
+
+(b) For ReLU, $\phi'(z)^2 = \mathbf{1}\{z > 0\}$, whose expectation under any zero-mean symmetric distribution is $\tfrac12$, whatever $q$ is.
+So $\chi = \sigma_w^2/2$.
+
+(c) For $q > 0$, $\lvert\tanh z\rvert < \lvert z \rvert$ for $z \ne 0$, so $\mathbb{E}[\tanh(z)^2] < \mathbb{E}[z^2] = q$, and $q' = \sigma_w^2\mathbb{E}[\tanh(z)^2] < \sigma_w^2q \le q$.
+The sequence decreases and is bounded below by 0, so it converges, and its limit must be a fixed point; any $q > 0$ satisfies $q' < q$, so the limit is $q^* = 0$.
+At $q = 0$, $\tanh'(0)^2 = 1$, so $\chi = \sigma_w^2$: below 1 for $\sigma_w^2 < 1$, and exactly 1 for LeCun's $\sigma_w^2 = 1$, where the convergence to zero is only polynomial.
+
+## Problem 8
+
+First, record the standard deviation of every layer's pre-activations with forward hooks.
+With PyTorch's default initialization and ReLU, problem 3 says the variance falls by about 6 per layer, so the standard deviation at layer 30 is around $6^{-15} \approx 2 \times 10^{-12}$ of its input value: the output is essentially constant, which is why the loss sits at the mean.
+
+Second, record each layer's weight-gradient norm after one backward pass.
+They should shrink by orders of magnitude from the last layer to the first: the early layers receive essentially no gradient.
+
+The fix is He initialization (or orthogonal with gain $\sqrt 2$) for every linear layer, after which both measurements should stay roughly constant across depth.
+Adding normalization layers or residual connections (lesson 04.03) would also fix it, and is what modern architectures do.

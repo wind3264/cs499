@@ -27,7 +27,7 @@ There are no grades, exams, or deadlines, and none should ever be added.
 ## Current state
 
 - Phase: building content (owner authorized continuous building on 2026-12-17; keep going until told to stop).
-- Published lessons: all of Units 0 (00.01-00.06), 1 (01.01-01.11), 2 (02.01-02.06), and 3 (03.01-03.07), plus 04.01. Next: 04.02 (activations and initialization; labs use PyTorch on CPU with generated data from here on).
+- Published lessons: all of Units 0 (00.01-00.06), 1 (01.01-01.11), 2 (02.01-02.06), and 3 (03.01-03.07), plus 04.01-04.02. Next: 04.03 (normalization and residual connections; Unit 4 labs from 04.02 on use PyTorch on CPU with generated data).
 - Not yet verified end to end: completing GitHub sign-in (needs the owner to click "Authorize" on GitHub once); everything up to that redirect works locally and in production.
 
 ## Infrastructure

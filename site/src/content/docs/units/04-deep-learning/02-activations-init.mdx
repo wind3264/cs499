@@ -1,0 +1,287 @@
+---
+title: Activations and initialization
+description: Sigmoid, tanh, ReLU, GELU, SiLU, and gated units like SwiGLU and why each replaced the last; initialization derived from variance preservation (LeCun, Xavier, He), orthogonal initialization, and the mean-field theory of signal propagation with its ordered and chaotic phases and the edge of chaos between them.
+sidebar:
+  label: 04.02 Activations and initialization
+lesson:
+  id: '04.02'
+  hours: 4
+  accurateAsOf: '2026-12-17'
+  prereqs:
+    hard: ['04.01', '01.03']
+    soft: ['01.11']
+  subskills:
+    - How saturation and derivative size make sigmoid and tanh hard to train deep
+    - ReLU, GELU, SiLU, and dead units
+    - Gated feed-forward blocks (GLU, SwiGLU) and their parameter accounting
+    - Deriving LeCun, Xavier, and He initialization from a variance calculation
+    - Orthogonal initialization and why exact norm preservation helps
+    - The mean-field variance map, its fixed point, and the gradient factor chi
+    - Diagnosing a bad initialization from activation and gradient statistics
+---
+
+import TutorCheckpoint from '../../../../components/TutorCheckpoint.astro';
+import Lab from '../../../../components/Lab.astro';
+
+## Why this matters
+
+Before 2010, networks deeper than a few layers were considered nearly impossible to train from a random start.
+A large part of what changed was two small choices: which nonlinearity to use, and how to scale the random initial weights.
+Both are decided by the same question: as a signal passes forward through many layers, and its gradient passes backward, does it stay a reasonable size, shrink to nothing, or blow up?
+
+You will meet the answers everywhere.
+Every `nn.Linear` in PyTorch draws its weights from a specific distribution, and the default is not always what you want.
+Modern transformers use GELU or SwiGLU, scale their initial weights in specific ways that depend on depth, and use a hyperparameter-transfer theory (μP) built on the calculations in this lesson.
+When a training run produces NaNs in the first hundred steps, or its loss never moves, the tools here are how you find out why.
+
+**Buzzword decoder.**
+
+- **Saturation:** an activation's flat region, where its derivative is near zero and gradients die.
+- **Dead ReLU:** a ReLU unit whose input is negative for every example, so it outputs zero and gets no gradient.
+- **GELU, SiLU (Swish):** smooth ReLU-like activations, $x\Phi(x)$ and $x\sigma(x)$.
+- **Gated linear unit (GLU):** an elementwise product of two linear projections, one passed through an activation that acts as a gate.
+- **Fan-in and fan-out:** the number of inputs and outputs of a layer.
+- **LeCun, Xavier (Glorot), He (Kaiming) initialization:** random weights with variance $1/\text{fan-in}$, $2/(\text{fan-in} + \text{fan-out})$, and $2/\text{fan-in}$.
+- **Orthogonal initialization:** weights drawn as a random orthogonal matrix.
+- **Mean-field theory:** the analysis of a network in the limit of infinite width, where pre-activations become Gaussian.
+- **Edge of chaos:** the initialization at which gradients neither vanish nor explode with depth.
+
+## 1. Activation functions
+
+An activation function $\phi$ must be nonlinear (lesson 04.01), cheap, and, above all, must let gradients through.
+In the backward pass each layer multiplies the gradient elementwise by $\phi'(z)$, so a network of depth $L$ multiplies by $L$ of these factors.
+
+**Sigmoid**, $\sigma(z) = 1/(1 + e^{-z})$, was the classical choice.
+Its derivative $\sigma(1 - \sigma)$ is at most $1/4$, so even in the best case each layer cuts the gradient by a factor of 4 unless the weights compensate, and for large $\lvert z \rvert$ the derivative is nearly zero: the unit **saturates**.
+Its outputs are also always positive, which makes all the weight gradients of the next layer's unit share a sign and slows optimization (problem 1).
+
+**Tanh** is a rescaled sigmoid, $\tanh(z) = 2\sigma(2z) - 1$, centered at zero with derivative up to 1, but it still saturates.
+
+**ReLU**, $\max(0, z)$ (Nair and Hinton, 2010; Glorot et al., 2011), has derivative exactly 1 wherever it is active.
+It never saturates for positive inputs, it is almost free to compute, and it produces sparse activations.
+Its weakness is the **dead unit**: if a unit's pre-activation becomes negative for every input, for example after a large update pushes its bias down, its gradient is zero forever.
+Leaky ReLU ($\max(\alpha z, z)$ with small $\alpha$) and ELU keep a small gradient for negative inputs.
+
+**GELU and SiLU.**
+Transformers mostly use smooth versions of ReLU:
+
+$$
+\operatorname{GELU}(z) = z\,\Phi(z), \qquad \operatorname{SiLU}(z) = z\,\sigma(z),
+$$
+
+where $\Phi$ is the standard normal CDF.
+GELU (Hendrycks and Gimpel, 2016) multiplies the input by the probability that a standard normal is below it: the expected value of the input under a random mask that keeps large inputs and drops small ones (problem 4).
+It is used in BERT and GPT-2, often through the approximation $\tfrac12 z\big(1 + \tanh(\sqrt{2/\pi}(z + 0.044715z^3))\big)$, which the lab measures to be within $5 \times 10^{-4}$ of the exact function everywhere.
+SiLU, also called Swish, is similar.
+Both are smooth, slightly non-monotone (they dip below zero for negative inputs), and have small but nonzero gradients for negative inputs.
+
+**Gated units.**
+A **gated linear unit** multiplies two linear projections of the same input elementwise, one of them passed through an activation:
+
+$$
+\operatorname{SwiGLU}(x) = \big(\operatorname{SiLU}(xW_1) \odot xW_3\big)W_2.
+$$
+
+Shazeer (2020) found that this variant improved transformer language models over a plain ReLU or GELU feed-forward block, and he offered no deeper explanation for why.
+SwiGLU is now the default in Llama, Qwen, Mistral, and most open models.
+It has three weight matrices instead of two, so to keep the parameter count of a standard block with hidden width $4d$, the hidden width is reduced to about $\tfrac83 d$ (problem 5).
+For $d = 512$ and hidden width 1,365, the lab's SwiGLU block has 2,096,640 parameters, against 2,097,152 for the standard block.
+
+## 2. Initialization from a variance calculation
+
+Consider one layer, $z = Wh$, where $h \in \mathbb{R}^{n_{\text{in}}}$ is the previous layer's output and $W$ has independent entries of mean 0 and variance $\sigma_w^2$, independent of $h$.
+Each pre-activation $z_i = \sum_j W_{ij}h_j$ is a sum of $n_{\text{in}}$ independent zero-mean terms, so
+
+$$
+\operatorname{Var}(z_i) = n_{\text{in}}\,\sigma_w^2\,\mathbb{E}[h_j^2].
+$$
+
+With $h = \phi(z^{\text{prev}})$, the scale of $z$ is preserved from layer to layer when $n_{\text{in}}\sigma_w^2\,\mathbb{E}[\phi(z)^2] = \operatorname{Var}(z)$:
+
+- **Linear or tanh near zero**, where $\phi(z) \approx z$: $\sigma_w^2 = 1/n_{\text{in}}$. This is **LeCun** initialization (1998).
+- **ReLU**: for $z$ symmetric about zero, $\mathbb{E}[\operatorname{relu}(z)^2] = \tfrac12\operatorname{Var}(z)$, since half the mass is zeroed. So $\sigma_w^2 = 2/n_{\text{in}}$. This is **He** (Kaiming) initialization (He et al., 2015).
+
+The backward pass gives a second condition.
+The gradient with respect to the previous layer is $W^\top(\phi'(z) \odot \delta)$, a sum over $n_{\text{out}}$ terms, so its variance is preserved when $n_{\text{out}}\sigma_w^2\,\mathbb{E}[\phi'(z)^2] = 1$.
+When $n_{\text{in}} \ne n_{\text{out}}$ the two conditions conflict, and **Xavier** (Glorot and Bengio, 2010) compromises with $\sigma_w^2 = 2/(n_{\text{in}} + n_{\text{out}})$, usually drawn uniformly from $\pm\sqrt{6/(n_{\text{in}} + n_{\text{out}})}$ (problem 3).
+
+**Measured.**
+The lab passes a batch of Gaussian inputs through 50 layers of width 256 and records the standard deviation of each layer's pre-activations:
+
+| Activation and initialization | Layer 1 | Layer 10 | Layer 25 | Layer 50 |
+| --- | --- | --- | --- | --- |
+| ReLU, LeCun | 1.00 | 0.035 | $1.5 \times 10^{-4}$ | $2.2 \times 10^{-8}$ |
+| ReLU, Xavier | 1.00 | 0.035 | $1.5 \times 10^{-4}$ | $3.7 \times 10^{-8}$ |
+| ReLU, He | 1.41 | 1.12 | 0.87 | 0.74 |
+| Tanh, LeCun | 1.00 | 0.24 | 0.14 | 0.10 |
+| Tanh, He | 1.41 | 0.78 | 0.80 | 0.79 |
+
+With ReLU, each layer under LeCun or Xavier initialization halves the variance, so after 50 layers the signal is $2^{-25}$ of its size, about $3 \times 10^{-8}$, as measured.
+He initialization keeps it at order 1.
+The balance is knife-edged: scaling every He weight by 0.9 shrank the layer-50 scale by $0.9^{50} \approx 0.005$ (measured 0.004), and scaling by 1.1 grew it by $1.1^{50} \approx 117$ (measured 87).
+Tanh behaves differently: under LeCun initialization the signal decays slowly rather than exponentially, for reasons section 4 explains.
+
+**What PyTorch does by default.**
+`nn.Linear` draws weights uniformly from $\pm 1/\sqrt{n_{\text{in}}}$, which has variance $1/(3n_{\text{in}})$, a third of LeCun's.
+That is fine for shallow networks and for networks with normalization layers (lesson 04.03), but a deep plain ReLU network with the default initialization shrinks its signal by a factor of 6 in variance per layer.
+When you build something deep and unnormalized, initialize it deliberately.
+
+## 3. Orthogonal initialization
+
+Variance preservation holds on average over random weights and inputs.
+An **orthogonal** matrix preserves the norm of every vector exactly.
+A deep linear network with orthogonal weights maps every input to an output of the same norm, and its input-output Jacobian has all singular values equal to 1, so gradients pass through undistorted (problem 6).
+A product of Gaussian matrices only preserves norms on average: its singular values spread out exponentially with depth, so some directions explode while others vanish.
+Saxe, McClelland, and Ganguli (2014) showed that deep linear networks with orthogonal initialization train as fast as shallow ones, and the idea of making all singular values of the Jacobian near 1, **dynamical isometry**, was later extended to nonlinear networks.
+
+To draw a uniformly random (Haar) orthogonal matrix, take the QR decomposition of a Gaussian matrix and multiply each column of $Q$ by the sign of the matching diagonal entry of $R$.
+Without the sign correction, $Q$ is orthogonal but not uniformly distributed, because QR routines follow sign conventions.
+For ReLU networks, scale by the gain $\sqrt 2$, for the same reason as He initialization.
+The lab confirms that orthogonal matrices with gain 1 shrink a ReLU network's signal exactly as fast as LeCun initialization does.
+
+## 4. Signal propagation at infinite width
+
+The calculation of section 2 can be made exact in the limit of infinite width, where by the central limit theorem each pre-activation is Gaussian.
+Let every weight have variance $\sigma_w^2/n_{\text{in}}$ and every bias variance $\sigma_b^2$.
+If the pre-activations at one layer have variance $q$, those at the next layer have variance
+
+$$
+q' = \sigma_w^2\,\mathbb{E}_{z \sim \mathcal{N}(0, q)}\big[\phi(z)^2\big] + \sigma_b^2.
+$$
+
+This **variance map** usually converges to a fixed point $q^*$ within a few layers.
+The question that matters is what happens to small differences: between two nearby inputs, or between gradients.
+Linearizing a layer at the fixed point shows that squared perturbations, and squared backpropagated gradients, are multiplied per layer by (problem 7)
+
+$$
+\chi = \sigma_w^2\,\mathbb{E}_{z \sim \mathcal{N}(0, q^*)}\big[\phi'(z)^2\big].
+$$
+
+Over $L$ layers this gives a factor of $\chi^L$, and the behavior splits into three phases (Poole et al., 2016; Schoenholz et al., 2017):
+
+- **Ordered**, $\chi < 1$: gradients vanish exponentially with depth, and different inputs become indistinguishable deep in the network.
+- **Chaotic**, $\chi > 1$: gradients explode, and nearby inputs are mapped to unrelated outputs.
+- **Critical**, $\chi = 1$: the **edge of chaos**, where signals and gradients survive to great depth.
+
+For ReLU with no bias variance, $\mathbb{E}[\phi'(z)^2] = \tfrac12$ for every $q$, so $\chi = \sigma_w^2/2$, and He initialization, $\sigma_w^2 = 2$, is exactly critical.
+For tanh the answer depends on $q^*$.
+The lab computes these Gaussian expectations by Gauss-Hermite quadrature, with $\sigma_b^2 = 0.05$, and compares $\chi^{48}$ with the measured ratio of squared gradient norms between layers 2 and 50 of real width-1,024 tanh networks:
+
+| $\sigma_w^2$ | $q^*$ | $\chi$ | Predicted $\chi^{48}$ | Measured ratio |
+| --- | --- | --- | --- | --- |
+| 1.0 | 0.194 | 0.759 | $1.8 \times 10^{-6}$ | $2.5 \times 10^{-6}$ |
+| 1.5 | 0.418 | 0.939 | 0.048 | 0.063 |
+| 1.76 | 0.569 | 1.000 | 0.99 | 1.16 |
+| 2.0 | 0.722 | 1.048 | 9.4 | 10.3 |
+| 3.0 | 1.428 | 1.209 | 9,000 | 7,700 |
+
+An infinite-width theory predicts finite networks across nine orders of magnitude.
+It also explains the tanh rows of section 2, which had $\sigma_b = 0$.
+With LeCun's $\sigma_w^2 = 1$, the fixed point is $q^* = 0$ and $\chi = 1$ there, so the variance creeps toward zero slowly rather than exponentially.
+With He's $\sigma_w^2 = 2$, the fixed point is $q^* = 0.618$, a standard deviation of 0.79, which is exactly what the 50-layer tanh network measured.
+
+## 5. Does it matter for training?
+
+The lab trains a 20-layer, width-128 ReLU network on a regression task (fitting the outputs of a random "teacher" network), with SGD and momentum, for 600 steps.
+Only the initialization changes:
+
+| Initialization | Final training loss | Dead ReLU units after training |
+| --- | --- | --- |
+| He, scaled by 0.5 | 1.00 (never learned) | 25% |
+| LeCun | 0.054 | 14% |
+| Xavier | 0.057 | 18% |
+| He | 0.026 | 11% |
+| Orthogonal, gain $\sqrt 2$ | 0.017 | 5% |
+| He, scaled by 2 | NaN (diverged) | |
+
+A loss of 1.00 is what predicting the mean achieves, so the undersized network never got started: each layer cut the signal's variance by 4, so its early-layer gradients were about $0.5^{20} \approx 10^{-6}$ of their normal size.
+The oversized network's activations had $4^{20} \approx 10^{12}$ times too much variance, and training overflowed almost immediately.
+The two variance-preserving initializations trained best, and the exactly norm-preserving orthogonal one best of all.
+
+Normalization layers and residual connections (lesson 04.03) make networks far less sensitive to these choices, which is why very deep networks are trainable at all.
+But initialization still matters in modern models: GPT-2 scales the initial weights of each residual branch's output projection by $1/\sqrt{2L}$, and the maximal update parametrization (μP) chooses initialization and learning-rate scalings with width so that hyperparameters tuned on a small model transfer to a large one (Unit 6).
+
+## Summary
+
+- Each layer multiplies the backward gradient by $\phi'(z)$. Sigmoid's derivative is at most $1/4$ and saturates; ReLU passes gradients with factor 1 but can die; GELU and SiLU are smooth ReLUs; SwiGLU gates one projection with another and uses hidden width $\tfrac83 d$ to match parameters.
+- $\operatorname{Var}(z) = n_{\text{in}}\sigma_w^2\,\mathbb{E}[h^2]$ gives LeCun ($1/n_{\text{in}}$) for linear-like activations and He ($2/n_{\text{in}}$) for ReLU; Xavier averages the forward and backward conditions. Small errors in scale compound exponentially with depth.
+- Orthogonal weights preserve norms exactly; use the sign-corrected QR to sample them, and gain $\sqrt 2$ for ReLU.
+- At infinite width, the variance map has a fixed point $q^*$, and $\chi = \sigma_w^2\mathbb{E}[\phi'(z)^2]$ sets whether gradients vanish ($\chi < 1$), explode ($\chi > 1$), or survive ($\chi = 1$). He initialization is critical for ReLU.
+
+## Readings
+
+- **Required:** Glorot and Bengio, ["Understanding the difficulty of training deep feedforward neural networks"](https://proceedings.mlr.press/v9/glorot10a/glorot10a.pdf) (2010; about 45 minutes): the paper that measured saturation and introduced Xavier initialization.
+- **Required:** He, Zhang, Ren, and Sun, ["Delving Deep into Rectifiers"](https://arxiv.org/abs/1502.01852) (2015), section 2.2 (about 30 minutes): the derivation of He initialization, forward and backward.
+- **Required:** Katanforoosh and Kunin, ["Initializing neural networks"](https://www.deeplearning.ai/ai-notes/initialization/) (deeplearning.ai notes; about 20 minutes): an interactive version of section 2.
+- **Optional:** Schoenholz, Gilmer, Ganguli, and Sohl-Dickstein, ["Deep Information Propagation"](https://arxiv.org/abs/1611.01232) (2017): the ordered and chaotic phases, and depth scales.
+- **Optional:** Shazeer, ["GLU Variants Improve Transformer"](https://arxiv.org/abs/2002.05202) (2020): four pages, with the experiments behind SwiGLU.
+
+## Tutor checkpoint
+
+<TutorCheckpoint />
+
+## Problem set
+
+Write your answers in `workspace/problems/04.02.md`.
+[Solutions](/units/04-deep-learning/02-activations-init-solutions/) are on a separate page.
+
+**Problem 1 (sigmoid).**
+(a) Show that $\sigma'(z) = \sigma(z)(1 - \sigma(z)) \le \tfrac14$.
+(b) If a unit's inputs $h_j$ are all positive, show that the gradients of its incoming weights $\partial L/\partial w_j$ all have the same sign. Why does that slow gradient descent?
+
+**Problem 2 (He initialization).**
+(a) Prove $\operatorname{Var}(z_i) = n_{\text{in}}\sigma_w^2\,\mathbb{E}[h_j^2]$, stating the independence assumptions you need.
+(b) Show that $\mathbb{E}[\operatorname{relu}(z)^2] = \tfrac12\operatorname{Var}(z)$ for $z$ symmetric about 0.
+(c) Derive the backward condition $n_{\text{out}}\sigma_w^2\,\mathbb{E}[\phi'(z)^2] = 1$.
+
+**Problem 3 (uniform initializers).**
+(a) Show that $U(-a, a)$ has variance $a^2/3$, and derive Xavier's bound $\sqrt{6/(n_{\text{in}} + n_{\text{out}})}$.
+(b) PyTorch's default `nn.Linear` initialization is $U(-1/\sqrt{n_{\text{in}}}, 1/\sqrt{n_{\text{in}}})$. By what factor does the pre-activation variance change per layer in a plain ReLU network, and what is it after 50 layers?
+
+**Problem 4 (GELU).**
+(a) Let $m \sim \text{Bernoulli}(\Phi(x))$. Show that $\mathbb{E}[xm] = \operatorname{GELU}(x)$.
+(b) Compute $\operatorname{GELU}'(x)$, and show that GELU has a single minimum at some $x < 0$. Estimate where.
+
+**Problem 5 (SwiGLU parameters).**
+A standard feed-forward block has matrices $d \times 4d$ and $4d \times d$.
+Find the SwiGLU hidden width $h$ with the same parameter count.
+Llama 2 7B has $d = 4{,}096$ and $h = 11{,}008$; compare with your formula.
+
+**Problem 6 (orthogonal and Gaussian products).**
+(a) Show that a deep linear network with orthogonal square weights preserves $\lVert x \rVert$ and that its Jacobian has all singular values equal to 1.
+(b) For a product of $L$ independent $n \times n$ Gaussian matrices with entries of variance $1/n$, show that $\mathbb{E}\lVert W_L\cdots W_1x \rVert^2 = \lVert x \rVert^2$. Why does this not imply that every singular value of the product is near 1?
+
+**Problem 7 (the gradient factor).**
+(a) At infinite width, let a perturbation $\delta h$ of one layer's output pass through the next layer, $\delta z' = W\delta h$, $\delta h' = \phi'(z') \odot \delta z'$. Show that $\mathbb{E}\lVert \delta h' \rVert^2 \approx \chi\,\mathbb{E}\lVert \delta h \rVert^2$, assuming $\phi'(z')$ is independent of $\delta z'$.
+(b) Show that ReLU with $\sigma_b = 0$ has $\chi = \sigma_w^2/2$ for every $q$.
+(c) For tanh with $\sigma_b = 0$, show that $q^* = 0$ when $\sigma_w^2 \le 1$, and compute $\chi$ there.
+
+**Problem 8 (diagnosis).**
+A colleague's 30-layer plain MLP (no normalization) with ReLU and PyTorch's default initialization trains to a loss that never improves on predicting the mean.
+Using the tools of the lab, what two measurements would you take first, what would you expect to see, and what is the fix?
+
+## Lab
+
+<Lab dir="04.02-init" compute="Laptop CPU" hours={3} />
+
+You will implement GELU, SiLU, and SwiGLU, write the four standard initializers from scratch, measure activation scales and gradient norms through 40-layer networks with forward hooks, compute the mean-field variance map and gradient factor $\chi$ and check them against real networks, and watch a constant factor in the initialization decide whether a network trains at all.
+
+## Rabbit holes
+
+- **Dynamical isometry.**
+  Pennington, Schoenholz, and Ganguli (2017) used free probability to compute the full singular value distribution of deep networks' Jacobians, and found that orthogonal weights with tanh can achieve isometry while ReLU cannot.
+- **Training 10,000 layers.**
+  Xiao et al. (2018) trained a 10,000-layer plain convolutional network with no normalization or residual connections by initializing exactly at the edge of chaos with orthogonal "delta" kernels.
+- **The NTK and μP.**
+  The same infinite-width limit, applied to training rather than initialization, gives the neural tangent kernel (lesson 01.10); changing the scalings gives the maximal update parametrization of Yang and Hu, where features still learn at infinite width.
+- **Activation search.**
+  Swish was found by an automated search over activation functions (Ramachandran, Zoph, and Le, 2017), a small early example of machine-learned architecture choices.
+
+## External resources
+
+All free:
+
+- [Andrej Karpathy, "Building makemore Part 3: Activations & Gradients, BatchNorm"](https://www.youtube.com/watch?v=P6sfmUTpUmc): saturated tanh units, initialization scaling, and the diagnostic plots of activation and gradient statistics, done live.
+- [Hendrycks and Gimpel, "Gaussian Error Linear Units (GELUs)"](https://arxiv.org/abs/1606.08415): the GELU paper, short and readable.
+- [Poole et al., "Exponential expressivity in deep neural networks through transient chaos"](https://arxiv.org/abs/1606.05340): the original mean-field analysis, with pictures of the order-to-chaos transition.
+- [Saxe, McClelland, and Ganguli, "Exact solutions to the nonlinear dynamics of learning in deep linear neural networks"](https://arxiv.org/abs/1312.6120): why orthogonal initialization makes depth nearly free for linear networks.
