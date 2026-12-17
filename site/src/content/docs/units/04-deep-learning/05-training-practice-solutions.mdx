@@ -1,0 +1,98 @@
+---
+title: 'Solutions: Training in practice'
+description: Worked solutions to the lesson 04.05 problem set.
+sidebar:
+  hidden: true
+---
+
+Solutions to the [lesson 04.05](/units/04-deep-learning/05-training-practice/) problem set.
+Try each problem seriously before reading its solution; the point is the reasoning, not the answer.
+
+## Problem 1
+
+$0.5 = 2^{-1}$, so just above it the spacing is $2^{-1 - m}$, and the sum $0.5 + 3 \times 10^{-4}$ is rounded to the nearest representable number.
+
+- **float32** ($m = 23$): spacing $2^{-24} \approx 6.0 \times 10^{-8}$. The update survives, with a rounding error of at most $3 \times 10^{-8}$, about 0.01% of the update.
+- **float16** ($m = 10$): spacing $2^{-11} \approx 4.9 \times 10^{-4}$. The neighbors are 0.5 and 0.500488; the exact result 0.5003 is closer to 0.500488, so the update is applied as $4.9 \times 10^{-4}$, 63% too large. It survives, but very inaccurately.
+- **bfloat16** ($m = 7$): spacing $2^{-8} \approx 3.9 \times 10^{-3}$. The update is less than half the spacing, so the result rounds back to 0.5 and the update is lost completely.
+
+This is why the optimizer's updates are applied to float32 master weights.
+
+## Problem 2
+
+(a) Write $\bar\ell_j = \frac1{\lvert B_j \rvert}\sum_{i \in B_j}\ell_i$. Then
+
+$$
+\sum_j\frac{\lvert B_j \rvert}n\nabla\bar\ell_j = \sum_j\frac1n\sum_{i \in B_j}\nabla\ell_i = \frac1n\sum_{i = 1}^n\nabla\ell_i,
+$$
+
+since the micro-batches partition the examples, and gradients are linear.
+
+(b) The unweighted average $\frac1m\sum_j\bar\ell_j$ gives example $i \in B_j$ the weight $\frac1{m\lvert B_j \rvert}$ instead of $\frac1n$.
+These agree only when every micro-batch has size $n/m$.
+Examples in smaller micro-batches, such as a short last one, are over-weighted: with batches of 64, 64, and 8, each of the last 8 examples counts eight times as much as each of the others.
+
+(c) Batch normalization normalizes each micro-batch with its own mean and variance, so each example's output, and hence its loss, depends on which other examples share its micro-batch.
+The losses being summed are different functions from those of the full batch, so their gradients differ too, and the statistics of small micro-batches are also noisier.
+
+## Problem 3
+
+(a) The clipped gradient is $\frac c{\lVert g \rVert}g$, a positive multiple of $g$, so it points in the same direction.
+Per-coordinate clipping of $g = (10, 1)$ to $[-1, 1]$ gives $(1, 1)$, at 45 degrees to the first axis, while $g$ is at about 5.7 degrees.
+
+(b) After the spike, $m = 0.9 \cdot 0 + 0.1 \cdot 100\sigma = 10\sigma$ and $v = 0.999\sigma^2 + 0.001 \cdot 10^4\sigma^2 \approx 11\sigma^2$.
+The step is $\eta\,m/\sqrt v \approx \eta \cdot 10/\sqrt{11} \approx 3.0\,\eta$: about three times the largest step a coordinate normally takes, all in the spike's direction.
+
+Afterwards, the excess $10\sigma^2$ in $v$ decays by a factor of 0.999 per step.
+It falls below $\sigma^2$, making $v < 2\sigma^2$, when $10 \cdot 0.999^t < 1$, that is, after $t = \ln 10/(-\ln 0.999) \approx 2{,}300$ steps.
+During that time, ordinary gradients of size about $\sigma$ are divided by $\sqrt v$, which starts at $3.3\sigma$: the coordinate learns about three times more slowly at first, and noticeably more slowly for thousands of steps.
+One bad batch thus costs much more than its own step, which is why clipping is used with Adam even though Adam is insensitive to the overall gradient scale.
+
+## Problem 4
+
+(a) By the chain rule, every gradient of $S\cdot L$ is $S$ times the corresponding gradient of $L$.
+Dividing by $S$ recovers the original gradients exactly, so the optimizer sees the same values.
+Loss scaling only changes which values the 16-bit intermediate results take, not the mathematics.
+
+(b) The smallest values need $S \cdot 10^{-10} \ge 6 \times 10^{-8}$, so $S \ge 600$; the largest need $S \cdot 10^{-1} \le 65{,}504$, so $S \le 655{,}040$.
+Any power of two from $2^{10}$ to $2^{19}$ works.
+With $S$ near the bottom of this range, the smallest values are subnormal and keep only a few bits of precision; to keep them above the smallest normal number, $6.1 \times 10^{-5}$, needs $S \ge 6.1 \times 10^5$, which just fits.
+
+(c) Once the scale has settled, every 2,000 good steps it doubles, the next step typically overflows and is skipped, and the scale halves again.
+That is about one skipped step in 2,001, or 0.05% of steps.
+
+## Problem 5
+
+Per parameter: 2 bytes for the 16-bit weights used in the forward and backward passes, 2 for the 16-bit gradients, 4 for the float32 master weights, and 4 each for Adam's first and second moments in float32, for $2 + 2 + 4 + 4 + 4 = 16$ bytes.
+
+For 7 billion parameters, $7 \times 10^9 \times 16 = 1.12 \times 10^{11}$ bytes, 112 GB, more than one 80 GB GPU holds.
+On top of this come the activations saved for the backward pass, which grow with the batch size, the sequence length, and the number of layers and are often the largest item, plus temporary buffers and memory fragmentation.
+Unit 9 covers the techniques that make this fit: sharding the optimizer state, gradients, and weights across GPUs (ZeRO and FSDP), and recomputing activations instead of storing them.
+
+## Problem 6
+
+At very small learning rates the weights barely move and the loss stays at its initial value.
+In the useful range the loss falls, faster as the rate grows.
+Past the stable range, each step overshoots, the loss rises, and soon it diverges.
+
+The best rate for a full run is usually lower, for several reasons.
+The test raises the rate at every step, so the loss at a given step reflects the earlier, smaller rates: when the curve bottoms out, the current rate is already near the edge of stability.
+The test runs for only a few steps from initialization, while a full run must stay stable for thousands of steps, during which the loss surface can become sharper (the edge of stability, lesson 01.07).
+And a rate that makes the loss fall fastest at the start is not the one that gives the best final result, which is what schedules with decay are for.
+
+## Problem 7
+
+(a) A $k \times k$ grid tries $k$ distinct values of each hyperparameter, so only $k = \sqrt n$ values of the important one.
+Random search draws all $n$ values independently, so it tries $n$ distinct values of each, almost surely.
+
+(b) Each random trial lands in the best 5% with probability 0.05, independently, so the probability that none of $n$ trials does is $0.95^n$.
+We need $0.95^n \le 0.05$, so $n \ge \ln 0.05/\ln 0.95 \approx 58.4$: 59 trials suffice, regardless of how many unimportant hyperparameters there are.
+This is the origin of the common advice to run about 60 random trials.
+
+## Problem 8
+
+- **Softmax before `nn.CrossEntropyLoss`.** The loss applies log-softmax itself, so the model's outputs are passed through softmax twice. The inputs to the loss are then confined to $[0, 1]$, even a perfect prediction (probability 1 on the true class) gives a loss of $\log(e + K - 1) - 1$, about 1.46 for 10 classes, and the gradients are small: training is slow and plateaus at a high loss. Pass the raw logits.
+- **No `opt.zero_grad()`.** Gradients accumulate across steps, so each step uses the sum of all gradients so far. The steps grow larger and stale, and training becomes erratic or diverges. Zero the gradients before each backward pass.
+- **Evaluation in training mode and with gradients.** Without `model.eval()`, dropout and batch normalization behave as in training, so the validation accuracy is noisy and wrong. Without `torch.no_grad()`, the forward pass builds a computation graph for the whole validation set, wasting memory. (Then call `model.train()` before the next epoch.)
+
+A subtler one: computing the accuracy on the whole validation set in one forward pass may not fit in memory for a real model; evaluate in batches.

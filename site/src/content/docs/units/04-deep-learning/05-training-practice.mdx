@@ -1,0 +1,333 @@
+---
+title: Training in practice
+description: A workflow for training networks that work - checks before training, the learning-rate range test and warmup, gradient accumulation and clipping, floating-point formats and mixed precision with loss scaling, hyperparameter search, and how to debug a network that will not train.
+sidebar:
+  label: 04.05 Training in practice
+lesson:
+  id: '04.05'
+  hours: 4
+  accurateAsOf: '2026-12-17'
+  prereqs:
+    hard: ['04.01']
+    soft: ['01.07', '01.08', '04.03']
+  subskills:
+    - A training workflow, with the checks to run before and during training
+    - Choosing a learning rate with a range test, and why warmup helps
+    - Gradient accumulation and when it is exactly equivalent to a larger batch
+    - Gradient clipping by global norm, and what gradient spikes do to Adam
+    - Floating-point formats, the spacing of representable numbers, and why master weights are kept in float32
+    - Mixed-precision training and dynamic loss scaling
+    - Random search and successive halving for hyperparameters
+    - Diagnosing a network that will not train
+---
+
+import TutorCheckpoint from '../../../../components/TutorCheckpoint.astro';
+import Lab from '../../../../components/Lab.astro';
+
+## Why this matters
+
+The previous lessons explained what makes deep networks trainable in principle.
+This one is about the practice: the order in which to build and check things, the knobs that matter most, the tricks every large training run uses to fit in memory and stay stable, and what to do when the loss will not go down.
+None of it is glamorous, but it is most of the difference between a model that trains on the first try and a week lost to a silent bug.
+
+Every item here reappears at scale later in the course.
+Pretraining a language model (Unit 6) uses bfloat16 mixed precision, warmup, gradient clipping at norm 1.0, and gradient accumulation to reach batches of millions of tokens; distributed training (Unit 9) is in large part about where the 16 bytes per parameter of mixed-precision Adam are stored.
+
+**Buzzword decoder.**
+
+- **Learning-rate range test (LR finder):** a short run in which the learning rate grows exponentially, used to find the range where training is fast but stable.
+- **Warmup:** starting training with a small learning rate and raising it to the target over the first steps.
+- **Gradient accumulation:** adding up the gradients of several small batches before taking one optimizer step.
+- **Gradient clipping:** rescaling gradients whose norm exceeds a threshold.
+- **float16, bfloat16, FP8:** 16- and 8-bit floating-point formats with different trade-offs between range and precision.
+- **Mixed precision:** doing most arithmetic in a 16-bit format while keeping a float32 copy of the weights (the **master weights**).
+- **Loss scaling:** multiplying the loss by a large constant so small gradients do not round to zero in float16.
+- **Successive halving and Hyperband:** search methods that try many configurations briefly and give more training only to the most promising.
+
+## 1. A workflow
+
+Andrej Karpathy's "A Recipe for Training Neural Networks" is the best short guide to this, and its core idea is to add complexity one step at a time, checking each step, so that when something breaks you know which step broke it.
+A version of it:
+
+1. **Look at the data.** Print and plot examples, check the label distribution, look for duplicates and corrupt entries. Look at batches exactly as the model receives them, after all preprocessing.
+2. **Build the simplest end-to-end pipeline,** with a small model, and fix the random seeds.
+3. **Check the loss at initialization.** A $K$-class classifier whose outputs are near uniform should start at a loss of $\log K$. The lab's 10-class network starts at 2.307, against $\log 10 = 2.303$. A much larger initial loss means the output layer is too large at initialization, so the network starts out confidently wrong and wastes its first steps undoing that.
+4. **Overfit one small batch.** A correct model and training loop can drive the loss on a few examples to nearly zero. If it cannot, there is a bug (section 7), and no amount of tuning will fix it.
+5. **Then fit the training set, then regularize** (lesson 04.04) until validation performance is good, **then tune** (section 6).
+
+Throughout, log the training loss, the validation metrics, the learning rate, and the gradient norm at every step or every few steps.
+Most problems are visible in these curves long before they are visible in the final numbers.
+
+## 2. The learning rate
+
+The learning rate is the most important hyperparameter: a bad one makes every other choice irrelevant.
+It also interacts with almost everything else, so it should be tuned first and re-tuned after large changes.
+
+**The range test.**
+Smith (2017) proposed a cheap way to find a sensible range.
+Train for a hundred steps or so while increasing the learning rate geometrically from very small to very large, and record a smoothed loss.
+At first the learning rate is too small to change anything; then the loss falls; then, past some point, it rises and diverges.
+On the lab's network, with Adam:
+
+| Learning rate | Smoothed loss |
+| --- | --- |
+| $1.9 \times 10^{-5}$ | 2.31 |
+| $1.3 \times 10^{-4}$ | 2.31 |
+| $9.3 \times 10^{-4}$ | 2.29 |
+| $2.5 \times 10^{-3}$ | 2.26 |
+| $6.6 \times 10^{-3}$ | 2.13 |
+| $1.7 \times 10^{-2}$ | 1.43 |
+| $4.6 \times 10^{-2}$ | 1.16 |
+| $0.12$ | 2.32 |
+| $0.33$ | 3.75 |
+
+The smoothed loss was lowest at about $3 \times 10^{-2}$ and blew up shortly after.
+A common rule is to train at about a tenth of the learning rate where the smoothed loss is lowest, here $3 \times 10^{-3}$, because the test measures what works for a few steps from initialization, not over a whole run.
+A full sweep with 300 steps per learning rate agrees: validation loss was 0.045 at $3 \times 10^{-4}$, 0.002 at $10^{-3}$, below 0.001 at $3 \times 10^{-3}$, 0.011 at $3 \times 10^{-2}$, and 6.1 at $10^{-1}$.
+Note how wide the good range is, a factor of 30 or more; this is typical, and it is why learning rates are searched on a log scale.
+
+**Warmup.**
+Lesson 01.07 introduced the standard schedules: linear warmup, then cosine decay or warmup-stable-decay.
+Warmup matters because the first steps are the most dangerous.
+At initialization the loss surface can be sharp, gradients can be large, and Adam's second-moment estimate $\hat v$ is an average over only a handful of gradients, so its per-coordinate step sizes are unreliable.
+Liu et al. (2020) showed that the variance of Adam's adaptive step size is very large in the first steps, and that warmup works largely by waiting until it settles.
+
+The effect can be dramatic.
+Lesson 04.03's 20-block post-norm network diverged with Adam at learning rate $10^{-2}$.
+With linear warmup it trains:
+
+| Network and peak learning rate | No warmup | 50 warmup steps | 200 warmup steps |
+| --- | --- | --- | --- |
+| Post-norm, $10^{-2}$ | 1.007 | 0.011 | 0.012 |
+| Post-norm, $3 \times 10^{-2}$ | 1.005 | 0.033 | 0.029 |
+| Pre-norm, $10^{-2}$ | 0.040 | 0.019 | 0.017 |
+| Pre-norm, $3 \times 10^{-2}$ | 0.041 | 0.048 | 0.034 |
+
+(Final training loss after 600 steps; 1.0 means nothing was learned.)
+Without warmup, the post-norm network is destroyed in its first few steps and never recovers; with only 50 steps of warmup it trains as well as any network in lesson 04.03.
+The pre-norm network survives without warmup, as the theory of lesson 04.03 predicts, but still does better with it.
+
+## 3. Batch size and gradient accumulation
+
+Lesson 01.07 covered how batch size interacts with the learning rate (the linear scaling rule) and when larger batches stop helping (the gradient noise scale).
+In practice the batch size is often limited by memory: the activations of every example in the batch must be stored for the backward pass.
+
+**Gradient accumulation** gets a large batch from several small ones.
+Split a batch of $n$ examples into micro-batches $B_1, \ldots, B_m$, run forward and backward on each without zeroing the gradients in between, and take one optimizer step at the end.
+Gradients add, so if micro-batch $B_j$ contributes its mean loss weighted by $\lvert B_j \rvert/n$, the accumulated gradient is
+
+$$
+\sum_j\frac{\lvert B_j \rvert}n\nabla\Big(\frac1{\lvert B_j \rvert}\sum_{i \in B_j}\ell_i\Big) = \nabla\Big(\frac1n\sum_{i = 1}^n\ell_i\Big),
+$$
+
+exactly the full-batch gradient.
+The lab checks this to floating-point precision, including a last micro-batch of a different size, where the naive approach of averaging the micro-batch means is wrong (problem 2).
+The cost is time, not memory: $m$ micro-batches take as long as one big batch would on a large enough device, minus the parallelism.
+Accumulation is exact only when examples do not interact: with batch normalization, each micro-batch is normalized with its own statistics, so the result differs from one big batch.
+
+## 4. Gradient clipping
+
+Occasionally a batch produces a gradient far larger than usual: the network has reached a steep "cliff" in the loss surface (Pascanu, Mikolov, and Bengio, 2013, studied these in recurrent networks), or a batch happens to contain unusual data.
+A single such step can throw the weights far away from where training was heading.
+
+**Clipping by global norm** computes the norm of all gradients together, $\lVert g \rVert = \big(\sum_p\lVert g_p \rVert^2\big)^{1/2}$ over all parameter tensors $p$, and if it exceeds a threshold $c$, multiplies every gradient by $c/\lVert g \rVert$.
+This caps the step size while keeping the direction.
+Clipping each coordinate separately ("by value") would change the direction, which is why global-norm clipping is the standard (problem 3).
+Language models are almost always trained with $c = 1.0$.
+
+Clipping matters even for Adam, which is nearly insensitive to the overall scale of the gradients.
+A spike enters Adam's second-moment estimate and inflates it for thousands of steps, shrinking all later updates (problem 3).
+The gradient norm is also one of the most useful things to log: a run whose norm starts rising steadily, or spikes repeatedly, is heading for trouble.
+
+## 5. Mixed precision
+
+Modern accelerators do 16-bit and 8-bit arithmetic many times faster than 32-bit, and 16-bit values take half the memory and memory bandwidth.
+Training in low precision is therefore the norm, but it needs care.
+
+**Floating-point formats.**
+A binary floating-point number stores a sign, an exponent $e$, and $m$ mantissa bits $b_1, \ldots, b_m$, and represents $\pm 2^e(1.b_1b_2\ldots b_m)_2$.
+Between $2^e$ and $2^{e + 1}$ there are $2^m$ evenly spaced numbers, so the **spacing** between neighbors there is $2^{e - m}$.
+The exponent bits set the range, and the mantissa bits set the relative precision:
+
+| Format | Bits (exp., mant.) | Largest value | Smallest normal | Spacing at 1 |
+| --- | --- | --- | --- | --- |
+| float32 | 8, 23 | ${3.4 \times 10^{38}}$ | ${1.2 \times 10^{-38}}$ | ${1.2 \times 10^{-7}}$ |
+| float16 | 5, 10 | 65,504 | ${6.1 \times 10^{-5}}$ | ${9.8 \times 10^{-4}}$ |
+| bfloat16 | 8, 7 | ${3.4 \times 10^{38}}$ | ${1.2 \times 10^{-38}}$ | ${7.8 \times 10^{-3}}$ |
+| FP8&nbsp;E4M3 | 4, 3 | 448 | ${1.6 \times 10^{-2}}$ | $0.125$ |
+| FP8&nbsp;E5M2 | 5, 2 | 57,344 | ${6.1 \times 10^{-5}}$ | $0.25$ |
+
+float16 is fairly precise but has a narrow range: values below about $6 \times 10^{-8}$ (the smallest subnormal) become zero, and values above 65,504 become infinity.
+bfloat16 ("brain float", from Google) keeps float32's 8 exponent bits, so it has the same range, but only 7 mantissa bits: about 2 to 3 significant decimal digits.
+
+**Problem one: small updates vanish.**
+Adding a number smaller than half the spacing to $w$ leaves $w$ unchanged.
+In bfloat16, the spacing at 1 is $2^{-7} \approx 0.0078$, so any update smaller than 0.0039 to a weight near 1 rounds away entirely.
+Typical updates are $10^{-3}$ to $10^{-5}$ of a weight's size, so a model stored only in bfloat16 would barely train.
+The lab shows it: 1,000 SGD steps of size $10^{-3}$ move a float32 weight from 1.0 to 2.0, and leave a bfloat16 weight at exactly 1.0.
+
+**The fix: master weights.**
+Micikevicius et al. (2018) established the recipe used ever since:
+
+1. Keep a float32 **master copy** of the weights, and apply the optimizer's updates to it.
+2. Before each forward pass, cast the weights to 16 bits, and do the forward and backward passes (the matrix multiplications, which are almost all of the work) in 16 bits.
+3. Do numerically sensitive operations in float32: softmax, normalization statistics, the loss, and large sums.
+4. With float16, use **loss scaling**.
+
+**Problem two: small gradients underflow, so scale the loss.**
+Many gradient values, especially of activations deep in a large network, are smaller than float16's smallest number and become exactly zero.
+Multiplying the loss by a constant $S$ multiplies every gradient by $S$ (the chain rule is linear), shifting them into the representable range.
+The gradients are then divided by $S$ in float32 before the optimizer uses them, so in exact arithmetic nothing changes (problem 4).
+**Dynamic loss scaling** picks $S$ automatically: start large ($2^{16}$ in PyTorch), and whenever a gradient overflows to infinity or NaN, skip that step and halve $S$; after a fixed number of steps without overflow (2,000 in PyTorch), double $S$ again.
+
+The lab trains a small network in a regime with tiny gradients.
+In float32 and in bfloat16, the loss falls from 2.3 to about 0.02 in 300 steps.
+In float16 without loss scaling, every gradient underflows to zero, and the weights never change at all.
+With dynamic loss scaling, float16 matches float32.
+
+Because bfloat16 has float32's range, it needs no loss scaling, which is why it has replaced float16 for training on hardware that supports it.
+The largest training runs go further and do matrix multiplications in FP8, with per-block scaling factors to compensate for its tiny range (Unit 7).
+
+**Memory.**
+Mixed-precision training with Adam stores, per parameter, 2 bytes for the 16-bit weights, 2 for their gradients, 4 for the float32 master weights, and 4 each for Adam's two moments: 16 bytes in all, before counting activations (problem 5).
+A 7-billion-parameter model therefore needs 112 GB just for this, more than one 80 GB GPU holds, which is the starting point of Unit 9.
+
+## 6. Hyperparameter search
+
+**What to tune.**
+The learning rate first, then (roughly in order of typical impact) the batch size, weight decay, warmup length, and the regularization strength; architecture choices last.
+Google's "Deep Learning Tuning Playbook" is the best free guide to doing this systematically.
+
+**Use log scales** for anything that acts multiplicatively, such as learning rates, weight decay, and batch size: the difference between $10^{-4}$ and $10^{-3}$ matters as much as that between $10^{-3}$ and $10^{-2}$.
+
+**Random search beats grid search.**
+Bergstra and Bengio (2012) pointed out that usually only a few hyperparameters matter much, and you do not know in advance which.
+A $3 \times 3$ grid over two hyperparameters tries only 3 distinct values of each, while 9 random trials try 9 distinct values of each, so if only one of the two matters, random search explores it three times as thoroughly (problem 7).
+The lab checks this on an objective that depends only on the learning rate: over 30 repetitions, the best of 9 random trials was on average 0.17 away from the optimal learning rate on a $\log_{10}$ scale, against 0.4 for the best point of a $3 \times 3$ grid.
+
+**Stop bad runs early.**
+Most configurations are visibly bad long before the end of training.
+**Successive halving** (Jamieson and Talwalkar, 2016) trains $n$ configurations with a small budget, keeps the best third (or half), triples the budget for the survivors, and repeats.
+With 27 configurations and a minimum budget of 1, it spends $27 + 9 \cdot 3 + 3 \cdot 9 = 81$ units, against 729 for training all 27 to the final budget of 27.
+**Hyperband** (Li et al., 2018) runs successive halving at several starting budgets, to hedge against configurations that start slowly but finish well.
+
+**Compare against noise.**
+Two runs with different random seeds can differ by more than the effect of a hyperparameter change.
+Before trusting a small improvement, check how much the result varies across seeds.
+
+## 7. Debugging a network that will not train
+
+Neural network bugs rarely crash; they make the network train a little worse, and a network that trains a little worse looks like a hyperparameter problem.
+That is why the checks of section 1 matter.
+Common symptoms and their usual causes:
+
+- **The loss at initialization is far from $\log K$.** The output layer is badly scaled, or the labels are wrong (off by one, or not the classes you think).
+- **The network cannot overfit one small batch.** Something is broken in the model, the loss, or the loop. Classic causes: a missing `optimizer.zero_grad()`, so gradients accumulate across steps; applying softmax before `nn.CrossEntropyLoss`, which expects raw logits; a `.detach()`, `torch.no_grad()`, or in-place operation that cuts the gradient; inputs and labels shuffled separately.
+- **The loss becomes NaN or infinite.** The learning rate is too high, a logarithm or division sees a zero, or float16 overflowed. Find the first step where a value is not finite; `torch.autograd.set_detect_anomaly(True)` reports the operation that produced it.
+- **Training loss falls but validation does not.** Overfitting (lesson 04.04), a difference between training and validation preprocessing, or the model left in training mode during evaluation (lesson 04.03).
+- **Validation is suspiciously good.** Leakage: duplicates between training and validation sets, or a feature that encodes the label.
+
+**Update-to-weight ratios.**
+A useful health check, from Stanford's CS231n course, is the ratio $\lVert\Delta W\rVert/\lVert W \rVert$ of each weight matrix's change in one step to its size.
+For SGD, a rough rule of thumb is about $10^{-3}$: much smaller and the layer is hardly learning, much larger and it is being rewritten every step.
+With Adam the scale depends on the learning rate and the size of the weights; the lab's network at learning rate $10^{-3}$ has ratios of 0.008 to 0.014.
+What matters most is how the ratios compare across layers: a layer whose ratio is a hundred times smaller than the others is effectively frozen, which points to a scaling or initialization problem.
+
+## Summary
+
+- Build incrementally: look at the data, check the initial loss against $\log K$, overfit one batch, then fit, regularize, and tune.
+- Tune the learning rate first, on a log scale. A range test finds the region quickly; warmup protects the first steps, and can turn a diverging network into one that trains.
+- Gradient accumulation reproduces a large batch exactly if each micro-batch is weighted by its size, except with batch normalization.
+- Clip gradients by global norm (1.0 is standard), and log the norm.
+- Low-precision training keeps float32 master weights, because small updates vanish in 16 bits. float16 also needs loss scaling to keep small gradients from underflowing; bfloat16 has float32's range and does not.
+- Search hyperparameters randomly rather than on a grid, stop bad configurations early with successive halving, and compare results against seed-to-seed noise.
+
+## Readings
+
+- **Required:** Karpathy, ["A Recipe for Training Neural Networks"](http://karpathy.github.io/2019/04/25/recipe/) (2019) (about 30 minutes): the workflow of section 1 in detail, with many concrete failure stories.
+- **Required:** Micikevicius et al., ["Mixed Precision Training"](https://arxiv.org/abs/1710.03740) (2018), sections 1-3 (about 45 minutes): master weights, loss scaling, and float32 accumulation.
+- **Required:** Google Research, ["Deep Learning Tuning Playbook"](https://github.com/google-research/tuning_playbook), the sections "Choosing the model architecture" through "A scientific approach to improving model performance" (about 1 hour).
+- **Optional:** Bergstra and Bengio, ["Random Search for Hyper-Parameter Optimization"](https://jmlr.org/papers/v13/bergstra12a.html) (2012), sections 1-2.
+- **Optional:** Liu et al., ["On the Variance of the Adaptive Learning Rate and Beyond"](https://arxiv.org/abs/1908.03265) (2020), sections 1-3: why Adam needs warmup.
+
+## Tutor checkpoint
+
+<TutorCheckpoint />
+
+## Problem set
+
+Write your answers in `workspace/problems/04.05.md`.
+[Solutions](/units/04-deep-learning/05-training-practice-solutions/) are on a separate page.
+
+**Problem 1 (vanishing updates).**
+A weight equal to 0.5 is increased by $3 \times 10^{-4}$ (a typical Adam step).
+For float32, float16, and bfloat16, find the spacing of representable numbers just above 0.5, and decide whether the update survives, and if so how accurately it is applied.
+
+**Problem 2 (gradient accumulation).**
+(a) Prove that weighting each micro-batch's mean loss by $\lvert B_j \rvert/n$ reproduces the full-batch gradient.
+(b) Show that the unweighted average of the micro-batch mean losses gives a different gradient when the micro-batches have different sizes, and say which examples it over-weights.
+(c) Why is accumulation not equivalent to a large batch for a network with batch normalization?
+
+**Problem 3 (clipping).**
+(a) Show that clipping by global norm preserves the direction of the gradient, and give a two-dimensional example where clipping each coordinate to $[-c, c]$ does not.
+(b) Late in training with Adam ($\beta_1 = 0.9$, $\beta_2 = 0.999$, ignore bias correction and $\epsilon$), one coordinate has $m \approx 0$ and $v \approx \sigma^2$. A spike gradient $g = 100\sigma$ arrives. Compute the size of that step relative to the learning rate, and estimate how many steps it takes for $v$ to return to within a factor of 2 of $\sigma^2$. What does this mean for the steps that follow?
+
+**Problem 4 (loss scaling).**
+(a) Explain why multiplying the loss by $S$ and dividing the gradients by $S$ changes nothing in exact arithmetic.
+(b) If the gradient values in a network span magnitudes from $10^{-10}$ to $10^{-1}$, which values of $S$ keep all of them within float16's range (from the smallest subnormal, about $6 \times 10^{-8}$, to 65,504)?
+(c) A dynamic scaler with growth interval 2,000 has settled near the largest safe scale. Roughly what fraction of steps does it skip?
+
+**Problem 5 (memory).**
+Account for the 16 bytes per parameter of mixed-precision training with Adam.
+How much memory does a 7-billion-parameter model need for these, and what else needs memory during training?
+
+**Problem 6 (the range test).**
+Explain the three phases of the range test's loss curve.
+Why is the best learning rate for a full run usually below the one where the range test's loss is lowest?
+
+**Problem 7 (random versus grid).**
+(a) With a budget of $n = k^2$ trials over two hyperparameters, of which only one matters, how many distinct values of the important one do grid and random search try?
+(b) How many random trials are needed so that, with probability at least 95%, at least one lands in the best 5% of the important hyperparameter's range?
+
+**Problem 8 (find the bugs).**
+This loop trains badly. Find at least three bugs, and for each say what symptom it would cause.
+
+```python
+model = MLP()
+opt = torch.optim.Adam(model.parameters(), lr=1e-3)
+loss_fn = nn.CrossEntropyLoss()
+for epoch in range(10):
+    for x, y in loader:
+        probs = model(x).softmax(dim=-1)
+        loss = loss_fn(probs, y)
+        loss.backward()
+        opt.step()
+    val_acc = (model(x_val).argmax(1) == y_val).float().mean()
+```
+
+## Lab
+
+<Lab dir="04.05-practice" compute="Laptop CPU" hours={3} />
+
+You will write gradient accumulation and global-norm clipping, compute floating-point spacing and watch bfloat16 weights ignore small updates, implement mixed-precision training with float32 master weights and dynamic loss scaling, and build the diagnostics and search tools of sections 6 and 7: update ratios, the learning-rate range test, random search, and successive halving.
+
+## Rabbit holes
+
+- **Hyperparameter transfer (μP).**
+  With the right parametrization, the best learning rate of a small model transfers to a much larger one (Yang et al., 2022), so tuning can be done cheaply; Unit 6 covers it.
+- **Training instabilities at scale.**
+  Large runs suffer loss spikes and slow divergence from causes such as growing attention logits and output logit drift; Wortsman et al. (2023) reproduce them in small models and test the fixes.
+- **FP8 and stochastic rounding.**
+  Rounding randomly up or down, with probabilities proportional to the distances, makes small updates survive in expectation, an alternative to master weights.
+- **Bayesian optimization.**
+  Model the objective as a Gaussian process (lesson 03.03) and choose the next configuration to maximize expected improvement; BOHB combines this with Hyperband.
+
+## External resources
+
+All free:
+
+- [Andrej Karpathy, "Let's reproduce GPT-2 (124M)"](https://www.youtube.com/watch?v=l8pRSuU81PU): four hours of real training practice, including mixed precision, gradient accumulation, clipping, and learning-rate schedules, on a real model.
+- [CS231n notes, "Neural Networks Part 3"](https://cs231n.github.io/neural-networks-3/): gradient checks, sanity checks, and "babysitting the learning process", including update ratios.
+- [Stas Bekman, *Machine Learning Engineering Open Book*](https://github.com/stas00/ml-engineering): a practitioner's handbook on training large models, with chapters on instabilities, debugging, and numerical formats.
+- [PyTorch, "Automatic Mixed Precision"](https://docs.pytorch.org/docs/stable/amp.html): the documentation for `torch.autocast` and `GradScaler`, the production versions of this lesson's lab.
+- [Leslie Smith, "Cyclical Learning Rates for Training Neural Networks"](https://arxiv.org/abs/1506.01186): the paper that introduced the range test (section 3.3).
