@@ -1,0 +1,15 @@
+# Personal files
+University_of_Texas_Academic_Summary*.pdf
+*transcript*
+
+# Each learner's own work, tutor states, and profile
+workspace/
+
+# Build output and dependencies
+node_modules/
+site/dist/
+site/.astro/
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
