@@ -1,0 +1,444 @@
+---
+title: Einsum and einops
+description: Index notation as a language for tensor operations - the einsum rules, reading attention as einsums, how contractions are computed and what they cost, and readable reshaping with einops.
+sidebar:
+  label: 00.03 Einsum and einops
+lesson:
+  id: '00.03'
+  hours: 7
+  accurateAsOf: '2026-12-17'
+  prereqs:
+    hard: ['00.02']
+  subskills:
+    - Index notation and the Einstein summation convention
+    - The einsum rules (kept, summed, aligned, and repeated indices) and implicit mode
+    - Translating between einsum specs, words, and standard NumPy operations
+    - Reading and writing attention and other model layers as einsums
+    - How a two-operand contraction becomes a batched matmul, and its FLOP count
+    - Contraction order for three or more operands and why it matters
+    - einops rearrange, reduce, and repeat patterns, and the reshape-versus-transpose bug
+---
+
+import TutorCheckpoint from '../../../../components/TutorCheckpoint.astro';
+import Lab from '../../../../components/Lab.astro';
+
+## Why this matters
+
+Open the code of any modern model and you will find lines like these:
+
+```python
+scores = torch.einsum("bhqd,bhkd->bhqk", q, k)
+x = rearrange(x, "b n (h d) -> b h n d", h=num_heads)
+```
+
+The first computes all attention scores for a batch of sequences and every attention head at once.
+The second splits a vector into heads.
+Both lines say exactly what happens to every axis, which is why researchers love them, and both are unreadable until you learn the notation.
+
+This lesson teaches that notation.
+It is small (a handful of rules) but it changes how you think about tensor code: instead of remembering what `transpose(0, 2, 1, 3)` does to a four-axis array, you name the axes and say where each one goes.
+You will also learn how an einsum is actually computed, which explains why the order you multiply things in can change the running time by a factor of 100.
+
+**Buzzword decoder.**
+
+- **Tensor:** in ML code, just an n-dimensional array. (Mathematicians mean something more specific; we will not need it.)
+- **Index notation:** writing an operation by what it does to individual entries, such as $C_{ik} = \sum_j A_{ij} B_{jk}$.
+- **Einstein summation convention:** the rule that an index repeated in a formula is summed over, so the $\sum$ can be dropped.
+- **einsum:** a function (in NumPy, PyTorch, and JAX) that takes an index-notation spec as a string and computes it.
+- **Contraction:** summing over an index shared by two tensors, as matrix multiplication does with $j$.
+- **einops:** a library for reshaping, reducing, and repeating tensors with readable patterns.
+
+## 1. Index notation
+
+Matrix multiplication is usually defined entry by entry:
+
+$$
+C_{ik} = \sum_{j} A_{ij} B_{jk} .
+$$
+
+Look at what each index does.
+The indices $i$ and $k$ appear on the left side: they label the entries of the output.
+The index $j$ appears only on the right, twice: it pairs up a column of $A$ with a row of $B$, and it is summed over.
+
+Einstein noticed, while writing general relativity, that in formulas like this the summed indices are exactly the ones that appear on the right but not the left, so the summation sign carries no information.
+Dropping it gives $C_{ik} = A_{ij} B_{jk}$.
+
+`einsum` turns this into a string.
+List each input's indices, separated by commas, then an arrow, then the output's indices:
+
+```python
+C = np.einsum("ij,jk->ik", A, B)    # same as A @ B
+```
+
+Read it as: "$A$ has axes $i, j$; $B$ has axes $j, k$; the output has axes $i, k$; sum over everything else."
+
+## 2. The rules
+
+Every letter in an einsum spec names one axis, and the letter's behavior depends only on where it appears.
+
+1. **A letter in the output is kept.**
+   It becomes an axis of the result.
+2. **A letter in the inputs but not the output is summed.**
+   The result has no such axis.
+3. **A letter in several inputs aligns those axes.**
+   The operands are indexed with the same value on those axes, so they must have the same size.
+   Together with rule 1 or 2, this means the shared axes are multiplied elementwise (if kept) or multiplied and summed (if not).
+4. **A letter repeated within one input takes a diagonal.**
+   `"ii->i"` reads $A_{ii}$: entries whose two indices are equal.
+
+All four rules follow from one formula.
+If the output letters are $o$ and the remaining letters are $s$, then
+
+$$
+\text{out}[o] = \sum_{s} \; \prod_{\text{operands } X} X[\text{the letters of } X] .
+$$
+
+For every combination of values of all the letters, multiply the selected entries of all the operands, and add the product into the output entry named by the output letters.
+You will implement exactly this, with loops, as the reference version in the lab.
+
+### Worked example
+
+Take `"ij,j->i"` with $A$ of shape $(2, 3)$ and $v$ of shape $(3,)$.
+The letter $i$ is in the output, so it is kept.
+The letter $j$ is in both inputs (aligned) and not in the output (summed).
+So $\text{out}_i = \sum_j A_{ij} v_j$, a matrix-vector product with shape $(2,)$.
+
+Now change only the output: `"ij,j->ij"` keeps $j$, so nothing is summed.
+$\text{out}_{ij} = A_{ij} v_j$: each column of $A$ is scaled by one entry of $v$, the same as `A * v` with broadcasting.
+
+### Implicit mode
+
+If you leave out the arrow, einsum chooses the output for you: every letter that appears **exactly once**, in **alphabetical order**.
+`np.einsum("ij,jk", A, B)` is a matrix product, as you would hope.
+But `np.einsum("ba", A)` is a **transpose** (the output is `"ab"`), and `np.einsum("ij,ij", A, B)` is a scalar (both letters appear twice, so both are summed).
+Implicit mode is a source of silent bugs; always write the arrow.
+
+## 3. A catalog
+
+Almost every linear operation on arrays is a one-line einsum.
+In the table, $u, v$ are vectors and $A, B$ matrices; `b` is a batch axis.
+
+| Spec | Formula | Meaning | NumPy |
+|---|---|---|---|
+| `"i->"` | $\sum_i v_i$ | sum | `v.sum()` |
+| `"i,i->"` | $\sum_i u_i v_i$ | dot product | `u @ v` |
+| `"i,i->i"` | $u_i v_i$ | elementwise product | `u * v` |
+| `"i,j->ij"` | $u_i v_j$ | outer product | `np.outer(u, v)` |
+| `"ij->ji"` | $A_{ji}$ | transpose | `A.T` |
+| `"ij->i"` | $\sum_j A_{ij}$ | row sums | `A.sum(1)` |
+| `"ij,j->i"` | $\sum_j A_{ij} v_j$ | matrix-vector | `A @ v` |
+| `"ij,jk->ik"` | $\sum_j A_{ij} B_{jk}$ | matrix-matrix | `A @ B` |
+| `"ij,ij->"` | $\sum_{ij} A_{ij} B_{ij}$ | Frobenius inner product | `(A * B).sum()` |
+| `"ii->"` | $\sum_i A_{ii}$ | trace | `np.trace(A)` |
+| `"ii->i"` | $A_{ii}$ | diagonal | `np.diag(A)` |
+| `"ij,ji->i"` | $\sum_j A_{ij} B_{ji}$ | diagonal of $AB$, without computing $AB$ | `(A * B.T).sum(1)` |
+| `"i,ij,j->"` | $\sum_{ij} u_i A_{ij} v_j$ | bilinear form $u^\top A v$ | `u @ A @ v` |
+| `"bij,bjk->bik"` | $\sum_j A_{bij} B_{bjk}$ | batched matmul | `A @ B` |
+
+The last row shows something about `@`: for arrays with more than two axes, NumPy and PyTorch treat all leading axes as batch axes.
+`einsum` makes that explicit.
+
+## 4. Reading model code: attention
+
+Here is the core of a multi-head attention layer, the central operation of transformers (Unit 5 derives it properly; here we only follow the shapes).
+The input is a batch of sequences: `x` has shape `(b, n, m)` for batch size $b$, sequence length $n$, and model width $m$.
+Each of $h$ heads works in a smaller space of size $d$.
+
+**Projections.**
+The weights `Wq` have shape `(m, h, d)`, one $m \times d$ matrix per head:
+
+```python
+q = np.einsum("bnm,mhd->bhnd", x, Wq)    # (b, h, n, d)
+```
+
+The letter $m$ is summed: each position's vector is multiplied by each head's matrix.
+The letters $b, n$ come from `x`, and $h, d$ from `Wq`, and the output lists them in the order we want for the next step.
+Computing `k` and `v` the same way gives arrays of shape `(b, h, n, d)`.
+
+**Scores.**
+Each query position $q$ is compared with each key position $k$ by a dot product over $d$:
+
+```python
+scores = np.einsum("bhqd,bhkd->bhqk", q, k) / np.sqrt(d)    # (b, h, n, n)
+```
+
+Here $q$ and $k$ are both sequence positions, named differently because the output needs both.
+The letters $b, h$ are batch axes (in both inputs and the output), $d$ is summed, and $q, k$ are free.
+In matrix language, this is $QK^\top$ for every batch element and head at once.
+
+**Mixing.**
+After a softmax over the $k$ axis turns the scores into weights, each query position takes a weighted average of the value vectors:
+
+```python
+out = np.einsum("bhqk,bhkd->bhqd", weights, v)    # (b, h, n, d)
+```
+
+**Output projection.**
+`Wo` has shape `(h, d, m)`; summing over both $h$ and $d$ merges the heads back to width $m$:
+
+```python
+y = np.einsum("bhnd,hdm->bnm", out, Wo)    # (b, n, m)
+```
+
+Four lines, and each one states its own shapes.
+The `@`-and-`transpose` version of the same code needs comments to be readable.
+
+## 5. How einsum is computed, and what it costs
+
+### The naive way
+
+The defining formula visits every combination of values of all the letters.
+For `"ij,jk->ik"` with all sizes $n$, that is $n^3$ combinations, the familiar cost of matrix multiplication.
+In general, the naive cost is the **product of the sizes of all distinct letters**.
+
+A vectorized version of the formula (which you will write in the lab) gives each operand an axis for every letter (size 1 where it does not have that letter), multiplies them all with broadcasting, and sums over the non-output axes.
+It is correct, but the product it creates has one entry per combination of all letters: $n^3$ entries for a matrix product.
+That is the memory trap from lesson 00.02 again.
+
+### The fast way: every pairwise contraction is a matmul
+
+Real implementations compute einsums of two operands with matrix multiplication, which runs at near-peak hardware speed.
+The trick is to sort the letters into four groups.
+For `"bhqd,bhkd->bhqk"`:
+
+| Group | Rule | Letters |
+|---|---|---|
+| batch | in both inputs and the output | $b, h$ |
+| contracted | in both inputs, not the output | $d$ |
+| free in the first | only in the first input | $q$ |
+| free in the second | only in the second input | $k$ |
+
+Then:
+
+1. Transpose the first operand to (batch, free, contracted) order and reshape it to a 3-D array of shape $(B, M, K)$, where $B$ is the product of the batch sizes, $M$ of the first operand's free sizes, and $K$ of the contracted sizes.
+2. Transpose the second to (batch, contracted, free) and reshape to $(B, K, N)$.
+3. Compute one batched matrix multiplication, giving $(B, M, N)$.
+4. Reshape to the separate output axes and transpose them into the requested order.
+
+Merging several axes into one with a reshape is exactly what lets a single matmul handle a contraction over several letters at once.
+(A letter that appears in only one operand and not in the output can be summed away before any of this.)
+
+The cost of the matmul is $2 \cdot B \cdot M \cdot N \cdot K$ floating-point operations (FLOPs): one multiply and one add for each combination of all the letters.
+The transposes may copy data, but copying is linear in the array sizes, which is usually much less than the matmul.
+`np.tensordot` and PyTorch's `einsum` work this way.
+
+### Three or more operands: order matters
+
+Multiplication is associative, so for `"ij,jk,k->i"` (computing $ABv$) you can contract in any order, and the result is the same.
+The cost is not.
+With all sizes $n$:
+
+- $(AB)v$: the matrix product $AB$ costs about $2n^3$ FLOPs, then the matrix-vector product $2n^2$.
+- $A(Bv)$: two matrix-vector products, about $4n^2$ FLOPs.
+
+For $n = 400$ that is a factor of about 200.
+Measured on a laptop, `np.einsum("ij,jk,k->i", A, B, v)` took 48 ms, because by default NumPy uses the naive method on all three operands at once, and the same call with `optimize=True` took 1.3 ms.
+
+Choosing the best order is a search problem.
+For a chain of matrices it is the classic **matrix chain multiplication** dynamic program from your algorithms course, and for general einsums (where the operands form a graph, a **tensor network**) finding the optimal order is NP-hard, so libraries use greedy or randomized heuristics.
+`np.einsum_path` shows the order NumPy picks, along with its FLOP estimate.
+PyTorch's `torch.einsum` orders three or more operands automatically when the `opt_einsum` package is installed (it is in the course environment).
+JAX's `jnp.einsum` optimizes the order by default.
+
+## 6. Diagonals are views
+
+A letter repeated within one input, like `"ii->i"`, selects entries whose indices are equal.
+In NumPy this needs no copy: it is a view, built with the stride arithmetic from lesson 00.02.
+Moving one step along the diagonal of a C-contiguous $n \times n$ `float64` matrix moves one row down **and** one column right, so the stride is the sum of the two strides, $8n + 8$ bytes.
+`np.einsum("ii->i", A)` returns exactly this view.
+In general, merging axes with strides $s_1$ and $s_2$ into their diagonal gives stride $s_1 + s_2$.
+
+## 7. einops
+
+einsum handles everything that multiplies and sums.
+The other half of tensor code is moving axes around: splitting one axis into two, merging two into one, reordering.
+NumPy does these with `reshape` and `transpose`, and that combination is behind one of the most common silent bugs in deep learning.
+
+### The reshape-versus-transpose bug
+
+Suppose `x` has shape `(b, n, h * d)`: for each of $n$ positions, a vector of length $h \cdot d$ that holds $h$ heads of size $d$ side by side.
+You want shape `(b, h, n, d)`.
+This is wrong:
+
+```python
+x.reshape(b, h, n, d)                       # WRONG, and no error
+```
+
+A reshape never moves data; it only reinterprets the same sequence of numbers (in C order) with a new shape.
+The numbers in `x` are ordered by position first, then by the $h \cdot d$ features within a position.
+`reshape(b, h, n, d)` chops that same sequence into a different grid, so "head 0" ends up holding the first few **positions'** features, not every position's first head.
+With $n = 2$, $h = 2$, $d = 3$ and `x` holding 0 to 11, the wrong version's head 0 is `[[0, 1, 2], [3, 4, 5]]`: both heads of position 0.
+The right version's head 0 is `[[0, 1, 2], [6, 7, 8]]`: the first head of each position.
+
+The correct code splits the axis that actually contains the heads, then moves the new axis:
+
+```python
+x.reshape(b, n, h, d).transpose(0, 2, 1, 3)  # right
+```
+
+The rule: **a reshape can only split or merge axes that are adjacent and in the right order**; anything else needs a transpose.
+Nothing in the code tells you whether the author followed that rule, and the shapes come out the same either way.
+
+### rearrange
+
+einops replaces both lines with a pattern that names every axis:
+
+```python
+from einops import rearrange
+x = rearrange(x, "b n (h d) -> b h n d", h=h)
+```
+
+Parentheses mean a group of axes merged into one, in C order: in `(h d)`, $h$ is the outer (slower-changing) index and $d$ the inner one, exactly like a reshape of that axis to `(h, d)`.
+einops infers $d$ from the axis size, checks that it divides evenly, and raises an error if anything is inconsistent.
+The pattern is also the documentation.
+
+A few more patterns that show up constantly:
+
+```python
+rearrange(imgs, "b c h w -> b h w c")                  # channels-first to channels-last
+rearrange(imgs, "b c h w -> b (c h w)")                # flatten each image
+rearrange(out,  "b h n d -> b n (h d)")                # merge heads back
+rearrange(imgs, "b c (h p) (w q) -> b (h w) (p q c)", p=16, q=16)
+```
+
+The last one cuts each image into $16 \times 16$ patches and flattens each patch into a vector: the first step of a vision transformer (Unit 18), in one line.
+
+### reduce and repeat
+
+`reduce` combines a rearrangement with a reduction over the axes that disappear:
+
+```python
+from einops import reduce, repeat
+reduce(imgs, "b c h w -> b c", "mean")                     # global average pooling
+reduce(imgs, "b c (h 2) (w 2) -> b c h w", "max")          # 2x2 max pooling
+repeat(v, "d -> n d", n=5)                                 # stack 5 copies
+```
+
+einops also has `einsum` with multi-letter axis names (`einops.einsum(q, k, "b h q d, b h k d -> b h q k")`) and `pack`/`unpack` for joining arrays with different numbers of axes.
+It works on NumPy, PyTorch, and JAX arrays alike.
+
+## 8. Practical advice
+
+- Use einsum when it makes the shapes clearer; use `@` for a plain matrix product.
+  `torch.einsum` dispatches to the same matmul kernels, so it is not slower for two operands.
+- For three or more operands, check the contraction order (`np.einsum_path`), or contract pairwise yourself in the order you want.
+- Use the letters from the paper you are implementing, and keep the same letter for the same axis throughout a file.
+- Name the axes in a comment whenever you create an array with three or more axes, as in `# (b, h, n, d)`.
+- Test shape code with a different size on every axis.
+  With equal sizes, swapped axes and wrong reshapes still produce the expected shapes, as lesson 00.02's problem 5 showed.
+
+## Summary
+
+- An einsum spec names every axis with a letter. Output letters are kept, other letters are summed, letters shared between inputs are aligned, and a letter repeated within one input takes a diagonal.
+- Always write the arrow: implicit mode sorts the output letters alphabetically.
+- Model layers such as attention are a few einsums, each of which documents its own shapes.
+- A two-operand einsum becomes one batched matmul by sorting letters into batch, contracted, and free groups; it costs $2BMNK$ FLOPs.
+- With three or more operands, the contraction order can change the cost by orders of magnitude.
+- A reshape only reinterprets data in C order. Splitting or merging non-adjacent axes needs a transpose. `einops.rearrange` states the intent and checks it.
+
+## Readings
+
+- **Required:** Tim Rocktäschel, ["Einsum is All you Need"](https://rockt.github.io/2018/04/30/einsum), about 20 minutes: einsum in PyTorch, from basics to a full model.
+- **Required:** [einops basics tutorial](https://einops.rocks/1-einops-basics/), about 30 minutes; run the examples.
+- **Optional:** the [NumPy `einsum` documentation](https://numpy.org/doc/stable/reference/generated/numpy.einsum.html), for ellipsis (`...`) broadcasting and the `optimize` argument.
+- **Optional:** Alex Rogozhnikov, ["Einops: Clear and Reliable Tensor Manipulations with Einstein-like Notation"](https://openreview.net/forum?id=oapKSVM2bcj) (ICLR 2022), the design rationale behind einops.
+
+## Tutor checkpoint
+
+<TutorCheckpoint />
+
+## Problem set
+
+Write your answers in `workspace/problems/00.03.md`.
+Do them on paper first, then check them with `np.einsum`.
+[Solutions](/units/00-orientation/03-einsum-solutions/) are on a separate page.
+
+**Problem 1 (reading specs).**
+For each spec, give the output shape for inputs of the stated shapes, a formula for one output entry, and an equivalent NumPy expression without einsum.
+(a) `"ij,ij->i"` on $(3, 4)$ and $(3, 4)$; (b) `"ij,kj->ik"` on $(3, 4)$ and $(5, 4)$; (c) `"i,j,k->ijk"` on $(2,)$, $(3,)$, $(4,)$; (d) `"bij->bji"` on $(2, 3, 4)$; (e) `"ii,i->"` on $(3, 3)$ and $(3,)$.
+
+**Problem 2 (writing specs).**
+Write an einsum spec for each.
+(a) The Frobenius inner product $\sum_{ij} A_{ij} B_{ij}$.
+(b) A batch of quadratic forms: $x$ has shape $(B, d)$ and $A$ has shape $(d, d)$; compute $x_b^\top A x_b$ for every $b$.
+(c) A bilinear layer: $y_{bk} = \sum_{ij} x_{bi} W_{kij} z_{bj}$.
+(d) The Gram matrix $G = X X^\top$ of the rows of $X$ (shape $(n, d)$).
+(e) For `scores` of shape $(b, n, n)$ and `values` of shape $(b, n, d)$, the weighted sums $\text{out}_{bqd} = \sum_k \text{scores}_{bqk} \text{values}_{bkd}$.
+(f) The trace of $ABC$ for square $A, B, C$, as a single einsum.
+
+**Problem 3 (implicit mode).**
+Predict the result (shape and meaning) of each, with `A`, `B` of shape $(3, 3)$:
+(a) `np.einsum("ij,jk", A, B)`; (b) `np.einsum("ji,jk", A, B)`; (c) `np.einsum("ij,ij", A, B)`; (d) `np.einsum("ba", A)`; (e) `np.einsum("ii", A)`; (f) `np.einsum("ij,kj", A, B)`.
+
+**Problem 4 (the cost of attention scores).**
+For `"bhqd,bhkd->bhqk"` with $b = 8$, $h = 16$, sequence length $n = 2048$ (for both $q$ and $k$), and $d = 64$:
+(a) How many FLOPs does it take, counting a multiply and an add as two?
+(b) How much memory does the output need in `float32`?
+(c) How much memory would the broadcast-and-sum method need for its intermediate?
+(d) Compare the output's size to the inputs' size. What does this suggest about where the cost of attention lies for long sequences? (Unit 7's FlashAttention lesson is about exactly this.)
+
+**Problem 5 (contraction order).**
+(a) For $n \times n$ matrices $A, B, C$ and a vector $v$, compute the FLOPs of evaluating $ABCv$ left to right, $((AB)C)v$, and right to left, $A(B(Cv))$.
+(b) Now let $A$ be $10 \times 1000$, $B$ be $1000 \times 10$, and $C$ be $10 \times 1000$. Compare the cost of $(AB)C$ and $A(BC)$.
+(c) For a chain of $k$ matrices with given shapes, describe a dynamic program for the cheapest order, and give its running time in $k$.
+
+**Problem 6 (contraction as matmul).**
+For each two-operand spec, list the batch, contracted, and free letters, and give the shapes of the 3-D arrays passed to the batched matmul, for the stated sizes.
+(a) `"bhqk,bhkd->bhqd"` with $b = 2, h = 4, q = k = 10, d = 8$.
+(b) `"ijk,jkl->il"` with $i = 3, j = 4, k = 5, l = 6$.
+(c) `"abc,bd->ad"` with $a = 2, b = 3, c = 4, d = 5$. What happens to $c$?
+
+**Problem 7 (the reshape bug).**
+`x` holds token vectors of shape `(b, n, h * d)`, with the $h$ heads stored side by side within each vector.
+(a) A student writes `x.reshape(b, h, n, d)`. For $b = 1$, $n = 2$, $h = 2$, $d = 2$ and `x = np.arange(8).reshape(1, 2, 4)`, write out what the student gets for head 0, and what the correct head 0 is.
+(b) Write the correct NumPy code and the einops pattern.
+(c) After attention, a different student merges the heads back with `rearrange(out, "b h n d -> b n (d h)")`. Is this wrong? When would anyone notice?
+
+**Problem 8 (einops patterns).**
+Write an einops call for each.
+(a) Space-to-depth with factor 2: `(b, c, h, w)` to `(b, 4c, h/2, w/2)`, where each output pixel stacks the channels of a $2 \times 2$ block.
+(b) Split a batch of sequences `(b, n, d)` into non-overlapping chunks of length 16, giving `(b * n / 16, 16, d)`.
+(c) Undo the patching example from section 7: go from `(b, (h w), (p q c))` back to `(b, c, h p, w q)`, given $h, w, p, q$.
+(d) Average pooling over $4 \times 4$ blocks of `(b, c, h, w)`.
+(e) A batch of row vectors `(b, d)` tiled into `(b, n, d)` for a given $n$.
+
+**Problem 9 (gradients of einsums).**
+(a) For $C = $ `einsum("ij,jk->ik", A, B)` and a loss $L$ with upstream gradient $G = \partial L / \partial C$, show that $\partial L / \partial A = $ `einsum("ik,jk->ij", G, B)`.
+(b) State the general rule: for an einsum without repeated letters within an operand, how do you get the gradient with respect to one operand?
+(c) Use the rule to write the gradient of `scores = einsum("bhqd,bhkd->bhqk", q, k)` with respect to `q`.
+(d) What goes wrong when you apply the rule to the trace, `einsum("ii->", A)`, and what is the correct gradient?
+
+**Problem 10 (diagonal strides).**
+(a) For a C-contiguous `float64` array of shape $(4, 4, 4)$, what are the strides of `np.einsum("iii->i", x)`?
+(b) For shape $(3, 3, 5)$, what are the strides of `np.einsum("iij->ij", x)`?
+(c) Explain why `np.einsum("ij->ii", x)` is not allowed, in terms of rule 4.
+
+## Lab
+
+<Lab dir="00.03-einsum" compute="Laptop CPU" hours={4} />
+
+You will implement einsum three ways: straight from the definition with loops, vectorized with broadcasting (with diagonals as zero-copy stride views), and as a single batched matmul for two operands, the way real libraries do it.
+Then you will build a subset of `einops.rearrange`, including inferred sizes and full error checking.
+
+## Rabbit holes
+
+- **Tensor networks.**
+  A large einsum is a graph: operands are nodes and shared letters are edges.
+  Physicists simulate quantum systems by contracting enormous such networks, and the same tools find good contraction orders for ML.
+  The [opt_einsum documentation](https://optimized-einsum.readthedocs.io/en/stable/) explains the path-finding algorithms, and its references lead into that literature.
+- **Named tensors.**
+  einsum letters exist only inside one call.
+  What if every array carried names for its axes permanently, so that `x.sum("seq")` and broadcasting by name were possible?
+  Harvard NLP's ["Tensor Considered Harmful"](https://nlp.seas.harvard.edu/NamedTensor) argues for this; the xarray library does it for scientific data.
+- **Ellipsis broadcasting.**
+  `"...ij,...jk->...ik"` lets one spec work for any number of leading batch axes.
+  Work out how the `...` interacts with broadcasting when the operands have different numbers of leading axes, then check against NumPy.
+
+## External resources
+
+All free:
+
+- [Tim Rocktäschel, "Einsum is All you Need"](https://rockt.github.io/2018/04/30/einsum): the classic introduction for deep learning, ending with a full attention-style model in einsums.
+- [Alex Riley, "A basic introduction to NumPy's einsum"](https://ajcr.net/Basic-guide-to-einsum/): a gentle, visual explanation of the rules with many small examples.
+- [einops documentation and tutorials](https://einops.rocks/): the basics tutorial, plus a tutorial on using einops inside deep learning code.
+- [PyTorch `torch.einsum` documentation](https://pytorch.org/docs/stable/generated/torch.einsum.html): the PyTorch version, including how it uses opt_einsum for contraction order.

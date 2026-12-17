@@ -1,0 +1,193 @@
+---
+title: 'Solutions: Einsum and einops'
+description: Worked solutions to the lesson 00.03 problem set.
+sidebar:
+  hidden: true
+---
+
+Solutions to the [lesson 00.03](/units/00-orientation/03-einsum/) problem set.
+Try each problem seriously before reading its solution; the point is the reasoning, not the answer.
+
+## Problem 1
+
+(a) Shape $(3,)$. $\text{out}_i = \sum_j A_{ij} B_{ij}$, the dot product of corresponding rows. NumPy: `(A * B).sum(axis=1)`.
+
+(b) Shape $(3, 5)$. $\text{out}_{ik} = \sum_j A_{ij} B_{kj}$, the dot product of row $i$ of $A$ with row $k$ of $B$. NumPy: `A @ B.T`.
+
+(c) Shape $(2, 3, 4)$. $\text{out}_{ijk} = u_i v_j w_k$, a three-way outer product. NumPy: `u[:, None, None] * v[None, :, None] * w[None, None, :]`.
+
+(d) Shape $(2, 4, 3)$. $\text{out}_{bji} = A_{bij}$, transposing each matrix in the batch. NumPy: `A.transpose(0, 2, 1)` or `A.swapaxes(1, 2)`.
+
+(e) A scalar, shape $()$. $\text{out} = \sum_i A_{ii} v_i$: the diagonal of $A$ dotted with $v$. NumPy: `np.diag(A) @ v`.
+
+## Problem 2
+
+(a) `"ij,ij->"`.
+
+(b) `"bi,ij,bj->b"`.
+The letter $b$ appears in both copies of $x$ and in the output, so it is a batch axis; $i$ and $j$ are summed.
+
+(c) `"bi,kij,bj->bk"`.
+
+(d) `"id,jd->ij"`.
+Both operands are $X$: `np.einsum("id,jd->ij", X, X)`.
+
+(e) `"bqk,bkd->bqd"`.
+
+(f) `"ij,jk,ki->"`.
+$\operatorname{tr}(ABC) = \sum_i (ABC)_{ii} = \sum_{ijk} A_{ij} B_{jk} C_{ki}$.
+With `optimize=True`, NumPy will compute this as two cheap steps instead of a cube of products.
+
+## Problem 3
+
+In implicit mode, the output is every letter that appears exactly once, sorted alphabetically.
+
+(a) Output `"ik"`: shape $(3, 3)$, $AB$.
+
+(b) Output `"ik"`: $\sum_j A_{ji} B_{jk}$, which is $A^\top B$.
+
+(c) Both letters appear twice, so the output is empty: a scalar, $\sum_{ij} A_{ij} B_{ij}$.
+A reader might expect an elementwise product; this is why the arrow matters.
+
+(d) Output `"ab"`: $\text{out}_{ab} = A_{ba}$, so the result is $A^\top$.
+
+(e) $i$ appears twice, so the output is empty: the trace.
+
+(f) Output `"ik"`: $\sum_j A_{ij} B_{kj}$, which is $AB^\top$.
+
+## Problem 4
+
+(a) Each output entry is a dot product of length $d$: $d$ multiplies and $d$ adds.
+FLOPs $= 2 \cdot b \cdot h \cdot n \cdot n \cdot d = 2 \cdot 8 \cdot 16 \cdot 2048 \cdot 2048 \cdot 64 \approx 6.9 \times 10^{10}$, about 69 GFLOP.
+
+(b) $8 \cdot 16 \cdot 2048 \cdot 2048 \approx 5.4 \times 10^8$ entries, times 4 bytes, is about **2.1 GB**.
+
+(c) The intermediate has one entry for every combination of all letters, $b \cdot h \cdot n \cdot n \cdot d$, which is 64 times the output: about **137 GB**.
+
+(d) Each input (`q` or `k`) has $8 \cdot 16 \cdot 2048 \cdot 64 \approx 1.7 \times 10^7$ entries, about 67 MB in `float32`, so the two inputs total about 134 MB.
+The output is 16 times larger than both inputs together.
+In general the ratio is $n^2 / (2nd) = n / (2d)$, so it grows linearly with the sequence length.
+
+So for long sequences, the expensive thing is not the arithmetic of computing the scores; it is the $n \times n$ score matrix itself, which must be written to memory, read back for the softmax, written again, and read again for the second matmul.
+FlashAttention (Unit 7) never stores the full matrix: it computes scores for one block at a time, applies the softmax incrementally, and accumulates the output directly.
+
+## Problem 5
+
+(a) Multiplying an $n \times n$ matrix by an $n \times n$ matrix costs $2n^3$ FLOPs; by a vector, $2n^2$.
+Left to right: $AB$ ($2n^3$), then $(AB)C$ ($2n^3$), then times $v$ ($2n^2$): total $4n^3 + 2n^2$.
+Right to left: three matrix-vector products: $6n^2$.
+The ratio is about $2n/3$, so for $n = 1000$ the right-to-left order is roughly 670 times cheaper.
+
+(b) Multiplying a $p \times q$ matrix by a $q \times r$ matrix costs $2pqr$ FLOPs.
+
+- $(AB)C$: $AB$ costs $2 \cdot 10 \cdot 1000 \cdot 10 = 2 \times 10^5$ and gives a $10 \times 10$ matrix; times $C$ costs $2 \cdot 10 \cdot 10 \cdot 1000 = 2 \times 10^5$. Total $4 \times 10^5$.
+- $A(BC)$: $BC$ costs $2 \cdot 1000 \cdot 10 \cdot 1000 = 2 \times 10^7$ and gives a $1000 \times 1000$ matrix; times $A$ costs $2 \cdot 10 \cdot 1000 \cdot 1000 = 2 \times 10^7$. Total $4 \times 10^7$.
+
+The second order is 100 times more expensive, and it also creates a million-entry intermediate instead of a hundred-entry one.
+
+(c) Let matrix $M_t$ have shape $p_{t-1} \times p_t$ for $t = 1, \ldots, k$.
+Let $c[i][j]$ be the minimum cost of computing $M_i \cdots M_j$.
+The last multiplication splits the product at some $s$ with $i \le s < j$, so
+
+$$
+c[i][j] = \min_{i \le s < j} \Big( c[i][s] + c[s+1][j] + 2\, p_{i-1}\, p_s\, p_j \Big), \qquad c[i][i] = 0 .
+$$
+
+Fill the table in order of increasing $j - i$ and record the best $s$ for each entry to recover the order.
+There are $O(k^2)$ entries, each taking $O(k)$ time, so the algorithm runs in $O(k^3)$ time.
+(For general einsums, where the operands form a graph rather than a chain, no such efficient algorithm is known.)
+
+## Problem 6
+
+(a) Batch: $b, h$. Contracted: $k$. Free in the first operand: $q$. Free in the second: $d$.
+First operand, transposed to (batch, free, contracted) = $(b, h, q, k)$ (already in that order) and reshaped: $(2 \cdot 4, 10, 10) = (8, 10, 10)$.
+Second operand, transposed to (batch, contracted, free) = $(b, h, k, d)$ (already in order): $(8, 10, 8)$.
+The matmul gives $(8, 10, 8)$, reshaped to $(2, 4, 10, 8)$, which is already in the output order `bhqd`.
+No transposes are needed at all: this einsum is exactly a batched matmul.
+
+(b) Batch: none. Contracted: $j, k$. Free in the first: $i$. Free in the second: $l$.
+First operand: $(1, 3, 4 \cdot 5) = (1, 3, 20)$. Second: $(1, 20, 6)$.
+The result $(1, 3, 6)$ reshapes to $(3, 6)$.
+Merging $j$ and $k$ into a single axis of size 20 is what lets one matmul contract over two letters at once.
+
+(c) The letter $c$ appears only in the first operand and not in the output, so it is summed away first: the first operand becomes $\sum_c X_{abc}$, of shape $(2, 3)$ with letters `ab`.
+Then: batch none, contracted $b$, free $a$ and $d$.
+Shapes $(1, 2, 3)$ and $(1, 3, 5)$, giving $(1, 2, 5)$, reshaped to $(2, 5)$.
+
+## Problem 7
+
+(a) `x[0]` is `[[0, 1, 2, 3], [4, 5, 6, 7]]`: position 0 holds features 0 to 3 (head 0 is `0, 1` and head 1 is `2, 3`), and position 1 holds features 4 to 7.
+
+- The correct head 0 is the first two features of each position: `[[0, 1], [4, 5]]`.
+- The student's `x.reshape(1, 2, 2, 2)` chops the sequence 0 to 7 into consecutive pairs, so its "head 0" is `[[0, 1], [2, 3]]`: both heads of position 0.
+
+The shapes are right and nothing raises an error, but each "head" now mixes positions.
+
+(b) `x.reshape(b, n, h, d).transpose(0, 2, 1, 3)`, or `rearrange(x, "b n (h d) -> b h n d", h=h)`.
+
+(c) `(d h)` makes $d$ the outer index and $h$ the inner one, so the merged vector interleaves the heads (head 0's first feature, head 1's first feature, and so on) instead of placing them side by side.
+It is a different, fixed permutation of the $h \cdot d$ features.
+
+Whether this is a bug depends on what comes next.
+The merged vector goes into the output projection $W_o$, which is learned.
+A fixed permutation of its inputs is equivalent to permuting the rows of $W_o$, so a model trained from scratch with this code learns just as well, and nobody notices.
+It becomes a real bug when the code must match other code: loading pretrained weights that were trained with `(h d)`, or exporting weights to a library that assumes it.
+Then the model's outputs are garbage, with no error anywhere.
+Bugs like this are a reason to test a reimplementation against a reference implementation's outputs, not just its shapes.
+
+## Problem 8
+
+(a) `rearrange(x, "b c (h p) (w q) -> b (c p q) h w", p=2, q=2)`.
+The order inside `(c p q)` is a convention.
+This one matches PyTorch's `pixel_unshuffle`; whichever order you pick, the inverse must use the same one.
+
+(b) `rearrange(x, "b (k l) d -> (b k) l d", l=16)`.
+
+(c) `rearrange(x, "b (h w) (p q c) -> b c (h p) (w q)", h=h, p=p, q=q)`.
+Given $h$, einops infers $w$ from the second axis, and given $p$ and $q$ it infers $c$ from the third.
+
+(d) `reduce(x, "b c (h p) (w q) -> b c h w", "mean", p=4, q=4)`.
+
+(e) `repeat(x, "b d -> b n d", n=n)`.
+In NumPy, `repeat` returns a real copy, while `np.broadcast_to(x[:, None, :], (b, n, d))` returns a stride-0 view; use the view when you only read the result.
+
+## Problem 9
+
+(a) $C_{ik} = \sum_j A_{ij} B_{jk}$, so $\partial C_{i'k} / \partial A_{ij}$ is $B_{jk}$ when $i' = i$ and 0 otherwise.
+By the chain rule,
+
+$$
+\frac{\partial L}{\partial A_{ij}} = \sum_{i', k} G_{i'k} \frac{\partial C_{i'k}}{\partial A_{ij}} = \sum_k G_{ik} B_{jk},
+$$
+
+which is `einsum("ik,jk->ij", G, B)`, or $G B^\top$ in matrix form.
+
+(b) An einsum is linear in each operand, and the derivative of one product term with respect to an entry of $X$ is the product of the other operands' entries.
+Summing over all the letters that do not index $X$ gives:
+**the gradient with respect to an operand $X$ is the einsum of the upstream gradient (labeled with the output letters) and all the other operands (with their own letters), with $X$'s letters as the output.**
+
+One subtlety: if a letter appears only in $X$ (summed away without touching anything else), it appears in the gradient's output but in none of its inputs.
+That einsum is not valid as written; the gradient is simply constant along that axis, so compute the rest and broadcast.
+
+(c) `grad_q = einsum("bhqk,bhkd->bhqd", G, k)`.
+(It has the same form as the forward pass's second einsum, `weights` times `v`.)
+
+(d) The rule produces the output `"ii"` from an empty input, `einsum("->ii", G)`: a repeated output letter that no input defines.
+The correct gradient follows from the definition: $\operatorname{tr} A = \sum_i A_{ii}$, so $\partial \operatorname{tr} A / \partial A_{ij}$ is 1 when $i = j$ and 0 otherwise.
+The gradient is $G \cdot I$, the identity matrix scaled by the scalar upstream gradient.
+In general, a letter repeated within an input means the forward pass read a diagonal, so the backward pass must write the gradient onto that diagonal and leave zeros elsewhere.
+Autograd frameworks implement this case separately.
+
+## Problem 10
+
+(a) The strides of $x$ are $(4 \cdot 4 \cdot 8, 4 \cdot 8, 8) = (128, 32, 8)$.
+Moving one step along the diagonal moves one step along all three axes: $128 + 32 + 8 = 168$.
+The view has shape $(4,)$ and strides $(168,)$.
+
+(b) The strides are $(5 \cdot 3 \cdot 8, 5 \cdot 8, 8) = (120, 40, 8)$.
+Merging the first two axes into their diagonal gives stride $120 + 40 = 160$, and the last axis keeps 8: strides $(160, 8)$, shape $(3, 5)$.
+
+(c) Rule 4 says what a repeated letter means in an **input**: read only the entries whose indices are equal.
+In the output, `"ii"` would ask for an array whose entries at $(i, i)$ are defined, but nothing says what goes at $(i, j)$ with $i \ne j$.
+Zeros would be one choice, but einsum does not make it; NumPy raises a `ValueError` saying the output subscript appears more than once.
+To build a diagonal matrix from a vector, use `np.diag(v)`.

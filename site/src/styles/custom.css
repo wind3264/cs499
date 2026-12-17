@@ -15,3 +15,8 @@
 	border-left: 3px solid var(--sl-color-gray-4);
 	padding-left: 1rem;
 }
+
+/* Keep short code tokens in table cells on one line; wide tables scroll instead. */
+.sl-markdown-content td code {
+	white-space: nowrap;
+}
