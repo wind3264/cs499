@@ -1,0 +1,123 @@
+---
+title: 'Solutions: Optimization II'
+description: Worked solutions to the lesson 01.08 problem set.
+sidebar:
+  hidden: true
+---
+
+Solutions to the [lesson 01.08](/units/01-math/08-optimization-2/) problem set.
+Try each problem seriously before reading its solution; the point is the reasoning, not the answer.
+
+## Problem 1
+
+(a) In the eigenbasis of $H$, the gradient's component is $\lambda e_t$, so $e_{t+1} = e_t - \eta\lambda e_t + \beta(e_t - e_{t-1}) = (1 + \beta - \eta\lambda)e_t - \beta e_{t-1}$.
+Trying $e_t = r^t$ gives the characteristic equation $r^2 - (1 + \beta - \eta\lambda)r + \beta = 0$.
+
+(b) The roots are complex when the discriminant is negative: $(1 + \beta - \eta\lambda)^2 < 4\beta$, that is, $|1 + \beta - \eta\lambda| < 2\sqrt{\beta}$, which rearranges to $1 + \beta - 2\sqrt{\beta} < \eta\lambda < 1 + \beta + 2\sqrt{\beta}$, or $(1 - \sqrt{\beta})^2 < \eta\lambda < (1 + \sqrt{\beta})^2$.
+Complex roots of a real quadratic are conjugates, so $|r_1|^2 = r_1 \bar{r}_1 = r_1 r_2 = \beta$ (the constant term), and $|r_1| = |r_2| = \sqrt{\beta}$.
+
+(c) Put the whole spectrum inside the complex-root interval, with the endpoints matching: $\eta\mu = (1 - \sqrt{\beta})^2$ and $\eta L = (1 + \sqrt{\beta})^2$.
+Dividing the square roots gives $\sqrt{\kappa} = \frac{1 + \sqrt{\beta}}{1 - \sqrt{\beta}}$, so $\sqrt{\beta} = \frac{\sqrt{\kappa} - 1}{\sqrt{\kappa} + 1}$.
+Adding them gives $\sqrt{\eta}(\sqrt{L} + \sqrt{\mu}) = 2$, so $\eta = \frac{4}{(\sqrt{L} + \sqrt{\mu})^2}$.
+Every eigendirection then contracts at rate $\sqrt{\beta} = \frac{\sqrt{\kappa} - 1}{\sqrt{\kappa} + 1}$.
+(At the two endpoints, the roots are repeated, which adds a factor of $t$ but does not change the rate.)
+
+(d) Gradient descent contracts by $\frac{99}{101}$ per step, so a factor of $e$ takes $1 / \ln\frac{101}{99} \approx 50$ steps.
+Heavy ball contracts by $\frac{9}{11}$, so it takes $1 / \ln\frac{11}{9} \approx 5$ steps: ten times fewer, which is $\sqrt{\kappa}$.
+
+## Problem 2
+
+By induction, $m_t = (1 - \beta) b_t$: it holds at $t = 0$ (both zero), and if it holds at $t - 1$, then $(1 - \beta)b_t = \beta(1 - \beta)b_{t-1} + (1 - \beta)g_t = \beta m_{t-1} + (1 - \beta)g_t = m_t$.
+So $\eta' m_t = \frac{\eta}{1 - \beta}(1 - \beta)b_t = \eta b_t$, and the steps are identical.
+
+With a schedule, the two forms still agree if $\eta'_t = \eta_t / (1 - \beta)$ at every step, since in both the current learning rate multiplies the whole buffer.
+They differ from a third form that puts the learning rate inside the buffer ($b \leftarrow \beta b + \eta_t g$, $x \leftarrow x - b$): there, a drop in the learning rate takes about $\frac{1}{1 - \beta}$ steps to take full effect, because the old, larger steps are still in the buffer.
+
+## Problem 3
+
+(a) Unrolling, $m_t = (1 - \beta_1)\sum_{k=1}^{t}\beta_1^{t-k}g_k$, so $\mathbb{E}[m_t] = (1 - \beta_1)\frac{1 - \beta_1^t}{1 - \beta_1}\bar{g} = (1 - \beta_1^t)\bar{g}$.
+
+(b) $m_1 = 0.1g$ and $v_1 = 0.001g^2$, so the uncorrected update has size $\eta\frac{0.1|g|}{\sqrt{0.001}|g|} = \eta\frac{0.1}{0.0316} \approx 3.16\eta$ in every coordinate.
+The corrected update is $\eta\frac{g}{|g|}$, of size exactly $\eta$.
+The ratio $\frac{1 - \beta_1^t}{\sqrt{1 - \beta_2^t}}$ peaks at about 6.6 near $t = 12$ and decays slowly, since $v$ forgets on a time scale of 1,000 steps.
+
+## Problem 4
+
+(a) Adam with L2: $\tilde{g}_t = g_t + \lambda x_{t-1}$, the moments $m$ and $v$ are built from $\tilde{g}$, and $x_t = x_{t-1} - \eta\hat{m}_t / (\sqrt{\hat{v}_t} + \epsilon)$.
+AdamW: the moments are built from $g$ alone, and $x_t = (1 - \eta\lambda)x_{t-1} - \eta\hat{m}_t / (\sqrt{\hat{v}_t} + \epsilon)$.
+In the first, the decay term is divided by $\sqrt{\hat{v}}$ (and smoothed by momentum); in the second, it is not.
+
+(b) At equilibrium, $w = (1 - \eta\lambda)w - \eta u$, so $\eta\lambda w = -\eta u$ and $w = -u/\lambda$, of size $|u|/\lambda$.
+Adam's normalized update has $|u|$ at most about 1, so each weight stays within about $1/\lambda$ (10 for $\lambda = 0.1$), regardless of how large the raw gradients are.
+The weight norm is set by the ratio of update size to decay, and the equilibrium is reached on a time scale of $\frac{1}{\eta\lambda}$ steps.
+
+## Problem 5
+
+(a) $\operatorname{tr}(G^\top\Delta) = \operatorname{tr}(VSU^\top\Delta) = \sum_i s_i\, u_i^\top \Delta v_i$, where $u_i, v_i$ are the columns of $U, V$.
+For unit vectors, $|u^\top\Delta v| \le \lVert\Delta\rVert_2$, so the sum is at most $\sum_i s_i \lVert\Delta\rVert_2 = \lVert G \rVert_* \lVert\Delta\rVert_2$.
+
+(b) With $\Delta = UV^\top$, $u_i^\top UV^\top v_i = 1$ for every $i$, so the inner product is $\sum_i s_i = \lVert G \rVert_*$.
+All singular values of $UV^\top$ are 1, so $\lVert UV^\top\rVert_2 = 1$.
+The bound in (a) is attained, so $UV^\top$ maximizes $\langle G, \Delta\rangle$ over the unit spectral-norm ball, and the steepest descent step is $-\eta UV^\top$.
+
+(c) $\langle G, \Delta\rangle = \sum_{ij}G_{ij}\Delta_{ij} \le \sum_{ij}|G_{ij}|$ when every $|\Delta_{ij}| \le 1$, with equality at $\Delta = \operatorname{sign}(G)$.
+
+## Problem 6
+
+(a) $p(1) = \frac{3}{2} - \frac{1}{2} = 1$ and $p'(s) = \frac{3}{2}(1 - s^2)$, so $p'(1) = 0$.
+For $s \in (0, 1)$: $p(s) - s = \frac{1}{2}s(1 - s^2) > 0$, and $1 - p(s) = \frac{1}{2}(s^3 - 3s + 2) = \frac{1}{2}(1 - s)^2(s + 2) > 0$.
+So the iterates increase and stay below 1; they converge to a fixed point in $(0, 1]$, and the only one is 1.
+Near 1, $1 - p(s) \le \frac{3}{2}(1 - s)^2$, which is quadratic convergence.
+
+(b) For small $s$, $p(s) \approx 1.5s$, so reaching 0.5 from 0.01 takes about $\frac{\ln 50}{\ln 1.5} \approx 10$ iterations (a little more, because the cubic term slows growth near 0.5), and then a few more to get close to 1.
+A gradient with singular values spread over two orders of magnitude needs around 15 cubic iterations.
+Muon's quintic has slope $a = 3.4445$ at 0, so the same trip takes about $\frac{\ln 50}{\ln 3.44} \approx 3$ steps, which is why 5 steps suffice.
+
+(c) The iteration only works for singular values in a bounded range: for $s > \sqrt{3}$, $p(s) < 0$, and for $s > \sqrt{5}$, $|p(s)| > s$ and the iteration blows up.
+Dividing by the Frobenius norm guarantees every singular value is at most 1, because $\lVert G\rVert_F = \sqrt{\sum_i s_i^2} \ge s_{\max}$, and it is cheap to compute.
+The price is that when many singular values are comparable, the Frobenius norm is much larger than the spectral norm, so all singular values start smaller and need more steps.
+
+## Problem 7
+
+For a full-rank square $G = USV^\top$: $GG^\top = US^2U^\top$, so $(GG^\top)^{-1/4} = US^{-1/2}U^\top$, and similarly $(G^\top G)^{-1/4} = VS^{-1/2}V^\top$.
+Then $(GG^\top)^{-1/4}G(G^\top G)^{-1/4} = US^{-1/2}U^\top USV^\top VS^{-1/2}V^\top = US^{-1/2}SS^{-1/2}V^\top = UV^\top$, using $U^\top U = V^\top V = I$.
+
+For a tall $G \in \mathbb{R}^{m \times n}$ with $m > n$ and reduced SVD $G = USV^\top$ ($U$ is $m \times n$), $GG^\top = US^2U^\top$ has rank $n$, so its inverse fourth root does not exist.
+Adding $\epsilon I$ gives $(GG^\top + \epsilon I)^{-1/4} = U(S^2 + \epsilon)^{-1/4}U^\top + \epsilon^{-1/4}(I - UU^\top)$.
+The huge second term multiplies $G$ from the left and $(I - UU^\top)G = 0$, so it vanishes, and the result is $US(S^2 + \epsilon)^{-1/2}V^\top \to UV^\top$ as $\epsilon \to 0$.
+This is why the lab's `shampoo_direction` with a tiny `eps` still matches the polar factor for rectangular matrices.
+
+## Problem 8
+
+(a) $\ell$ depends on $W$ through $y_i = \sum_j W_{ij}x_j$, so $\partial\ell/\partial W_{ij} = \delta_i x_j$, which is $G = \delta x^\top$.
+With column-stacking, $\operatorname{vec}(\delta x^\top) = x \otimes \delta$ (column $j$ of $\delta x^\top$ is $x_j\delta$).
+By the mixed-product rule, $(x \otimes \delta)(x \otimes \delta)^\top = (xx^\top) \otimes (\delta\delta^\top)$.
+
+(b) $\Delta W = -\eta S^{-1}GA^{-1}$, where $A$ and $S$ are averages over examples (and in practice over recent steps), usually with damping: $(S + \gamma I)^{-1}G(A + \gamma I)^{-1}$.
+
+(c) $A \otimes S$ is $mn \times mn = 16.8$ million by 16.8 million: $2.8 \times 10^{14}$ entries (over a petabyte in fp32), and inverting it would take on the order of $(mn)^3 \approx 5 \times 10^{21}$ operations.
+$A$ and $S$ are each $4096 \times 4096$, 16.8 million entries (67 MB in fp32), and inverting both takes about $2 \times 4096^3 \approx 1.4 \times 10^{11}$ operations, a fraction of a second on a GPU.
+
+## Problem 9
+
+(a) $\mathbb{E}[f(x + \sigma\varepsilon)] = \int f(y)\varphi_\sigma(y - x)\,dy$, where $\varphi_\sigma(z) = (2\pi\sigma^2)^{-d/2}e^{-\lVert z\rVert^2 / 2\sigma^2}$ is the density of $\sigma\varepsilon$.
+Only the density depends on $x$, and $\nabla_x\varphi_\sigma(y - x) = \varphi_\sigma(y - x)\frac{y - x}{\sigma^2}$.
+So the gradient is $\int f(y)\varphi_\sigma(y - x)\frac{y - x}{\sigma^2}dy = \mathbb{E}\left[f(x + \sigma\varepsilon)\frac{\sigma\varepsilon}{\sigma^2}\right] = \frac{1}{\sigma}\mathbb{E}[f(x + \sigma\varepsilon)\varepsilon]$.
+(Differentiating under the integral is fine when $f$ grows at most polynomially; $f$ itself need not be differentiable or even continuous.)
+
+(b) $\varepsilon$ and $-\varepsilon$ have the same distribution, so $\mathbb{E}[f(x - \sigma\varepsilon)\varepsilon] = \mathbb{E}[f(x + \sigma\varepsilon)(-\varepsilon)] = -\mathbb{E}[f(x + \sigma\varepsilon)\varepsilon]$.
+Hence $\frac{1}{2\sigma}\mathbb{E}[(f(x + \sigma\varepsilon) - f(x - \sigma\varepsilon))\varepsilon] = \frac{1}{\sigma}\mathbb{E}[f(x + \sigma\varepsilon)\varepsilon]$.
+
+(c) For $f(x) = a^\top x$, the single-sample estimator is $\frac{a^\top x}{\sigma}\varepsilon + (a^\top\varepsilon)\varepsilon$.
+Its mean is $a$.
+Rotating so that $a = \lVert a\rVert e_1$, $\mathbb{E}\lVert(a^\top\varepsilon)\varepsilon\rVert^2 = \lVert a\rVert^2\,\mathbb{E}[\varepsilon_1^2(\varepsilon_1^2 + \cdots + \varepsilon_d^2)] = \lVert a\rVert^2(3 + d - 1) = (d + 2)\lVert a\rVert^2$, and the cross term has zero mean (odd moments of $\varepsilon$ vanish).
+So the variance is $\frac{d(a^\top x)^2}{\sigma^2} + (d + 1)\lVert a\rVert^2$.
+The antithetic estimator is exactly $(a^\top\varepsilon)\varepsilon$, with variance $(d + 1)\lVert a\rVert^2$: it removes the first term, which can be enormous when $\sigma$ is small.
+Both grow linearly with $d$, so the number of samples needed for a fixed relative accuracy grows linearly with dimension.
+
+## Problem 10
+
+Per parameter: 2 bytes (bf16 weight) + 2 (bf16 gradient) + 4 (fp32 master weight) + 4 ($m$) + 4 ($v$) = 16 bytes, so $7 \times 10^9 \times 16 = 112$ GB, before activations.
+Muon keeps one fp32 buffer instead of two for its matrices, saving 4 bytes per matrix parameter: about 28 GB if nearly all parameters are in hidden matrices, leaving about 84 GB.
+(The embedding and output layers stay on AdamW, so the real saving is a little smaller.)
+Either way, this does not fit on one 80 GB GPU, which is the problem that optimizer-state sharding (ZeRO, Unit 9) solves.

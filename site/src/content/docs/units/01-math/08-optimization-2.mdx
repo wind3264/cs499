@@ -1,0 +1,389 @@
+---
+title: Optimization II
+description: Momentum and acceleration, adaptive methods from AdaGrad to Adam, decoupled weight decay (AdamW), preconditioning with Newton, natural gradient, K-FAC and Shampoo, orthogonalized updates (Muon), what large training runs use today, and evolution strategies.
+sidebar:
+  label: 01.08 Optimization II
+lesson:
+  id: '01.08'
+  hours: 9
+  accurateAsOf: '2026-12-17'
+  prereqs:
+    hard: ['01.07']
+    soft: ['01.01', '01.03']
+  subskills:
+    - Heavy-ball and Nesterov momentum, and the sqrt(kappa) speedup on quadratics
+    - Momentum as a noise-averaging exponential moving average
+    - The Adam update, bias correction, and its sign-descent and scale-invariance properties
+    - Why L2 regularization and weight decay differ under Adam (AdamW)
+    - Preconditioning - Newton's method, the natural gradient, K-FAC, and Shampoo
+    - Steepest descent under a norm, and Muon as spectral-norm steepest descent with Newton-Schulz
+    - Which optimizer to use for which parameters in current practice
+    - Evolution strategies and gradient estimation from function values
+---
+
+import TutorCheckpoint from '../../../../components/TutorCheckpoint.astro';
+import Lab from '../../../../components/Lab.astro';
+
+## Why this matters
+
+Lesson 01.07 found two problems with plain gradient descent.
+On ill-conditioned problems, it needs about $\kappa$ steps per factor of improvement, where $\kappa$ is the ratio of the steepest to the flattest curvature.
+With stochastic gradients, it bounces around at a noise floor.
+Every optimizer used to train neural networks is an attempt to fix one or both problems.
+
+This lesson goes through the fixes in historical order: momentum (1964), adaptive per-coordinate step sizes (AdaGrad, RMSProp, Adam, 2011 to 2014), decoupled weight decay (AdamW, 2017), curvature-based preconditioners (K-FAC, Shampoo, SOAP), and orthogonalized updates (Muon, 2024), which have become a serious alternative to AdamW for training large language models.
+It ends with evolution strategies, which need no gradients at all.
+
+**Buzzword decoder.**
+
+- **Momentum:** adding a fraction of the previous step to the current one, so that consistent directions build up speed and oscillating ones cancel out.
+- **Adaptive method:** an optimizer that gives each parameter its own effective step size, based on the history of that parameter's gradients.
+- **Adam:** momentum plus per-coordinate step sizes from a running average of squared gradients; the default optimizer of deep learning since 2015.
+- **AdamW:** Adam with weight decay applied directly to the weights rather than through the gradient.
+- **Preconditioner:** a matrix $P$ in the update $x \leftarrow x - \eta P^{-1} g$ that reshapes the problem to make it better conditioned.
+- **Natural gradient:** the update preconditioned by the Fisher information matrix (lesson 01.04).
+- **K-FAC, Shampoo, SOAP:** practical preconditioners that approximate a layer's curvature by a Kronecker product of two small matrices.
+- **Muon:** an optimizer for weight matrices that replaces the momentum matrix $USV^\top$ by $UV^\top$, setting all its singular values to 1.
+- **Evolution strategies (ES):** estimating a gradient by evaluating the function at random perturbations.
+
+## 1. Momentum
+
+**Heavy ball.**
+Polyak's heavy-ball method (1964) adds a multiple of the last step:
+
+$$
+x_{t+1} = x_t - \eta \nabla f(x_t) + \beta (x_t - x_{t-1}),
+$$
+
+with momentum coefficient $\beta \in [0, 1)$, typically 0.9.
+Think of a ball rolling down the loss surface with friction: the gradient is the force, and $\beta$ is the fraction of velocity kept each step.
+In a long narrow valley, the gradient components across the valley flip sign each step and mostly cancel in the velocity, while the small, consistent component along the valley floor adds up.
+Unrolling the recursion, the step at time $t$ is $-\eta \sum_{k \ge 0} \beta^k \nabla f(x_{t-k})$: an exponentially weighted sum of past gradients with total weight $\frac{1}{1 - \beta}$, which is 10 for $\beta = 0.9$.
+
+**The speedup on a quadratic.**
+On $f(x) = \frac{1}{2} x^\top H x$, each eigendirection with eigenvalue $\lambda$ evolves separately:
+
+$$
+e_{t+1} = (1 + \beta - \eta\lambda)\, e_t - \beta\, e_{t-1}.
+$$
+
+This linear recurrence has solutions $e_t = c_1 r_1^t + c_2 r_2^t$, where $r_1, r_2$ are the roots of $r^2 - (1 + \beta - \eta\lambda) r + \beta = 0$.
+When the roots are complex, they are conjugates with product $\beta$, so both have modulus $\sqrt{\beta}$, and the error shrinks by $\sqrt{\beta}$ per step **regardless of $\lambda$**.
+The roots are complex when $(1 - \sqrt{\beta})^2 < \eta\lambda < (1 + \sqrt{\beta})^2$ (problem 1).
+Choosing $\eta$ and $\beta$ so that this interval is exactly $[\eta\mu, \eta L]$ gives
+
+$$
+\eta = \frac{4}{(\sqrt{L} + \sqrt{\mu})^2}, \qquad \sqrt{\beta} = \frac{\sqrt{\kappa} - 1}{\sqrt{\kappa} + 1},
+$$
+
+so the contraction per step is $\frac{\sqrt{\kappa} - 1}{\sqrt{\kappa} + 1} \approx 1 - \frac{2}{\sqrt{\kappa}}$, compared with $1 - \frac{2}{\kappa}$ for gradient descent.
+The number of steps drops from about $\kappa$ to about $\sqrt{\kappa}$ per factor of improvement.
+In the lab, on a quadratic with $\kappa = 100$, gradient descent needs 709 steps to reach an error of $10^{-6}$ and tuned heavy ball needs 95; with $\kappa = 1000$, it is 6,997 against 323.
+
+**Nesterov's method** evaluates the gradient at the point momentum is about to carry you to:
+
+$$
+y_t = x_t + \beta(x_t - x_{t-1}), \qquad x_{t+1} = y_t - \eta \nabla f(y_t).
+$$
+
+This "look ahead" correction lets it achieve the accelerated rates on all smooth convex functions, not only quadratics: $O(1/t^2)$ for convex problems and $O(\sqrt{\kappa} \log \frac{1}{\varepsilon})$ steps for strongly convex ones, which match the lower bounds for gradient-based methods mentioned in lesson 01.07.
+Heavy ball can fail to converge on some non-quadratic strongly convex functions; Nesterov's method cannot.
+
+**Momentum with noise.**
+In deep learning, the main benefit of momentum is often not acceleration but averaging.
+The momentum buffer is an exponential moving average of recent minibatch gradients, so its noise is smaller than a single minibatch's, while its signal is about the same.
+Two equivalent ways to write SGD with momentum appear in code:
+
+- PyTorch's form: $b \leftarrow \beta b + g$, then $x \leftarrow x - \eta b$.
+- The averaging form: $m \leftarrow \beta m + (1 - \beta) g$, then $x \leftarrow x - \eta' m$.
+
+They give the same iterates when $\eta' = \eta / (1 - \beta)$ (problem 2), so changing $\beta$ in PyTorch's form also changes the effective step size by a factor of $\frac{1}{1-\beta}$.
+
+## 2. Adaptive step sizes: from AdaGrad to Adam
+
+Momentum uses one learning rate for every parameter.
+But in a network, different parameters can have gradients of very different sizes: embedding rows for rare tokens get gradient only occasionally, and the scale of the gradient differs between layers.
+Adaptive methods give each coordinate its own step size.
+
+**AdaGrad** (Duchi, Hazan, and Singer, 2011) divides each coordinate's step by the root of the sum of all its past squared gradients:
+
+$$
+s_t = s_{t-1} + g_t^2, \qquad x_{t+1} = x_t - \frac{\eta}{\sqrt{s_t} + \epsilon} g_t,
+$$
+
+with all operations elementwise.
+Rarely updated coordinates keep large step sizes.
+But $s_t$ only grows, so the step sizes decay toward zero, which is too aggressive for nonconvex training.
+
+**RMSProp** (Hinton's Coursera lecture, 2012) replaces the sum by an exponential moving average, $v_t = \beta_2 v_{t-1} + (1 - \beta_2) g_t^2$, so the step size tracks the recent gradient scale instead of the whole history.
+
+**Adam** (Kingma and Ba, 2014) combines RMSProp with momentum:
+
+$$
+\begin{aligned}
+m_t &= \beta_1 m_{t-1} + (1 - \beta_1) g_t, &\qquad \hat{m}_t &= \frac{m_t}{1 - \beta_1^t}, \\
+v_t &= \beta_2 v_{t-1} + (1 - \beta_2) g_t^2, &\qquad \hat{v}_t &= \frac{v_t}{1 - \beta_2^t}, \\
+x_t &= x_{t-1} - \eta \frac{\hat{m}_t}{\sqrt{\hat{v}_t} + \epsilon}.
+\end{aligned}
+$$
+
+The **bias corrections** fix the fact that $m_0 = v_0 = 0$: after $t$ steps of averaging a gradient with constant mean $\bar{g}$, $\mathbb{E}[m_t] = (1 - \beta_1^t)\bar{g}$, so dividing by $1 - \beta_1^t$ removes the bias toward zero (problem 3).
+This matters most for $v$: with $\beta_2 = 0.999$, $v_t$ is about $t / 1000$ of its eventual size for the first few hundred steps, and without the corrections, the early updates would be too large by a factor of $\frac{1 - \beta_1^t}{\sqrt{1 - \beta_2^t}}$: about 3.2 at the first step, 6.6 near step 12, and still 3.2 at step 100.
+
+**Three ways to understand Adam.**
+
+- **Sign descent with memory.** With $\beta_1 = \beta_2 = 0$, the update is $\eta\, g / |g| = \eta \operatorname{sign}(g)$: every coordinate moves by exactly $\eta$, whatever its gradient size. Adam's first step is always this (the lab checks it). With averaging, the ratio $\hat{m} / \sqrt{\hat{v}}$ is close to $\pm 1$ when a coordinate's gradient is consistent and close to 0 when it is mostly noise, so Adam also acts as a per-coordinate signal-to-noise filter.
+- **Scale invariance.** Multiplying one coordinate's gradients by a constant $c$ multiplies both $\hat{m}$ and $\sqrt{\hat{v}}$ by $|c|$, which cancels (ignoring $\epsilon$). So Adam is unaffected by how each parameter happens to be scaled, which is why one learning rate works for embeddings, attention matrices, and layer norm gains at once.
+- **A diagonal preconditioner.** $v$ estimates the diagonal of $\mathbb{E}[g g^\top]$, the (empirical) Fisher information matrix of lesson 01.04, and Adam divides by its square root. Section 4 explains preconditioning by curvature; Adam is its cheapest version, using only the diagonal, and with a square root rather than the full inverse.
+
+**Costs and hyperparameters.**
+Adam stores two extra numbers per parameter.
+For a model with 7 billion parameters, $m$ and $v$ in 32-bit floats take 56 GB, more than the bf16 weights themselves; reducing this is one motivation for sharding optimizer states across GPUs (Unit 9).
+The defaults $\beta_1 = 0.9$, $\beta_2 = 0.999$, $\epsilon = 10^{-8}$ work for most problems; large language model training usually lowers $\beta_2$ to 0.95, as GPT-3 did, so that $v$ adapts faster to sudden changes in the gradient scale and loss spikes are less likely.
+
+Adam also trains at an edge of stability (lesson 01.07): Cohen et al. (2022) found that the largest eigenvalue of the **preconditioned** Hessian, $\operatorname{diag}(\sqrt{\hat{v}} + \epsilon)^{-1} H$, rises until it reaches Adam's stability threshold, which is $38 / \eta$ for $\beta_1 = 0.9$.
+
+## 3. Weight decay and AdamW
+
+**Weight decay** shrinks every weight toward zero a little at each step, $x \leftarrow (1 - \eta\lambda)x - \eta g$.
+For plain SGD this is exactly the same as adding the L2 penalty $\frac{\lambda}{2}\lVert x \rVert^2$ to the loss, since the gradient of the penalty is $\lambda x$.
+
+For Adam, the two are different.
+With an L2 penalty, the term $\lambda x$ is added to the gradient before Adam divides by $\sqrt{\hat{v}}$.
+Weights with large gradient history are then barely regularized, while weights with small gradients are regularized strongly; and the penalty term also gets mixed into $m$ and $v$.
+Loshchilov and Hutter (2017) proposed **decoupled weight decay**: apply the shrinkage directly to the weights, outside the adaptive scaling,
+
+$$
+x_t = (1 - \eta\lambda) x_{t-1} - \eta \frac{\hat{m}_t}{\sqrt{\hat{v}_t} + \epsilon}.
+$$
+
+This is **AdamW**, and it is the default for training transformers.
+They showed that it decouples the best weight decay from the best learning rate and improves generalization.
+
+A useful way to think about decoupled decay: with nothing else acting, the weights shrink by a factor of $e$ every $\frac{1}{\eta\lambda}$ steps.
+With $\eta = 3 \times 10^{-4}$ and $\lambda = 0.1$ (typical for language models), that is about 33,000 steps.
+So weight decay acts as a slow pull that forgets old updates, and it bounds the size the weights can reach when the updates have a fixed scale, as Adam's roughly do (problem 4).
+Weight decay is usually not applied to biases, layer norm gains, or (often) embeddings.
+
+## 4. Preconditioning: using curvature
+
+The ideal fix for ill-conditioning is to change coordinates so that the problem looks round.
+For a quadratic with Hessian $H$, **Newton's method**, $x \leftarrow x - H^{-1}\nabla f(x)$, jumps to the minimum in one step, whatever $\kappa$ is.
+In general, an update $x \leftarrow x - \eta P^{-1} \nabla f(x)$ with a positive definite **preconditioner** $P$ is gradient descent in the coordinates $z = P^{1/2} x$, where the Hessian becomes $P^{-1/2} H P^{-1/2}$; a good $P$ makes this close to the identity.
+
+Neural networks rule out using $H$ directly: with $n$ parameters, $H$ has $n^2$ entries (a 1-billion-parameter model would need $10^{18}$), and it is not positive definite anyway.
+
+**The natural gradient.**
+For a model that outputs a probability distribution, a principled alternative is the Fisher information matrix $F = \mathbb{E}[\nabla \log p \, \nabla \log p^\top]$ of lesson 01.04.
+It is always positive semidefinite, and for likelihood losses it approximates the Hessian near a good fit.
+The **natural gradient** $F^{-1}\nabla f$ is the steepest descent direction when distance is measured by KL divergence between the model's output distributions rather than by Euclidean distance between parameters: it asks "how much does the **prediction** change" rather than "how much do the numbers change", so it does not depend on how the model is parameterized.
+TRPO (Unit 12) is built on it.
+
+**K-FAC: Kronecker factors.**
+For a linear layer $y = Wx$, the gradient for one example is $G = \delta x^\top$, where $\delta = \partial \ell / \partial y$.
+Its flattened outer product is a Kronecker product (lesson 01.01): $\operatorname{vec}(G)\operatorname{vec}(G)^\top = (x x^\top) \otimes (\delta \delta^\top)$.
+K-FAC (Martens and Grosse, 2015) approximates the layer's block of the Fisher by assuming the input and backpropagated factors are independent:
+
+$$
+F_\text{layer} \approx A \otimes S, \qquad A = \mathbb{E}[x x^\top], \quad S = \mathbb{E}[\delta \delta^\top].
+$$
+
+Since $(A \otimes S)^{-1} = A^{-1} \otimes S^{-1}$, the preconditioned update for the weight matrix is $S^{-1} G A^{-1}$: two small inverses (input dimension squared and output dimension squared) instead of one enormous one (problem 8).
+
+**Shampoo** (Gupta, Koren, and Singer, 2018) keeps similar factors built from the gradients themselves, $L = \sum_t G_t G_t^\top$ and $R = \sum_t G_t^\top G_t$, and updates with
+
+$$
+W \leftarrow W - \eta\, L^{-1/4}\, G\, R^{-1/4}.
+$$
+
+A distributed implementation of Shampoo won the externally tuned track of the first AlgoPerf training-algorithms competition (results published in 2024), beating a well-tuned AdamW baseline even in wall-clock time.
+**SOAP** (Vyas et al., 2024) runs Adam in the eigenbasis of Shampoo's preconditioner, which is more stable and needs fewer expensive eigendecompositions.
+The cost of all of these is computing inverse roots of matrices (usually every few steps), plus extra memory and engineering.
+
+## 5. Muon: orthogonalized updates
+
+**Steepest descent depends on the norm.**
+Gradient descent is the answer to: which step of a given size decreases the linearized loss the most?
+"Size" means the Euclidean norm, and the answer is the negative gradient.
+Measure size differently and the answer changes:
+
+- With the Euclidean (Frobenius) norm, the best step is $-\eta\, G / \lVert G \rVert_F$: normalized gradient descent.
+- With the max-norm over entries, the best step is $-\eta \operatorname{sign}(G)$: sign descent, which is Adam without averaging.
+- With the **spectral norm** $\lVert \Delta \rVert_2$ (the largest singular value, lesson 01.01), the best step is $-\eta\, UV^\top$, where $G = USV^\top$ is the reduced SVD (problem 5).
+
+Why the spectral norm?
+A weight matrix acts on input vectors, and its spectral norm is exactly how much it can stretch an input.
+Bounding $\lVert \Delta W \rVert_2$ bounds how much the layer's output can change for any input, which is the quantity that matters for a network: this is the argument of Bernstein and Newhouse's "modular duality" papers.
+The step $UV^\top$ has every singular value equal to 1: it moves the weights the same amount in every direction the gradient touches, instead of mostly along the few directions with large singular values.
+Gradients of weight matrices in transformers are typically close to low rank, so plain SGD and Adam spend most of their step on a few dominant directions; orthogonalizing boosts the rare directions.
+
+**Muon** (Keller Jordan and collaborators, 2024) is SGD with Nesterov momentum, followed by orthogonalization:
+
+$$
+B_t = \beta B_{t-1} + (1 - \beta) G_t, \qquad O_t = \operatorname{orth}\left(\beta B_t + (1 - \beta) G_t\right), \qquad W_t = (1 - \eta\lambda) W_{t-1} - \eta\, c\, O_t,
+$$
+
+where $\operatorname{orth}(USV^\top) \approx UV^\top$ and $c = \sqrt{\max(1, \text{rows}/\text{cols})}$ adjusts the scale for rectangular matrices.
+
+**Newton-Schulz instead of an SVD.**
+An SVD is slow on GPUs and unstable in low precision.
+Muon instead uses an iteration made only of matrix multiplications.
+Normalize $X_0 = G / \lVert G \rVert_F$ so that every singular value lies in $(0, 1]$, then repeat
+
+$$
+X \leftarrow aX + b(XX^\top)X + c(XX^\top)^2 X.
+$$
+
+Since $XX^\top X = US^3V^\top$, each step applies the odd polynomial $p(s) = as + bs^3 + cs^5$ to every singular value and keeps the singular vectors.
+The classical choice $p(s) = \frac{3}{2}s - \frac{1}{2}s^3$ has a fixed point at 1 with $p'(1) = 0$, so it converges to $UV^\top$, but slowly for small singular values (problem 6).
+Muon's coefficients $(a, b, c) = (3.4445, -4.7750, 2.0315)$ were tuned so that $p$ is very steep near 0: five steps move every singular value that is not tiny into roughly $[0.7, 1.2]$.
+They do not converge to exactly 1, and that turns out not to matter.
+In the lab, five steps on a $64 \times 32$ Gaussian matrix leave singular values between 0.68 and 1.13.
+
+**The connection to Shampoo.**
+Without accumulation, Shampoo's preconditioners are $L = GG^\top = US^2U^\top$ and $R = G^\top G = VS^2V^\top$, so its update is
+
+$$
+L^{-1/4}\, G\, R^{-1/4} = (US^{-1/2}U^\top)(USV^\top)(VS^{-1/2}V^\top) = US^{-1/2}SS^{-1/2}V^\top = UV^\top.
+$$
+
+So Muon is Shampoo with the accumulation removed, applied to the momentum (problem 7; the lab checks the identity numerically), and both are versions of the same idea: whiten the gradient matrix from both sides.
+
+**How Muon is used.**
+Muon is for 2-D weight matrices in the hidden layers.
+Embeddings, the output layer, and all vectors (biases, normalization gains) are trained with AdamW alongside it: the embedding is a lookup table rather than an operator on input vectors, so the spectral-norm argument does not apply.
+In the lab, on a small network learning a random "teacher" network with a decaying learning rate, the best of a small learning-rate grid gave validation losses of 0.06 for SGD with momentum, 0.048 for AdamW, and 0.039 for Muon (with AdamW for the output layer), consistently across seeds.
+
+## 6. What large training runs use (December 2026)
+
+- **AdamW** remains the default, and the safest choice for fine-tuning a model that was pretrained with AdamW.
+- **Muon** set the training speed records in the NanoGPT and CIFAR-10 "speedrun" competitions in 2024. Moonshot AI's "Muon is Scalable for LLM Training" (2025) added weight decay and per-matrix update scaling, and reported about twice the compute efficiency of AdamW in scaling-law experiments; their Kimi K2 model (1 trillion parameters, 15.5 trillion tokens) was trained with MuonClip, a Muon variant that also caps attention logits. Several 2025 and 2026 open-model reports use a Muon plus AdamW hybrid.
+- **SOAP and Shampoo** are competitive: a 2026 study at multi-billion-parameter scale found that SOAP and Muon both outperformed AdamW and stayed stable at batch sizes up to 100 million tokens, where AdamW degraded.
+- **Evidence is still moving.** A late-2026 paper reports that although Muon reaches lower pretraining loss, models pretrained with AdamW can fine-tune better once the pretraining data budget is large. Small-scale optimizer comparisons are also notoriously easy to get wrong: a new optimizer must beat a well-tuned baseline, at the same learning-rate schedule and compute, at several scales.
+
+The learning rate, its schedule, and the batch size matter at least as much as the choice of optimizer, and how to transfer them from small to large models (for example with $\mu$P) is part of Unit 6.
+
+## 7. Evolution strategies
+
+Sometimes the gradient is unavailable: the objective is a simulator's output, a non-differentiable reward, or a function that is piecewise constant.
+**Evolution strategies** estimate a gradient from function values alone.
+Replace $f$ by its Gaussian smoothing $f_\sigma(x) = \mathbb{E}_{\varepsilon \sim N(0, I)}[f(x + \sigma\varepsilon)]$.
+Its gradient has an expression that needs no derivatives of $f$ (problem 9):
+
+$$
+\nabla f_\sigma(x) = \frac{1}{\sigma}\mathbb{E}\left[f(x + \sigma\varepsilon)\, \varepsilon\right] = \frac{1}{2\sigma}\mathbb{E}\left[\left(f(x + \sigma\varepsilon) - f(x - \sigma\varepsilon)\right)\varepsilon\right].
+$$
+
+The second, **antithetic** form uses pairs of mirrored perturbations, which cancels the constant part of $f$ and greatly reduces variance.
+This is the score-function estimator of lesson 01.04 applied to the Gaussian $N(x, \sigma^2 I)$.
+
+ES works on functions where gradient descent cannot move at all; the lab minimizes a staircase function whose gradient is zero almost everywhere.
+The cost is variance that grows with the dimension: for a linear function in $d$ dimensions, a single-sample estimate has variance about $d$ times the squared gradient norm (problem 9), so ES needs many evaluations for high-dimensional problems.
+Salimans et al. (2017) nevertheless trained neural network policies for RL with ES on over a thousand CPUs, because the evaluations are perfectly parallel and the workers only need to exchange random seeds and scalar returns.
+ES and its relatives (CMA-ES, genetic algorithms) return in Unit 13.
+
+## Summary
+
+- Heavy-ball momentum on a quadratic contracts at $\frac{\sqrt{\kappa} - 1}{\sqrt{\kappa} + 1}$ per step, cutting the step count from about $\kappa$ to about $\sqrt{\kappa}$. Nesterov's method gets accelerated rates on all smooth convex functions. With noise, momentum also averages gradients.
+- Adam scales each coordinate by the root of a running average of its squared gradients, with bias correction. Its first step is sign descent, and it is invariant to per-coordinate gradient scaling.
+- Under Adam, L2 regularization is not weight decay. AdamW shrinks the weights directly, by $(1 - \eta\lambda)$ per step.
+- Preconditioning by curvature fixes conditioning. The natural gradient preconditions by the Fisher; K-FAC and Shampoo approximate it with Kronecker factors per layer.
+- Steepest descent under the spectral norm gives $UV^\top$. Muon orthogonalizes the momentum of each hidden weight matrix with five Newton-Schulz steps, and is one-step Shampoo with momentum.
+- Practice in 2026: AdamW is the default; Muon (with AdamW for embeddings, the output layer, and vectors), SOAP, and Shampoo are serious alternatives at scale.
+- Evolution strategies estimate the gradient of a Gaussian-smoothed function from function values, at a variance cost that grows with dimension.
+
+## Readings
+
+- **Required:** Gabriel Goh, ["Why Momentum Really Works"](https://distill.pub/2017/momentum/) (Distill, 2017): interactive analysis of momentum on quadratics (about 1 hour).
+- **Required:** Sebastian Ruder, ["An overview of gradient descent optimization algorithms"](https://ruder.io/optimizing-gradient-descent/): the adaptive methods side by side (about 40 minutes).
+- **Required:** Loshchilov and Hutter, ["Decoupled Weight Decay Regularization"](https://arxiv.org/abs/1711.05101), sections 1 and 2.
+- **Required:** Keller Jordan, ["Muon: An optimizer for hidden layers in neural networks"](https://kellerjordan.github.io/posts/muon/) (blog post, about 40 minutes), then Jeremy Bernstein, ["Deriving Muon"](https://jeremybernste.in/writing/deriving-muon) (20 minutes).
+- **Optional:** Kingma and Ba, ["Adam: A Method for Stochastic Optimization"](https://arxiv.org/abs/1412.6980): the original paper; section 2 and the bias-correction argument in section 3.
+- **Optional:** Moonshot AI, ["Muon is Scalable for LLM Training"](https://arxiv.org/abs/2502.16982) (2025): what it took to make Muon work at scale.
+
+## Tutor checkpoint
+
+<TutorCheckpoint />
+
+## Problem set
+
+Write your answers in `workspace/problems/01.08.md`.
+[Solutions](/units/01-math/08-optimization-2-solutions/) are on a separate page.
+
+**Problem 1 (heavy ball on a quadratic).**
+(a) Derive the recurrence $e_{t+1} = (1 + \beta - \eta\lambda)e_t - \beta e_{t-1}$ for one eigendirection, and its characteristic equation.
+(b) Show that the roots are complex exactly when $(1 - \sqrt{\beta})^2 < \eta\lambda < (1 + \sqrt{\beta})^2$, and that they then have modulus $\sqrt{\beta}$.
+(c) Derive the optimal $\eta$ and $\beta$ given in section 1, and the resulting rate.
+(d) For $\kappa = 100$, compare the steps per factor of $e$ for gradient descent and for heavy ball.
+
+**Problem 2 (two forms of momentum).**
+Show that PyTorch's form ($b \leftarrow \beta b + g$, $x \leftarrow x - \eta b$) and the averaging form ($m \leftarrow \beta m + (1 - \beta)g$, $x \leftarrow x - \eta' m$), both starting from zero buffers, give the same iterates when $\eta' = \eta / (1 - \beta)$.
+What changes if the learning rate follows a schedule?
+
+**Problem 3 (bias correction).**
+(a) Suppose the gradients $g_1, g_2, \ldots$ all have mean $\bar{g}$. Show that $\mathbb{E}[m_t] = (1 - \beta_1^t)\bar{g}$.
+(b) Without bias correction, with $\beta_1 = 0.9$, $\beta_2 = 0.999$, and a constant gradient $g$, compute the size of the first update. Compare with the bias-corrected update.
+
+**Problem 4 (weight decay).**
+(a) Write one step of Adam with L2 regularization (coefficient $\lambda$) and one step of AdamW, and identify exactly where they differ.
+(b) Suppose AdamW's update without decay has a fixed size $\eta u$ in some coordinate, always in the same direction. Find the equilibrium value of that weight under decoupled decay $\lambda$. What does this say about how weight decay controls weight norms under Adam?
+
+**Problem 5 (steepest descent under the spectral norm).**
+Let $G = USV^\top$ be a reduced SVD.
+(a) Show that $\langle G, \Delta \rangle = \operatorname{tr}(G^\top \Delta) \le \lVert G \rVert_* \lVert \Delta \rVert_2$, where $\lVert G \rVert_* = \sum_i s_i$ is the nuclear norm.
+(b) Show that $\Delta = UV^\top$ attains this bound with $\lVert \Delta \rVert_2 = 1$, so it is the steepest descent direction under the spectral norm.
+(c) Show that the steepest descent direction under the entrywise max-norm $\max_{ij}|\Delta_{ij}| \le 1$ is $\operatorname{sign}(G)$.
+
+**Problem 6 (Newton-Schulz).**
+Let $p(s) = \frac{3}{2}s - \frac{1}{2}s^3$.
+(a) Show that $p(1) = 1$, $p'(1) = 0$, and that for $s \in (0, 1)$, $s < p(s) < 1$. Conclude that iterating $p$ from any $s \in (0, 1]$ converges to 1, quadratically once close.
+(b) Roughly how many iterations does $s = 0.01$ need to exceed $0.5$? What does this mean for gradients with a wide range of singular values?
+(c) Why must the input be normalized first, and why is the Frobenius norm a safe choice?
+
+**Problem 7 (Shampoo without memory).**
+Show carefully that $(GG^\top)^{-1/4} G (G^\top G)^{-1/4} = UV^\top$ for a full-rank square $G$, and explain what happens for a rectangular $G$ (where one of the two Gram matrices is singular).
+
+**Problem 8 (K-FAC).**
+For a linear layer $y = Wx$ with $W \in \mathbb{R}^{m \times n}$:
+(a) Show that the per-example gradient is $G = \delta x^\top$ and that $\operatorname{vec}(G)\operatorname{vec}(G)^\top = (xx^\top) \otimes (\delta\delta^\top)$ (with column-stacking $\operatorname{vec}$).
+(b) Using $(A \otimes S)^{-1}\operatorname{vec}(G) = \operatorname{vec}(S^{-1} G A^{-1})$, write the K-FAC update.
+(c) Compare the memory and compute of inverting $A \otimes S$ directly with inverting $A$ and $S$ separately, for $m = n = 4096$.
+
+**Problem 9 (evolution strategies).**
+(a) Prove $\nabla_x \mathbb{E}[f(x + \sigma\varepsilon)] = \frac{1}{\sigma}\mathbb{E}[f(x + \sigma\varepsilon)\varepsilon]$ for $\varepsilon \sim N(0, I)$. (Write the expectation as an integral against the density of $x + \sigma\varepsilon$ and differentiate the density.)
+(b) Show that the antithetic estimator is unbiased for the same quantity.
+(c) For $f(x) = a^\top x$, compute the variance (trace of the covariance) of the single-sample estimator $\frac{1}{\sigma} f(x + \sigma\varepsilon)\varepsilon$ and of the antithetic one. How does it scale with dimension?
+
+**Problem 10 (memory).**
+A model has 7 billion parameters.
+Count the bytes needed for training with AdamW, with bf16 weights and gradients plus fp32 master weights and fp32 $m$ and $v$.
+How much does Muon save on its matrix parameters, given that it keeps one momentum buffer?
+
+## Lab
+
+<Lab dir="01.08-optim2" compute="Laptop CPU" hours={4} />
+
+You will implement heavy-ball and Nesterov momentum and measure their speedup, write Adam and AdamW from scratch and match PyTorch to twelve decimal places, build Newton-Schulz orthogonalization, one-step Shampoo, and Muon, race three optimizers on a small network, and minimize a staircase function with evolution strategies.
+
+## Rabbit holes
+
+- **Optimizer benchmarking.**
+  The AlgoPerf benchmark (MLCommons) compares training algorithms by time to reach a target on several workloads, with strict tuning rules. Its results are a useful corrective to single-plot comparisons.
+- **Modular duality.**
+  Bernstein and Newhouse, ["Modular Duality in Deep Learning"](https://arxiv.org/abs/2410.21265), derive optimizers layer by layer from a choice of norm for each layer, with Muon as one case.
+- **Large-scale second-order methods.**
+  ["SOAP, Muon, and Beyond: Pushing LLM Pretraining Scales"](https://arxiv.org/abs/2607.20548) (2026) reports what breaks when these optimizers are scaled to trillions of tokens, and how to distribute them.
+- **When the optimizer changes what is learned.**
+  ["Pretraining Data Scale Reverses the Muon-AdamW Fine-Tuning Gap"](https://arxiv.org/abs/2611.03633) (2026) argues that the optimizer affects the shape of the learned output distribution, not only the loss.
+
+## External resources
+
+All free:
+
+- [Distill, "Why Momentum Really Works"](https://distill.pub/2017/momentum/): the best explanation of momentum, with interactive plots.
+- [Andrew Ng, "Gradient Descent With Momentum"](https://www.youtube.com/watch?v=k8fTYJPd3_I): a short video introduction; the following videos in the series cover RMSProp and Adam.
+- [Sebastian Ruder's optimizer overview](https://ruder.io/optimizing-gradient-descent/): every classical method, with update rules side by side.
+- [Hinton's RMSProp lecture slides](https://www.cs.toronto.edu/~tijmen/csc321/slides/lecture_slides_lec6.pdf): where RMSProp was introduced (lecture 6e).
+- [Keller Jordan's Muon post](https://kellerjordan.github.io/posts/muon/) and [Jeremy Bernstein's "Deriving Muon"](https://jeremybernste.in/writing/deriving-muon): design and theory of Muon from its authors.
+- [Martens and Grosse, "Optimizing Neural Networks with Kronecker-factored Approximate Curvature"](https://arxiv.org/abs/1503.05671): the K-FAC paper; section 3 has the derivation.
+- [Salimans et al., "Evolution Strategies as a Scalable Alternative to Reinforcement Learning"](https://arxiv.org/abs/1703.03864): ES at scale.
