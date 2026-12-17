@@ -1,0 +1,112 @@
+---
+title: 'Solutions: Normalization and residual connections'
+description: Worked solutions to the lesson 04.03 problem set.
+sidebar:
+  hidden: true
+---
+
+Solutions to the [lesson 04.03](/units/04-deep-learning/03-normalization-residuals/) problem set.
+Try each problem seriously before reading its solution; the point is the reasoning, not the answer.
+
+## Problem 1
+
+Work with one feature; the batch has values $x_1, \ldots, x_n$, mean $\mu$, biased variance $v$, $s = (v + \epsilon)^{-1/2}$, and $\hat x_i = (x_i - \mu)s$.
+The gradients of $\gamma$ and $\beta$ are immediate: $\partial L/\partial\gamma = \sum_i g_i\hat x_i$ and $\partial L/\partial\beta = \sum_i g_i$, where $g_i = \partial L/\partial\text{out}_i$.
+Let $d_i = g_i\gamma$, the gradient with respect to $\hat x_i$.
+
+Each $\hat x_j$ depends on $x_i$ directly and through $\mu$ and $v$:
+
+$$
+\frac{\partial\hat x_j}{\partial x_i} = s\Big(\delta_{ij} - \frac1n\Big) - (x_j - \mu)\,\frac{s^3}{2}\,\frac{\partial v}{\partial x_i}, \qquad \frac{\partial v}{\partial x_i} = \frac2n(x_i - \mu).
+$$
+
+So $\frac{\partial\hat x_j}{\partial x_i} = \frac sn\big(n\delta_{ij} - 1 - \hat x_j\hat x_i\big)$, using $(x_j - \mu)s = \hat x_j$ and $(x_i - \mu)s = \hat x_i$.
+Then
+
+$$
+\frac{\partial L}{\partial x_i} = \sum_j d_j\frac{\partial\hat x_j}{\partial x_i} = \frac sn\Big(nd_i - \sum_jd_j - \hat x_i\sum_jd_j\hat x_j\Big),
+$$
+
+which is the lab's formula.
+Summing over $i$ gives $\frac sn\big(n\sum d - n\sum d - \sum_i\hat x_i\sum_jd_j\hat x_j\big) = 0$, because $\sum_i\hat x_i = 0$: adding a constant to every input of a feature cannot change the output, so the gradient has no component in that direction.
+
+## Problem 2
+
+With $n = 2$, the batch mean is the midpoint and the biased variance is $\big((x_1 - x_2)/2\big)^2$, so $\hat x_{1,2} = \pm(x_1 - x_2)/\lvert x_1 - x_2 \rvert = \pm 1$, up to $\epsilon$.
+Every feature of every example becomes exactly $+1$ or $-1$, regardless of its actual value.
+
+Take $\hat x_1 = 1$ and $\hat x_2 = -1$ in the formula of problem 1, with $n = 2$:
+$\sum_jd_j = d_1 + d_2$ and $\sum_jd_j\hat x_j = d_1 - d_2$, so
+
+$$
+\frac{\partial L}{\partial x_1} = \frac s2\big(2d_1 - (d_1 + d_2) - (d_1 - d_2)\big) = 0,
+$$
+
+and the same for $x_2$.
+This is no accident: the output is $\pm 1$ for all inputs near the current ones, a locally constant function, so its derivative is zero.
+(With $\epsilon > 0$ the outputs are only approximately $\pm 1$, and a small gradient leaks through when the two inputs are very close together.)
+No gradient passes through the layer, so every layer below the first batch-norm layer never changes, and the layers above see only signs.
+That is why the lab's network trained with batches of 2 learned nothing.
+
+## Problem 3
+
+(a) Differentiate $f(cW) = f(W)$ with respect to $W$: $c\,\nabla f(cW) = \nabla f(W)$, so $\nabla f(cW) = \nabla f(W)/c$.
+Differentiate it with respect to $c$ at $c = 1$: $\langle\nabla f(W), W\rangle = 0$.
+
+(b) Since $g \perp W$, $\lVert W - \eta g \rVert^2 = \lVert W \rVert^2 + \eta^2\lVert g \rVert^2$: every step increases the norm.
+The function depends only on the direction $W/\lVert W \rVert$, and a step of size $\eta\lVert g \rVert$ moves the direction by about $\eta\lVert g \rVert/\lVert W \rVert$.
+With $g$ itself scaling as $1/\lVert W \rVert$ (part (a)), the effective learning rate of the direction is proportional to $\eta/\lVert W \rVert^2$.
+So without weight decay, the growing norm steadily shrinks the effective learning rate.
+Weight decay shrinks $\lVert W \rVert$ instead, and the two effects reach an equilibrium norm, so in normalized networks weight decay mainly acts as a learning-rate control rather than as a regularizer.
+
+## Problem 4
+
+LayerNorm's output is unchanged if a row is shifted by a constant or multiplied by a positive constant: it is invariant to both mean and scale.
+RMSNorm is invariant only to positive rescaling of the row; shifting a row changes its output.
+RMSNorm skips computing and subtracting the mean, and has no $\beta$, so it is cheaper (one reduction instead of two) and has fewer parameters.
+What it cannot do is remove a component shared by all features of a row; in practice, models trained with RMSNorm do about as well, which suggests that the re-centering was rarely what mattered.
+
+## Problem 5
+
+With $x_{k+1} = x_k + F_k(x_k)$, the chain rule gives
+
+$$
+\frac{\partial x_L}{\partial x_\ell} = \prod_{k = \ell}^{L - 1}\Big(I + \frac{\partial F_k}{\partial x_k}\Big) = I + \sum_k\frac{\partial F_k}{\partial x_k} + \sum_{k > k'}\frac{\partial F_k}{\partial x_k}\frac{\partial F_{k'}}{\partial x_{k'}} + \cdots
+$$
+
+(products in order of decreasing $k$).
+The leading term is the identity: even if every branch Jacobian is small, the gradient reaching layer $\ell$ is at least the gradient at the top, passed through unchanged.
+In a plain network the same quantity is a product of $L - \ell$ Jacobians, which vanishes or explodes exponentially unless each is carefully balanced.
+
+Expanding the product gives a sum over the $2^{L - \ell}$ subsets of blocks, one term per path through the network that either enters a block or skips it.
+Veit, Wilber, and Belongie (2016) observed that most of the gradient flows along short paths, so a deep residual network behaves partly like an ensemble of shallower networks.
+
+## Problem 6
+
+If each branch adds an output of variance $v$, uncorrelated with the stream, then $\operatorname{Var}(x_{k+1}) = \operatorname{Var}(x_k) + v$, so $\operatorname{Var}(x_L) = \operatorname{Var}(x_0) + Lv$, and the standard deviation grows like $\sqrt L$.
+In a pre-norm network each branch sees a normalized input, so its output has a fixed scale, while the stream it adds to keeps growing.
+The relative contribution of block $k$ is about $\sqrt{v/(\operatorname{Var}(x_0) + kv)} \sim 1/\sqrt k$, so late blocks change the stream less and less, and deep pre-norm networks partly waste their last layers.
+
+Fixes include scaling each branch's output by $1/\sqrt{2L}$ at initialization (GPT-2), initializing the last layer of each branch to zero, so that each block starts as the identity (as in Fixup, ReZero, and the zero-$\gamma$ trick for ResNets), and the final normalization layer that every pre-norm network places before its output head.
+
+## Problem 7
+
+In post-norm, $x_{k+1} = \operatorname{LN}(x_k + F_k(x_k))$, so the stream is renormalized after every block and its scale stays at 1; each block's branch therefore contributes a fixed fraction of the stream, no matter the depth.
+The cost is in the backward pass.
+Every gradient reaching an early block must pass through every later normalization layer, and the residual path is no longer a clean identity: it is multiplied by the Jacobian of each LayerNorm.
+Xiong et al. (2020) showed that at initialization a post-norm transformer's gradients near the output are large, so a full learning rate at the start destabilizes training, which is why the original transformer needed learning-rate warmup.
+Pre-norm keeps an identity path from the output to every block, and trains stably without warmup, which is the main reason it became the default.
+
+## Problem 8
+
+**Mechanism 1: noisy batch statistics.**
+With batches of 16, each batch's mean and variance differ noticeably from the population's, so during training each layer sees inputs normalized by slightly wrong, randomly varying statistics, and the network adapts to that noise.
+In evaluation mode the running statistics replace them, so the following layers receive inputs with a systematically different distribution.
+
+**Mechanism 2: stale running statistics.**
+The running averages are updated with momentum, so they partly reflect the weights from many steps ago.
+If the weights changed quickly near the end of training (a high learning rate, or a few last large steps), the running statistics no longer match what the current network produces.
+
+Either way, even on the training data, the eval-mode network computes something other than what was trained.
+
+Remedies: use larger batches (or synchronize the statistics across devices); recompute the batch-norm statistics with the final weights on a large sample after training; or use a normalization that does not depend on the batch, such as LayerNorm, GroupNorm, or RMSNorm.

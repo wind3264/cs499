@@ -1,0 +1,266 @@
+---
+title: Normalization and residual connections
+description: Batch normalization with its backward pass and its train-versus-eval behavior, layer normalization, RMSNorm, and group normalization, the scale invariance that normalization creates, residual connections as a gradient highway, how the residual stream grows with depth, and pre-norm versus post-norm.
+sidebar:
+  label: 04.03 Normalization and residual connections
+lesson:
+  id: '04.03'
+  hours: 4
+  accurateAsOf: '2026-12-17'
+  prereqs:
+    hard: ['04.02']
+    soft: ['01.02', '01.08']
+  subskills:
+    - Batch normalization in training and evaluation mode, and its backward pass
+    - Layer normalization, RMSNorm, and group normalization, and when each is used
+    - The scale invariance that normalization creates, and its interaction with weight decay
+    - Why residual connections keep gradients alive in deep networks
+    - Growth of the residual stream and how initialization tames it
+    - Pre-norm versus post-norm, and why modern transformers use pre-norm
+---
+
+import TutorCheckpoint from '../../../../components/TutorCheckpoint.astro';
+import Lab from '../../../../components/Lab.astro';
+
+## Why this matters
+
+Lesson 04.02 showed that a deep network trains only if its signals keep a reasonable scale through every layer, and that careful initialization achieves this at the start of training.
+But training changes the weights, and nothing keeps them balanced afterwards.
+Two architectural ideas, both from 2015, made very deep networks reliably trainable: **normalization layers**, which rescale activations on the fly, and **residual connections**, which let each block add a correction to its input instead of replacing it.
+
+Every transformer block in this course is built from them.
+A Llama block is `x = x + attention(RMSNorm(x))` followed by `x = x + SwiGLU(RMSNorm(x))`: two residual connections, each with a pre-normalization.
+Understanding these two ideas, and how they interact, explains why that line looks the way it does, why the original transformer needed learning-rate warmup, and how a residual stream of a hundred layers stays well behaved.
+
+**Buzzword decoder.**
+
+- **Batch normalization (BatchNorm, BN):** normalize each feature using the mean and variance computed across the batch.
+- **Layer normalization (LayerNorm, LN):** normalize each example using the mean and variance across its own features.
+- **RMSNorm:** layer normalization without subtracting the mean, dividing by the root mean square instead.
+- **Group normalization:** normalize each example over groups of channels; common in vision models with small batches.
+- **Running statistics:** moving averages of BN's batch statistics, used in place of them at evaluation time.
+- **Residual connection (skip connection):** computing $x + F(x)$ rather than $F(x)$.
+- **Residual stream:** the vector carried along by the residual connections, to which every block adds its output.
+- **Pre-norm and post-norm:** normalizing a block's input ($x + F(\operatorname{LN}(x))$) or its output ($\operatorname{LN}(x + F(x))$).
+
+## 1. Batch normalization
+
+Ioffe and Szegedy (2015) proposed normalizing every feature of a layer's pre-activations, across the examples of the current batch, to mean 0 and variance 1, then letting the network rescale it with learned parameters $\gamma$ and $\beta$.
+For one feature with batch values $x_1, \ldots, x_n$:
+
+$$
+\mu = \frac1n\sum_ix_i, \qquad v = \frac1n\sum_i(x_i - \mu)^2, \qquad \hat x_i = \frac{x_i - \mu}{\sqrt{v + \epsilon}}, \qquad \text{out}_i = \gamma\hat x_i + \beta.
+$$
+
+The small $\epsilon$ (typically $10^{-5}$) avoids dividing by zero.
+Because $\gamma$ and $\beta$ can undo the normalization, the layer loses no expressive power, but it now controls the scale of what the next layer sees.
+
+**The backward pass.**
+The mean and variance depend on every example in the batch, so the gradient of one example's output involves all the others.
+With $d_i = \gamma\,\partial L/\partial\text{out}_i$ and $s = (v + \epsilon)^{-1/2}$, the result is (problem 1)
+
+$$
+\frac{\partial L}{\partial x_i} = \frac sn\Big(nd_i - \sum_jd_j - \hat x_i\sum_jd_j\hat x_j\Big).
+$$
+
+The two subtracted terms remove the components of the gradient along the directions the normalization makes irrelevant: shifting all $x_i$ by a constant, and scaling them.
+Writing this as one fused operation instead of letting autograd trace a dozen small ones is a classic optimization, and the lab checks it against PyTorch.
+
+**Training versus evaluation.**
+At test time there may be a single example, so BN cannot use batch statistics.
+During training it keeps **running averages** of the batch mean and variance, updated as $r \leftarrow (1 - m)r + m\cdot\text{batch statistic}$ with momentum $m \approx 0.1$, and in evaluation mode it normalizes with those instead.
+This is why PyTorch models have `model.train()` and `model.eval()`, and forgetting to switch is a classic bug.
+
+**BN's problems** all come from the dependence on the batch:
+
+- In training mode, an example's output depends on which other examples share its batch. The lab measures a change of up to 1.6 in one example's normalized output when the rest of its batch is replaced.
+- Small batches give noisy statistics. With a batch of 2 it is worse than noisy: every normalized value is exactly $\pm 1$ whatever the inputs, so the gradient flowing back through the layer is zero, apart from a tiny effect of $\epsilon$ (problem 2). In the lab, a 10-layer network trained with batches of 2 learned nothing (loss 1.03, the same as predicting the mean), against 0.27 with batches of 8 and 0.035 with batches of 128.
+- In sequence models, statistics would mix positions and examples, and at generation time there is no batch at all.
+
+**Why does BN help?**
+The original paper attributed BN's success to reducing "internal covariate shift", the drift of each layer's input distribution as earlier layers train.
+Santurkar et al. (2018) showed that this explanation does not hold up: networks with deliberately added distribution shift after BN still trained well.
+They argued that BN makes the loss smoother, so larger learning rates are stable.
+A cleaner fact explains a lot of the behavior.
+
+**Scale invariance.**
+If a linear layer with weights $W$ is followed by normalization, then multiplying $W$ by any $c > 0$ changes nothing: the normalization divides it out.
+So the loss satisfies $f(cW) = f(W)$, which forces (problem 3)
+
+$$
+\nabla f(cW) = \frac1c\nabla f(W), \qquad \langle\nabla f(W), W\rangle = 0.
+$$
+
+The gradient is orthogonal to the weights and shrinks as they grow.
+Gradient steps therefore always increase $\lVert W \rVert$, which lowers the effective learning rate, while weight decay shrinks $\lVert W \rVert$ and raises it.
+In normalized networks, weight decay acts mostly as a learning-rate control.
+The lab confirms both identities numerically.
+
+## 2. Layer normalization and its relatives
+
+**Layer normalization** (Ba, Kiros, and Hinton, 2016) normalizes each example over its own features instead of over the batch:
+
+$$
+\operatorname{LN}(x) = \gamma\odot\frac{x - \mu(x)}{\sqrt{v(x) + \epsilon}} + \beta, \qquad \mu(x) = \frac1d\sum_jx_j, \qquad v(x) = \frac1d\sum_j(x_j - \mu(x))^2.
+$$
+
+It behaves identically in training and evaluation, does not care about batch size, and works for one token at a time, which is why transformers use it.
+
+**RMSNorm** (Zhang and Sennrich, 2019) drops the mean subtraction and the shift:
+
+$$
+\operatorname{RMSNorm}(x) = \gamma\odot\frac{x}{\sqrt{\frac1d\sum_jx_j^2 + \epsilon}}.
+$$
+
+It does one reduction instead of two, has no $\beta$, and performs about as well (problem 4).
+Llama, Qwen, Mistral, Gemma, and DeepSeek all use it.
+
+**Group normalization** (Wu and He, 2018) normalizes each example over groups of channels, between LayerNorm (one group) and per-channel normalization; vision models trained with small per-device batches use it in place of BN.
+
+## 3. Residual connections
+
+He, Zhang, Ren, and Sun (2016) observed something strange: a 56-layer plain convolutional network had higher **training** error than a 20-layer one.
+This was not overfitting; the deeper network was simply harder to optimize, even though it could in principle copy the shallow one and set its extra layers to the identity.
+Their fix was to make the identity the default: each block computes
+
+$$
+x_{k+1} = x_k + F_k(x_k),
+$$
+
+so it only has to learn a correction, and a block with $F_k = 0$ passes its input through unchanged.
+
+**The gradient highway.**
+By the chain rule (problem 5),
+
+$$
+\frac{\partial x_L}{\partial x_\ell} = \prod_{k = \ell}^{L - 1}\Big(I + \frac{\partial F_k}{\partial x_k}\Big) = I + \sum_k\frac{\partial F_k}{\partial x_k} + \cdots
+$$
+
+The identity term means the gradient at the top reaches every earlier block undiminished, no matter what the blocks do.
+In a plain network, the same quantity is a product of Jacobians that vanishes or explodes exponentially.
+Measured in the lab at initialization, for 16-block networks with PyTorch's default initialization, the gradient reaching the first block of a plain network was $2 \times 10^{-9}$ times the last block's, while in a pre-norm residual network all 16 blocks received gradients within a factor of 1.5 of each other.
+
+**The residual stream grows.**
+Each block adds its output to the stream.
+If those outputs are roughly uncorrelated with variance $v$, then after $L$ blocks the stream has variance $\operatorname{Var}(x_0) + Lv$, so its scale grows like $\sqrt L$ (problem 6).
+The lab measures this in a 64-block pre-norm network: the stream's standard deviation was 0.64 after block 1, 1.09 after block 16, and 2.00 after block 64.
+In a post-norm network, which renormalizes after every block, it stays at exactly 1.
+Practical networks control the growth at initialization, by scaling each branch's last layer by $1/\sqrt{2L}$ (GPT-2) or by initializing it to zero so every block starts as the identity (Fixup, ReZero, and the "zero-$\gamma$" trick for ResNets).
+
+## 4. Pre-norm versus post-norm
+
+There are two natural ways to combine a residual connection with layer normalization:
+
+$$
+\text{post-norm: } x_{k+1} = \operatorname{LN}\big(x_k + F_k(x_k)\big), \qquad \text{pre-norm: } x_{k+1} = x_k + F_k\big(\operatorname{LN}(x_k)\big).
+$$
+
+The original transformer (Vaswani et al., 2017) used post-norm.
+It keeps the stream at a fixed scale, so every block contributes equally, but the gradient to early blocks must pass through every later normalization layer, and the identity path is no longer clean.
+Xiong et al. (2020) showed that a post-norm transformer's gradients near the output are large at initialization, so training with a full learning rate from the first step is unstable, which is why post-norm transformers need a long learning-rate warmup (lesson 04.05).
+Pre-norm keeps a pure identity path from the output to every block and trains stably without warmup, at the cost of a growing stream and the need for one final normalization before the output head.
+Nearly every large language model since GPT-2 uses pre-norm, and several recent ones add further normalization, for example on attention's queries and keys (Unit 5).
+
+## 5. What trains
+
+The lab trains 20-block networks of width 64 on the regression task of lesson 04.02 with Adam for 600 steps, using PyTorch's default initialization and sweeping the learning rate.
+A loss of 1.0 means the network learned nothing beyond the mean:
+
+| Network (20 blocks) | lr $3 \times 10^{-4}$ | $10^{-3}$ | $3 \times 10^{-3}$ | $10^{-2}$ |
+| --- | --- | --- | --- | --- |
+| Plain | 1.000 | 1.000 | 1.000 | 1.000 |
+| Plain + BatchNorm | 0.153 | 0.052 | 0.065 | 0.109 |
+| Plain + LayerNorm | 0.057 | 1.004 | 1.004 | 1.004 |
+| Residual, no normalization | 0.011 | 0.0047 | 0.0071 | 0.022 |
+| Residual, zero-initialized branches | 0.031 | 0.0098 | 0.0072 | 0.015 |
+| Pre-norm, LayerNorm | 0.0099 | 0.0059 | 0.020 | 0.039 |
+| Pre-norm, RMSNorm | 0.011 | 0.0085 | 0.022 | 0.035 |
+| Post-norm, LayerNorm | 0.0097 | 0.0038 | 0.0071 | 1.007 |
+
+Reading the table:
+
+- The plain network never moves, at any learning rate: with the default initialization, its first block receives a gradient about $2 \times 10^{-9}$ times the last block's.
+- Normalization alone partly rescues it. BatchNorm trains at every rate; LayerNorm without residual connections trains only at the smallest.
+- Residual connections have the biggest effect: every residual variant trains well across a 30-fold range of learning rates.
+- Post-norm is the best at moderate rates and fails outright at the largest one, as the warmup story predicts, while pre-norm degrades gracefully.
+- In this small and easy setting, residual connections without normalization do as well as with it. Normalization earns its place at larger scale, with attention layers and long training runs, where activation scales drift far more.
+
+## Summary
+
+- BatchNorm normalizes each feature over the batch and rescales it with $\gamma$ and $\beta$. Its gradient couples all examples, it switches to running statistics in evaluation mode, and it breaks down with small batches.
+- LayerNorm normalizes each example over its features, RMSNorm does the same without centering, and GroupNorm sits in between; none depends on the batch.
+- A weight matrix followed by normalization is scale-invariant: its gradient is orthogonal to it and scales as $1/\lVert W \rVert$, so weight decay mainly controls the effective learning rate.
+- Residual connections add an identity term to every block's Jacobian, so gradients reach early layers undiminished. The stream's variance grows linearly with depth unless branches are scaled down or zero-initialized.
+- Post-norm keeps the stream normalized but needs warmup; pre-norm keeps a clean identity path and is the modern default, with a final norm before the output.
+
+## Readings
+
+- **Required:** Ioffe and Szegedy, ["Batch Normalization"](https://arxiv.org/abs/1502.03167) (2015), sections 1-3 (about 45 minutes): the method, its backward pass, and inference with running statistics.
+- **Required:** He, Zhang, Ren, and Sun, ["Deep Residual Learning for Image Recognition"](https://arxiv.org/abs/1512.03385) (2016), sections 1-3 (about 45 minutes): the degradation problem and the residual fix.
+- **Required:** Xiong et al., ["On Layer Normalization in the Transformer Architecture"](https://arxiv.org/abs/2002.04745) (2020), sections 1-3 (about 45 minutes): why post-norm needs warmup and pre-norm does not.
+- **Optional:** Zhang and Sennrich, ["Root Mean Square Layer Normalization"](https://arxiv.org/abs/1910.07467) (2019): RMSNorm and its speed.
+- **Optional:** Santurkar et al., ["How Does Batch Normalization Help Optimization?"](https://arxiv.org/abs/1805.11604) (2018): the experiments against the internal-covariate-shift explanation.
+
+## Tutor checkpoint
+
+<TutorCheckpoint />
+
+## Problem set
+
+Write your answers in `workspace/problems/04.03.md`.
+[Solutions](/units/04-deep-learning/03-normalization-residuals-solutions/) are on a separate page.
+
+**Problem 1 (the BatchNorm backward pass).**
+Derive the formula for $\partial L/\partial x_i$ in section 1, and show that $\sum_i\partial L/\partial x_i = 0$. Explain that identity without computation.
+
+**Problem 2 (tiny batches).**
+Show that with a batch of two examples, training-mode BatchNorm outputs $\hat x = \pm 1$ (up to $\epsilon$) for every feature, whatever the inputs.
+Use the formula of problem 1 to show that the gradient with respect to the layer's inputs is then exactly zero. What happens to the layers below it during training?
+
+**Problem 3 (scale invariance).**
+(a) If $f(cW) = f(W)$ for all $c > 0$, prove $\nabla f(cW) = \nabla f(W)/c$ and $\langle\nabla f(W), W\rangle = 0$.
+(b) Show that plain gradient descent on such an $f$ increases $\lVert W \rVert$ at every step, and that the effective step size of the direction $W/\lVert W \rVert$ is proportional to $\eta/\lVert W \rVert^2$. What does weight decay do in this setting?
+
+**Problem 4 (LayerNorm and RMSNorm).**
+To which transformations of a row $x$ is LayerNorm invariant? RMSNorm? What can LayerNorm represent that RMSNorm cannot, and why might it not matter in practice?
+
+**Problem 5 (the gradient highway).**
+Derive $\partial x_L/\partial x_\ell$ for a residual network and expand the product. Interpret the expansion as a sum over paths, and count them.
+
+**Problem 6 (the growing stream).**
+Assume each pre-norm block adds an output of variance $v$, uncorrelated with the stream.
+Find $\operatorname{Var}(x_L)$ and the relative size of block $k$'s contribution.
+Describe two initialization schemes that keep the stream from growing, and why each works.
+
+**Problem 7 (post-norm and warmup).**
+Explain why post-norm keeps every block's contribution at a fixed relative size, and why its early training is fragile without warmup. Why does a pre-norm network need a final normalization layer before its output head?
+
+**Problem 8 (train versus eval).**
+A network with BatchNorm trained with batches of 16 reaches a low training loss, but its evaluation-mode loss is much higher, even on the training data.
+Give two different mechanisms that could cause this, and three ways to avoid them.
+
+## Lab
+
+<Lab dir="04.03-norm" compute="Laptop CPU" hours={3} />
+
+You will write batch normalization with its closed-form backward pass and running statistics, layer normalization, and RMSNorm, check them against PyTorch, verify the scale invariance of normalized weights, build residual blocks in pre-norm and post-norm form, and measure how the residual stream and the gradients behave across depth.
+
+## Rabbit holes
+
+- **Normalization-free networks.**
+  Brock et al. (2021) trained ResNets that matched batch-normalized ones without any normalization, using careful scaling and adaptive gradient clipping (NFNets).
+- **DeepNorm and very deep post-norm.**
+  Wang et al. (2022) trained 1,000-layer post-norm transformers by up-weighting the residual path and down-scaling initialization.
+- **Weight normalization and spectral normalization.**
+  Reparametrize the weights instead of the activations: $W = g\,V/\lVert V \rVert$, or divide by the largest singular value, which is used to stabilize GAN discriminators (Unit 18).
+- **Normalization and outlier features.**
+  Large language models develop a few activation dimensions with huge values, partly an interaction between normalization and attention; this matters for quantization (Unit 10).
+
+## External resources
+
+All free:
+
+- [Andrej Karpathy, "Building makemore Part 3: Activations & Gradients, BatchNorm"](https://www.youtube.com/watch?v=P6sfmUTpUmc): implements BatchNorm by hand and shows its quirks, including the train-versus-eval issue.
+- [Dive into Deep Learning, "Normalization Layers"](https://d2l.ai/chapter_convolutional-modern/batch-norm.html) and ["Residual Networks"](https://d2l.ai/chapter_convolutional-modern/resnet.html): clear textbook chapters with runnable code.
+- [Yannic Kilcher, "Deep Residual Learning for Image Recognition (Paper Explained)"](https://www.youtube.com/watch?v=GWt6Fu05voI): a walk through the ResNet paper and its experiments.
+- [Veit, Wilber, and Belongie, "Residual Networks Behave Like Ensembles of Relatively Shallow Networks"](https://arxiv.org/abs/1605.06431): the path-counting view of problem 5, with lesion experiments.
