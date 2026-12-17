@@ -1,0 +1,414 @@
+---
+title: Optimization I
+description: Convex sets and functions, smoothness and strong convexity, gradient descent convergence rates with proofs, nonconvex landscapes, stochastic gradient descent and its noise, learning-rate schedules, constrained optimization with Lagrange multipliers and KKT conditions, and the edge of stability.
+sidebar:
+  label: 01.07 Optimization I
+lesson:
+  id: '01.07'
+  hours: 9
+  accurateAsOf: '2026-12-17'
+  prereqs:
+    hard: ['01.01', '01.02']
+    soft: ['01.04']
+  subskills:
+    - Convex sets and functions, and the first- and second-order tests for convexity
+    - L-smoothness, the descent lemma, and why the step size must be below 2/L
+    - Gradient descent rates for convex, strongly convex, and nonconvex objectives
+    - The condition number and its effect on convergence
+    - SGD as noisy gradient descent, gradient noise versus batch size, and the noise floor
+    - Learning-rate schedules (warmup, cosine, WSD) and the linear scaling rule
+    - Lagrange multipliers, KKT conditions, and duality
+    - The edge of stability and progressive sharpening
+---
+
+import TutorCheckpoint from '../../../../components/TutorCheckpoint.astro';
+import Lab from '../../../../components/Lab.astro';
+
+## Why this matters
+
+Training a neural network means minimizing a loss with some variant of gradient descent.
+Nearly every practical question about training is an optimization question: how large can the learning rate be, why does a loss curve plateau and then drop when the learning rate decays, why does doubling the batch size not halve the training time, why does training sometimes diverge.
+
+Neural network losses are not convex, so classical convex optimization does not literally apply.
+It is still the right place to start: it gives the vocabulary (smoothness, conditioning, noise), the basic proofs, and the reference behavior that real training is compared against.
+The lesson ends with a case where the classical theory makes a confident prediction that real networks violate, the **edge of stability**, which you will reproduce in the lab.
+
+This lesson covers plain gradient descent and SGD.
+Lesson 01.08 covers momentum, Adam, preconditioning, and Muon, which are all ways of fixing the problems found here.
+
+**Buzzword decoder.**
+
+- **Convex:** bowl-shaped; every local minimum is a global minimum.
+- **L-smooth:** the gradient does not change faster than $L$ times the distance moved; equivalently, the curvature is at most $L$.
+- **Strongly convex:** the curvature is at least $\mu > 0$ everywhere.
+- **Condition number:** $\kappa = L / \mu$, the ratio of the steepest to the flattest curvature; it controls how slowly gradient descent converges.
+- **Sharpness:** the largest eigenvalue of the Hessian of the loss at the current point.
+- **SGD:** gradient descent using the gradient on a random minibatch instead of the whole dataset.
+- **Learning-rate schedule:** a rule for changing the step size during training, such as warmup followed by cosine decay.
+- **KKT conditions:** the conditions that characterize the solution of a constrained optimization problem.
+- **Edge of stability:** the observed regime in which a network's sharpness rises until it reaches $2 / \eta$ and then stays there.
+
+## 1. Convexity
+
+A set $C \subseteq \mathbb{R}^d$ is **convex** if the segment between any two of its points stays in it: $x, y \in C$ and $\theta \in [0, 1]$ imply $\theta x + (1 - \theta) y \in C$.
+Balls, half-spaces, affine subspaces, the probability simplex $\{x \ge 0, \sum_i x_i = 1\}$, and the set of positive semidefinite matrices are convex; intersections of convex sets are convex.
+
+A function $f: \mathbb{R}^d \to \mathbb{R}$ is **convex** if the chord between any two points on its graph lies above the graph:
+
+$$
+f(\theta x + (1 - \theta) y) \le \theta f(x) + (1 - \theta) f(y).
+$$
+
+For differentiable functions there are two easier tests.
+
+- **First order:** $f$ is convex if and only if $f(y) \ge f(x) + \nabla f(x)^\top (y - x)$ for all $x, y$. The tangent plane at any point lies below the whole graph.
+- **Second order:** a twice-differentiable $f$ is convex if and only if the Hessian $\nabla^2 f(x)$ is positive semidefinite everywhere.
+
+The first-order condition gives the most important consequence immediately: if $\nabla f(x^*) = 0$, then $f(y) \ge f(x^*)$ for every $y$.
+**For a convex function, every stationary point is a global minimum**, and there are no bad local minima to get stuck in.
+
+Examples from ML:
+
+- Least squares, $\frac{1}{2}\lVert Xw - y \rVert^2$, has Hessian $X^\top X \succeq 0$, so it is convex.
+- Logistic regression's negative log-likelihood is convex (lesson 01.03 computed its Hessian, $X^\top S X$ with $S$ diagonal and positive).
+- Norms, $\max$, and log-sum-exp are convex. Sums of convex functions, and convex functions composed with affine maps, are convex.
+- A neural network's loss as a function of its weights is **not** convex. Swapping two hidden units gives a different weight vector with the same loss, and the midpoint of the two weight vectors is usually worse, so the chord condition fails.
+
+## 2. Smoothness and the descent lemma
+
+Gradient descent with step size (learning rate) $\eta$ is
+
+$$
+x_{t+1} = x_t - \eta \nabla f(x_t).
+$$
+
+How large can $\eta$ be?
+The answer depends on how fast the gradient changes.
+A function is **$L$-smooth** if its gradient is $L$-Lipschitz:
+
+$$
+\lVert \nabla f(x) - \nabla f(y) \rVert \le L \lVert x - y \rVert.
+$$
+
+For twice-differentiable functions, this is the same as saying every eigenvalue of the Hessian lies in $[-L, L]$.
+
+**Descent lemma.**
+If $f$ is $L$-smooth, then for all $x, y$,
+
+$$
+f(y) \le f(x) + \nabla f(x)^\top (y - x) + \frac{L}{2} \lVert y - x \rVert^2.
+$$
+
+**Proof.**
+Write $f(y) - f(x) = \int_0^1 \nabla f(x + s(y - x))^\top (y - x)\, ds$ (the fundamental theorem of calculus along the segment).
+Subtract $\nabla f(x)^\top (y - x)$ from both sides and use Cauchy-Schwarz and smoothness:
+
+$$
+f(y) - f(x) - \nabla f(x)^\top (y - x) = \int_0^1 \left(\nabla f(x + s(y - x)) - \nabla f(x)\right)^\top (y - x)\, ds \le \int_0^1 L s \lVert y - x \rVert^2\, ds = \frac{L}{2}\lVert y - x \rVert^2. \quad \square
+$$
+
+So the function lies below a parabola that touches it at $x$.
+Plug in a gradient step, $y = x - \eta \nabla f(x)$:
+
+$$
+f(x - \eta \nabla f(x)) \le f(x) - \eta\left(1 - \frac{L\eta}{2}\right)\lVert \nabla f(x) \rVert^2.
+$$
+
+For any $\eta < 2/L$, the loss is guaranteed to go down (unless the gradient is zero).
+The guaranteed decrease is largest at $\eta = 1/L$, where it is $\frac{1}{2L}\lVert \nabla f(x) \rVert^2$.
+
+**Why $2/L$ is a sharp threshold.**
+On a quadratic $f(x) = \frac{1}{2} x^\top H x$, the gradient step is $x_{t+1} = (I - \eta H) x_t$.
+In the eigenbasis of $H$, each coordinate is multiplied by $1 - \eta \lambda_i$ at every step.
+The coordinate shrinks if $|1 - \eta \lambda_i| < 1$, that is, if $0 < \eta \lambda_i < 2$, and it grows exponentially, flipping sign each step, if $\eta \lambda_i > 2$.
+So gradient descent on a quadratic converges exactly when $\eta < 2 / \lambda_{\max}$, and the largest eigenvalue of the Hessian, the **sharpness**, sets the speed limit.
+Keep this in mind for section 7.
+
+## 3. Convergence rates
+
+Three settings give three rates.
+Let $x^*$ be a minimizer and $f^* = f(x^*)$.
+
+**Convex and $L$-smooth: rate $1/t$.**
+With $\eta = 1/L$,
+
+$$
+f(x_t) - f^* \le \frac{L \lVert x_0 - x^* \rVert^2}{2t}.
+$$
+
+**Proof.**
+Write $g_t = \nabla f(x_t)$.
+The descent lemma gives $f(x_{t+1}) \le f(x_t) - \frac{1}{2L}\lVert g_t \rVert^2$, and the first-order convexity condition at $x_t$ gives $f(x_t) \le f^* + g_t^\top (x_t - x^*)$.
+Combining them:
+
+$$
+f(x_{t+1}) - f^* \le g_t^\top (x_t - x^*) - \frac{1}{2L}\lVert g_t \rVert^2 = \frac{L}{2}\left(\lVert x_t - x^* \rVert^2 - \lVert x_t - x^* - g_t / L \rVert^2\right).
+$$
+
+(Expand the square on the right to check.)
+Since $x_t - g_t / L = x_{t+1}$, the right side is $\frac{L}{2}\left(\lVert x_t - x^* \rVert^2 - \lVert x_{t+1} - x^* \rVert^2\right)$, which telescopes.
+Summing over $t = 0, \ldots, T - 1$ gives $\sum_{t=1}^{T} (f(x_t) - f^*) \le \frac{L}{2}\lVert x_0 - x^* \rVert^2$.
+The loss never increases, so the last term is the smallest, and $T (f(x_T) - f^*) \le \frac{L}{2}\lVert x_0 - x^* \rVert^2$. $\square$
+
+To get within $\varepsilon$ of the optimum takes $O(1/\varepsilon)$ steps.
+
+**Strongly convex: linear rate.**
+A function is **$\mu$-strongly convex** if $f(y) \ge f(x) + \nabla f(x)^\top (y - x) + \frac{\mu}{2}\lVert y - x \rVert^2$, which for twice-differentiable functions means every Hessian eigenvalue is at least $\mu > 0$.
+Then the function lies above a parabola as well as below one, and gradient descent converges geometrically.
+For a quadratic with Hessian eigenvalues in $[\mu, L]$, the error in eigendirection $i$ is multiplied by $1 - \eta \lambda_i$ per step.
+The worst direction is the flattest or the steepest, and the step size that balances them, $|1 - \eta\mu| = |1 - \eta L|$, is $\eta = \frac{2}{L + \mu}$, giving
+
+$$
+\lVert x_t - x^* \rVert \le \left(\frac{\kappa - 1}{\kappa + 1}\right)^t \lVert x_0 - x^* \rVert, \qquad \kappa = \frac{L}{\mu}.
+$$
+
+The same rate holds for general smooth strongly convex functions.
+"Linear convergence" means the error shrinks by a constant factor per step, so the number of correct digits grows linearly with $t$.
+
+**The condition number is everything.**
+The contraction factor is about $1 - 2/\kappa$ when $\kappa$ is large, so reaching accuracy $\varepsilon$ takes about $\frac{\kappa}{2}\log\frac{1}{\varepsilon}$ steps.
+With $\kappa = 100$, that is roughly 50 steps per factor of $e$; with $\kappa = 10^6$, half a million.
+Geometrically, an ill-conditioned problem is a long narrow valley: a step size small enough not to bounce off the steep walls makes almost no progress along the flat floor.
+The fixes are the topic of lesson 01.08: momentum reduces the dependence to $\sqrt{\kappa}$, and preconditioning changes the geometry so that $\kappa$ itself is smaller.
+
+**Nonconvex and $L$-smooth: finding a stationary point.**
+Without convexity, nothing guarantees a global minimum, but the descent lemma still gives progress.
+With $\eta = 1/L$, summing $f(x_{t+1}) \le f(x_t) - \frac{1}{2L}\lVert \nabla f(x_t) \rVert^2$ over $T$ steps gives
+
+$$
+\min_{t < T} \lVert \nabla f(x_t) \rVert^2 \le \frac{2L (f(x_0) - f^*)}{T}.
+$$
+
+So gradient descent finds a point with small gradient, which might be a local minimum or a **saddle point**.
+In high dimensions, most critical points with high loss are saddles rather than local minima.
+Gradient descent from a random initialization almost surely avoids **strict saddles** (where the Hessian has a negative eigenvalue; Lee et al., 2016), and a little added noise makes it escape them quickly (Jin et al., 2017).
+A useful middle ground is the **Polyak-Lojasiewicz (PL) condition**, $\frac{1}{2}\lVert \nabla f(x) \rVert^2 \ge \mu (f(x) - f^*)$: it does not require convexity but still gives a linear rate (problem 5), and heavily overparameterized networks approximately satisfy it near their initialization.
+
+## 4. Stochastic gradient descent
+
+The training loss is an average over $n$ examples, $f(w) = \frac{1}{n}\sum_{i=1}^{n} \ell_i(w)$.
+Computing the full gradient costs a pass over the whole dataset.
+**Stochastic gradient descent** instead samples a minibatch $B$ of size $b$ and steps along its average gradient:
+
+$$
+w_{t+1} = w_t - \eta_t\, g_B(w_t), \qquad g_B(w) = \frac{1}{b}\sum_{i \in B} \nabla \ell_i(w).
+$$
+
+The minibatch gradient is an **unbiased** estimate of the full gradient, $\mathbb{E}[g_B] = \nabla f$, and if the examples are drawn independently, its covariance is $\Sigma / b$, where $\Sigma$ is the covariance of a single example's gradient.
+So SGD is gradient descent plus zero-mean noise whose size shrinks like $1 / \sqrt{b}$.
+The lab measured the mean squared deviation of the minibatch gradient from the full gradient on a least-squares problem: 172, 42, 10.6, and 2.5 for batch sizes 1, 4, 16, and 64, a factor of 4 for each factor of 4 in batch size.
+
+**The noise floor.**
+Near the minimum, the true gradient goes to zero, but the noise does not.
+With a constant step size, SGD therefore does not converge; it bounces around the minimum.
+For a one-dimensional quadratic $f(w) = \frac{\lambda}{2} w^2$ with gradient noise of variance $\sigma^2$, the iteration is $w_{t+1} = (1 - \eta\lambda) w_t - \eta \xi_t$.
+In the long run, the variance $v$ of $w_t$ stops changing, so it satisfies $v = (1 - \eta\lambda)^2 v + \eta^2 \sigma^2$, giving
+
+$$
+v = \frac{\eta \sigma^2}{\lambda(2 - \eta\lambda)} \approx \frac{\eta \sigma^2}{2\lambda}, \qquad \mathbb{E}[f(w)] - f^* = \frac{\lambda}{2} v \approx \frac{\eta \sigma^2}{4}.
+$$
+
+**The excess loss is proportional to the step size.**
+A larger learning rate makes faster progress at first but stalls at a higher floor; to reach the bottom, the learning rate has to decrease.
+The classical condition (Robbins and Monro, 1951) is $\sum_t \eta_t = \infty$ (to travel any distance) and $\sum_t \eta_t^2 < \infty$ (to average out the noise), satisfied for example by $\eta_t \propto 1/t$.
+With such schedules, SGD converges at rate $O(1/\sqrt{T})$ for convex problems and $O(1/T)$ for strongly convex ones, slower than full-batch gradient descent per step but far cheaper per step.
+
+**Why SGD wins anyway.**
+Early in training, the gradient is large compared with the noise, and a minibatch of 256 examples points in nearly the same direction as the full gradient over a million examples, at a 4,000th of the cost.
+Only late in training, near the floor, does the noise dominate.
+For a dataset with redundancy (every real dataset), many cheap noisy steps beat a few expensive exact ones.
+
+## 5. Batch size and learning-rate schedules
+
+**Batch size and the linear scaling rule.**
+If you multiply the batch size by $k$, one step with learning rate $k\eta$ covers about the same ground as $k$ small steps with learning rate $\eta$, as long as the gradient does not change much over those $k$ steps.
+This is the **linear scaling rule** of Goyal et al. (2017), who trained ImageNet with batches of 8,192 in one hour.
+It holds only up to a point.
+McCandlish et al. (2018) define the **gradient noise scale** $B_\text{noise} = \operatorname{tr}(\Sigma) / \lVert \nabla f \rVert^2$, the batch size at which the noise and the signal in a minibatch gradient have about the same size.
+Below it, larger batches give nearly linear speedups; above it, the gradient is already accurate, and extra examples per step are mostly wasted.
+The noise scale grows during training as the gradient shrinks, which is one reason large pretraining runs increase the batch size over time (Unit 6).
+
+**Schedules used in practice.**
+Modern training runs use a few standard shapes, all of which the lab implements:
+
+- **Warmup:** increase the learning rate linearly from near zero over the first few hundred or thousand steps. At initialization the network is far from any minimum, the sharpness can be high, and Adam's second-moment estimates (lesson 01.08) are unreliable, so a large learning rate early can cause divergence.
+- **Cosine decay:** after warmup, $\eta_t = \frac{\eta_\text{peak}}{2}\left(1 + \cos\frac{\pi (t - t_\text{warm})}{T - t_\text{warm}}\right)$, a smooth decrease to zero (or to a small fraction of the peak). For years the default for language models.
+- **Warmup-stable-decay (WSD):** hold the peak learning rate for most of training, then decay quickly (linearly or otherwise) over the last 10% to 20% of steps. Popularized by MiniCPM (2024). The loss drops sharply during the decay, which is the noise floor of section 4 coming down. Its advantage is that the stable phase can be continued indefinitely, and a decayed checkpoint can be branched off at any point, so one run gives models for many training lengths.
+
+The loss curves of a WSD run make the noise-floor picture visible: during the long stable phase the loss decreases slowly, and when the learning rate decays, it drops by an amount that no amount of extra training at the peak rate would have achieved.
+
+## 6. Constrained optimization
+
+Many problems have constraints: probabilities must lie on the simplex, weights may have a bounded norm, and a policy update in RL may be limited by a KL divergence (Unit 14).
+The general problem is
+
+$$
+\min_x f(x) \quad \text{subject to} \quad g_i(x) \le 0 \ (i = 1, \ldots, m), \qquad h_j(x) = 0 \ (j = 1, \ldots, p).
+$$
+
+**Lagrange multipliers.**
+Start with one equality constraint, $h(x) = 0$.
+At a constrained minimum, moving along the constraint surface cannot decrease $f$, so $\nabla f$ must be perpendicular to the surface, that is, parallel to $\nabla h$: $\nabla f(x^*) + \nu \nabla h(x^*) = 0$ for some scalar $\nu$.
+This is stationarity of the **Lagrangian** $\mathcal{L}(x, \nu) = f(x) + \nu h(x)$.
+
+**Example: the maximum-entropy distribution is a softmax.**
+Maximize the entropy $-\sum_i p_i \log p_i$ subject to $\sum_i p_i = 1$ and a fixed average score $\sum_i p_i s_i = c$.
+The Lagrangian (for minimizing the negative entropy) is $\sum_i p_i \log p_i + \nu\left(\sum_i p_i - 1\right) - \beta\left(\sum_i p_i s_i - c\right)$.
+Setting the derivative with respect to $p_i$ to zero gives $\log p_i + 1 + \nu - \beta s_i = 0$, so $p_i \propto e^{\beta s_i}$: a softmax with inverse temperature $\beta$.
+Softmax outputs, Boltzmann distributions, and the optimal policy of KL-regularized RL (Unit 14) all come from this calculation.
+
+**Inequality constraints and KKT.**
+An inequality constraint $g_i(x) \le 0$ either is **active** at the solution ($g_i(x^*) = 0$, so it acts like an equality) or is **inactive** ($g_i(x^*) < 0$, so it does not matter locally).
+The **Karush-Kuhn-Tucker (KKT) conditions** combine both cases.
+A point $x^*$ with multipliers $\lambda \in \mathbb{R}^m$ and $\nu \in \mathbb{R}^p$ satisfies KKT if
+
+1. **Stationarity:** $\nabla f(x^*) + \sum_i \lambda_i \nabla g_i(x^*) + \sum_j \nu_j \nabla h_j(x^*) = 0$.
+2. **Primal feasibility:** $g_i(x^*) \le 0$ and $h_j(x^*) = 0$.
+3. **Dual feasibility:** $\lambda_i \ge 0$. (An inequality constraint can only push the solution back toward the feasible side.)
+4. **Complementary slackness:** $\lambda_i g_i(x^*) = 0$. (Each inactive constraint has zero multiplier.)
+
+For convex problems ($f$ and every $g_i$ convex, every $h_j$ affine) that have a strictly feasible point (**Slater's condition**), the KKT conditions are necessary and sufficient for optimality.
+
+**Duality.**
+Minimizing the Lagrangian over $x$ for fixed multipliers gives the **dual function** $d(\lambda, \nu) = \min_x \mathcal{L}(x, \lambda, \nu)$.
+For any $\lambda \ge 0$ and any feasible $x$, $d(\lambda, \nu) \le \mathcal{L}(x, \lambda, \nu) \le f(x)$, because the added terms are nonpositive.
+So every dual value is a lower bound on the optimum (**weak duality**), and under Slater's condition the best lower bound equals the optimum (**strong duality**).
+Support vector machines (Unit 3) are usually solved through their dual, and the dual variables of a constrained policy update set the size of its KL penalty.
+
+**Projected gradient descent.**
+The simplest algorithm for a convex constraint set $C$ takes a gradient step and then returns to $C$ by Euclidean projection, $x_{t+1} = \Pi_C(x_t - \eta \nabla f(x_t))$, where $\Pi_C(v) = \arg\min_{x \in C}\lVert x - v \rVert$.
+It has the same rates as unconstrained gradient descent.
+It is practical when the projection is cheap: onto a ball, rescale; onto a box, clip; onto the simplex, subtract a threshold and clip at zero, with the threshold found by sorting (the lab, and problem 8).
+Gradient clipping and weight normalization are informal relatives.
+
+## 7. The edge of stability
+
+Section 2 showed that gradient descent on a quadratic diverges when the step size exceeds $2 / \lambda_{\max}$.
+The natural assumption for neural networks is that training works only while the sharpness stays below $2/\eta$.
+Cohen, Kaur, Li, Kolter, and Talwalkar (2021) measured the sharpness during full-batch gradient descent on many networks and found something else:
+
+1. **Progressive sharpening.** Early in training, the sharpness rises steadily.
+2. **Edge of stability.** When it reaches $2/\eta$, it stops rising and hovers at or just above $2/\eta$ for the rest of training.
+3. **The loss still goes down**, though no longer monotonically: it oscillates over short time scales while decreasing over long ones.
+
+So the sharpness ends up wherever the learning rate puts it.
+The lab reproduces this with a small tanh network trained by full-batch gradient descent on a regression problem, with the sharpness computed by power iteration on Hessian-vector products (lesson 01.02):
+
+| Learning rate $\eta$ | $2/\eta$ | Sharpness at step 0 | Sharpness from step 2,000 to 3,000 |
+|---|---|---|---|
+| 0.05 | 40 | 16.4 | rises to 39 to 42 |
+| 0.1 | 20 | 16.4 | 19.8 to 20.2 |
+| 0.2 | 10 | 16.4 | drops to 9.8 to 10.1 |
+
+With $\eta = 0.2$, the network starts in a region sharper than $2/\eta$, and gradient descent leaves it for a flatter region within a few hundred steps instead of diverging.
+In all three runs, the training loss fell by a factor of 60 to 70 over the 3,000 steps.
+
+Why does training not diverge?
+The quadratic analysis assumes the Hessian is fixed, but in a network the Hessian depends on the weights.
+When the iterate starts oscillating along the sharpest direction, the oscillation moves the weights to where that direction is flatter, which reduces the sharpness and damps the oscillation.
+Damian, Nichani, and Lee ([2023](https://arxiv.org/abs/2209.15594)) analyzed this **self-stabilization** with a third-order Taylor expansion of the loss.
+
+The practical lessons are:
+
+- The learning rate implicitly controls the sharpness of the solution found: larger learning rates find flatter regions. Flatter minima are often associated with better generalization, which is one explanation for the benefit of large learning rates (lesson 01.10 returns to this).
+- The classical step-size rule "$\eta < 2/L$, with $L$ estimated at initialization" is not what limits real training.
+- For adaptive optimizers such as Adam, the same phenomenon happens with the preconditioned sharpness (lesson 01.08).
+
+## Summary
+
+- Convex functions have tangent planes below the graph, so every stationary point is a global minimum. Least squares and logistic regression are convex; neural network losses are not.
+- $L$-smoothness bounds the curvature. The descent lemma guarantees progress for $\eta < 2/L$; on a quadratic, gradient descent diverges exactly when $\eta > 2/\lambda_{\max}$.
+- Rates: $O(1/t)$ for convex problems, linear with factor $\frac{\kappa - 1}{\kappa + 1}$ for strongly convex ones, and $\min_t \lVert \nabla f \rVert^2 = O(1/T)$ for nonconvex ones. The condition number $\kappa = L/\mu$ controls everything.
+- SGD is gradient descent plus noise of covariance $\Sigma / b$. A constant step size stalls at an excess loss proportional to $\eta$; decaying the step size removes it.
+- The linear scaling rule holds up to the gradient noise scale. Warmup prevents early divergence, and the decay phase of cosine or WSD schedules brings the loss below the noise floor.
+- KKT conditions (stationarity, feasibility, $\lambda \ge 0$, complementary slackness) characterize constrained optima; maximum entropy with a linear constraint gives the softmax.
+- Real networks trained with gradient descent sharpen until the sharpness reaches $2/\eta$ and then stay at that edge while the loss keeps decreasing.
+
+## Readings
+
+- **Required:** Boyd and Vandenberghe, [*Convex Optimization*](https://web.stanford.edu/~boyd/cvxbook/bv_cvxbook.pdf) (free PDF): sections 2.1 to 2.3, 3.1 to 3.2, 5.1 to 5.5, and 9.1 to 9.3 (about 4 hours; skim the examples and read the definitions and theorems carefully).
+- **Required:** Bottou, Curtis, and Nocedal, ["Optimization Methods for Large-Scale Machine Learning"](https://arxiv.org/abs/1606.04838) (2018), sections 3 and 4: why SGD beats batch methods in ML, and its convergence theory (about 2 hours).
+- **Required:** Cohen et al., ["Gradient Descent on Neural Networks Typically Occurs at the Edge of Stability"](https://arxiv.org/abs/2103.00065) (2021), sections 1 to 3; look at the figures first.
+- **Optional:** Garrigos and Gower, ["Handbook of Convergence Theorems for (Stochastic) Gradient Methods"](https://arxiv.org/abs/2301.11235): every rate in this lesson, with short complete proofs.
+
+## Tutor checkpoint
+
+<TutorCheckpoint />
+
+## Problem set
+
+Write your answers in `workspace/problems/01.07.md`.
+[Solutions](/units/01-math/07-optimization-1-solutions/) are on a separate page.
+
+**Problem 1 (convexity).**
+Which of these are convex? Prove or give a counterexample.
+(a) $f(x) = \log\sum_i e^{x_i}$ (log-sum-exp). (Hint: show its Hessian is $\operatorname{diag}(p) - pp^\top$ with $p = \operatorname{softmax}(x)$, and that this is PSD.)
+(b) $f(w) = (w_1 w_2 - 1)^2$, a two-parameter "network" fitting the target 1.
+(c) $f(x) = \max_i x_i$.
+(d) The set of $d \times d$ matrices with rank at most $r$, for $1 \le r < d$.
+
+**Problem 2 (step sizes on a quadratic).**
+Let $f(x) = \frac{1}{2}(x_1^2 + 100 x_2^2)$.
+(a) Find $L$, $\mu$, and $\kappa$.
+(b) For which $\eta$ does gradient descent converge? Which $\eta$ minimizes the worst-case contraction factor, and what is that factor?
+(c) Starting from $x_0 = (1, 1)$, roughly how many steps does gradient descent with the best fixed $\eta$ need to reach $\lVert x_t \rVert < 10^{-6}$?
+(d) Describe the path of the iterates with $\eta = 0.0199$, and with $\eta = 0.021$.
+
+**Problem 3 (descent lemma consequences).**
+(a) Show that if $f$ is $L$-smooth and $\eta = 1/L$, then $f(x_t)$ is nonincreasing.
+(b) Show that an $L$-smooth function bounded below satisfies $\lVert \nabla f(x) \rVert^2 \le 2L(f(x) - f^*)$. (Apply the descent lemma at the point $x - \nabla f(x)/L$.)
+
+**Problem 4 (strong convexity).**
+(a) Show that $f(w) = \frac{1}{2n}\lVert Xw - y \rVert^2 + \frac{\lambda}{2}\lVert w \rVert^2$ is $\lambda$-strongly convex, and find its smoothness constant in terms of the singular values of $X$.
+(b) How does weight decay change the condition number, and so the convergence speed, of gradient descent on this problem?
+
+**Problem 5 (PL condition).**
+Suppose $f$ is $L$-smooth and satisfies $\frac{1}{2}\lVert \nabla f(x) \rVert^2 \ge \mu (f(x) - f^*)$ for all $x$.
+(a) Show that gradient descent with $\eta = 1/L$ satisfies $f(x_t) - f^* \le (1 - \mu / L)^t (f(x_0) - f^*)$.
+(b) Show that $f(x) = x^2 + 3\sin^2 x$ satisfies the PL condition (for some $\mu$; you need not find the best one) but is not convex.
+
+**Problem 6 (SGD noise).**
+(a) Show that a minibatch gradient with $b$ examples drawn independently with replacement has covariance $\Sigma / b$.
+(b) For the iteration $w_{t+1} = (1 - \eta\lambda) w_t - \eta \xi_t$ with independent zero-mean noise of variance $\sigma^2$, derive the stationary variance of $w_t$ exactly.
+(c) Halving the learning rate halves the noise floor. Halving it also changes the number of steps needed to get near the floor. By what factor, roughly, and why does this make a decaying schedule better than any constant one?
+
+**Problem 7 (KKT).**
+(a) Solve $\min_x \frac{1}{2}\lVert x - v \rVert^2$ subject to $\lVert x \rVert^2 \le r^2$ using KKT, and check that the answer is the projection onto the ball.
+(b) Use KKT to find the projection of $v$ onto the simplex: show that $x_i = \max(v_i - \theta, 0)$ for some $\theta$, and explain how $\theta$ is determined.
+(c) Solve $\max_p \sum_i p_i r_i$ subject to $p$ in the simplex and $\mathrm{KL}(p \,\|\, q) \le \epsilon$. What is the form of the solution? (You do not need to find the multiplier explicitly.) This is the optimal policy of KL-regularized RL.
+
+**Problem 8 (the simplex projection algorithm).**
+Show that the sorting algorithm in the lab README finds the threshold $\theta$ of problem 7(b), and that its cost is $O(d \log d)$.
+
+**Problem 9 (edge of stability on a toy model).**
+Consider $f(a, b) = \frac{1}{2}(ab - 1)^2$, a one-unit linear "network" fitting the target 1.
+(a) Find the set of global minima, and show that the sharpness at the minimum $(a, b)$ with $ab = 1$ is $a^2 + b^2$.
+(b) Which minimum is the flattest? What is the smallest possible sharpness at a minimum?
+(c) Explain why gradient descent with $\eta = 0.5$ cannot settle at the minimum $(4, 1/4)$, and what it must do instead if it is to converge.
+
+## Lab
+
+<Lab dir="01.07-optim" compute="Laptop CPU" hours={4} />
+
+You will verify the gradient descent rates on convex problems, measure SGD's gradient noise and noise floor, implement the standard learning-rate schedules, build projected gradient descent with a KKT checker, and reproduce the edge of stability by tracking a network's sharpness during training.
+
+## Rabbit holes
+
+- **Lower bounds and acceleration.**
+  No method that uses only gradients can beat $O(1/t^2)$ on smooth convex problems or $O(\sqrt{\kappa}\log(1/\varepsilon))$ steps on strongly convex ones (Nesterov). Nesterov's accelerated gradient matches these bounds; lesson 01.08 covers it as momentum.
+- **The critical batch size.**
+  McCandlish et al., ["An Empirical Model of Large-Batch Training"](https://arxiv.org/abs/1812.06162) (2018), predicts the most efficient batch size from the gradient noise scale and checks it on tasks from MNIST to Dota.
+- **Why WSD works.**
+  The [MiniCPM paper](https://arxiv.org/abs/2404.06395) introduced WSD for language models; later papers explain the sharp loss drop during the decay phase with a "river valley" picture of the loss landscape, which is exactly the noise-floor argument of section 4 in a valley with a flat floor.
+- **Large-batch training in practice.**
+  Goyal et al., ["Accurate, Large Minibatch SGD"](https://arxiv.org/abs/1706.02677) (2017): the linear scaling rule and warmup, with careful ablations.
+
+## External resources
+
+All free:
+
+- [Stephen Boyd, Stanford EE364A lectures](https://www.youtube.com/playlist?list=PL3940DD956CDF0622): the standard convex optimization course, following the book. Lectures 1 to 8 cover what this lesson needs.
+- [Boyd and Vandenberghe, *Convex Optimization*](https://web.stanford.edu/~boyd/cvxbook/bv_cvxbook.pdf): the reference textbook.
+- [Bottou, Curtis, and Nocedal](https://arxiv.org/abs/1606.04838): the best long survey of optimization for ML.
+- [Garrigos and Gower, "Handbook of Convergence Theorems"](https://arxiv.org/abs/2301.11235): a lookup table of rates with proofs.
+- [Cohen et al., "Edge of Stability"](https://arxiv.org/abs/2103.00065): the paper behind section 7, with dozens of convincing plots.

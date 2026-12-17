@@ -1,0 +1,143 @@
+---
+title: 'Solutions: Optimization I'
+description: Worked solutions to the lesson 01.07 problem set.
+sidebar:
+  hidden: true
+---
+
+Solutions to the [lesson 01.07](/units/01-math/07-optimization-1/) problem set.
+Try each problem seriously before reading its solution; the point is the reasoning, not the answer.
+
+## Problem 1
+
+(a) Convex.
+The gradient of $f(x) = \log\sum_j e^{x_j}$ is $p = \operatorname{softmax}(x)$, and differentiating $p_i = e^{x_i} / \sum_j e^{x_j}$ gives $\partial p_i / \partial x_j = p_i(\delta_{ij} - p_j)$, so the Hessian is $\operatorname{diag}(p) - pp^\top$.
+For any $v$, $v^\top(\operatorname{diag}(p) - pp^\top)v = \sum_i p_i v_i^2 - \left(\sum_i p_i v_i\right)^2$, which is the variance of $v_I$ when the index $I$ is drawn from $p$, and so is nonnegative.
+
+(b) Not convex.
+$f(1, 1) = f(-1, -1) = 0$, but the midpoint gives $f(0, 0) = 1 > 0$.
+The two minima are related by the symmetry $(w_1, w_2) \mapsto (-w_1, -w_2)$, the same kind of symmetry that makes every neural network loss nonconvex.
+
+(c) Convex.
+For each $i$, $(\theta x + (1 - \theta) y)_i = \theta x_i + (1 - \theta) y_i \le \theta \max_j x_j + (1 - \theta)\max_j y_j$; take the maximum over $i$.
+In general, a pointwise maximum of convex functions is convex.
+
+(d) Not convex.
+Let $A$ be the diagonal matrix with ones in positions $1, \ldots, r$ and $B$ the diagonal matrix with ones in positions $2, \ldots, r + 1$; both have rank $r$.
+Their midpoint has nonzero diagonal entries in positions $1, \ldots, r + 1$, so it has rank $r + 1$.
+This is why low-rank approximation is nonconvex, even though the SVD solves it exactly (lesson 01.01).
+
+## Problem 2
+
+(a) The Hessian is $\operatorname{diag}(1, 100)$, so $L = 100$, $\mu = 1$, $\kappa = 100$.
+
+(b) The coordinates are multiplied by $1 - \eta$ and $1 - 100\eta$ per step.
+Both shrink when $0 < \eta < 2/100 = 0.02$.
+The worst factor $\max(|1 - \eta|, |1 - 100\eta|)$ is smallest when $1 - \eta = 100\eta - 1$, that is, $\eta = 2/101 \approx 0.0198$, where both factors have absolute value $99/101 \approx 0.980$.
+
+(c) We need $(99/101)^t \sqrt{2} < 10^{-6}$, so $t > \frac{\ln(\sqrt{2} \times 10^6)}{\ln(101/99)} \approx \frac{14.16}{0.0200} \approx 708$ steps.
+For a two-dimensional quadratic, that is a lot, and it is entirely due to $\kappa = 100$.
+
+(d) With $\eta = 0.0199$: $x_1$ is multiplied by $0.9801$ (a slow, steady decrease), and $x_2$ by $1 - 1.99 = -0.99$ (it flips sign every step and shrinks slowly).
+The iterates zigzag across the narrow valley while creeping along it.
+With $\eta = 0.021$: $x_2$ is multiplied by $-1.1$, so the zigzag grows by 10% per step and the iteration diverges, even though $x_1$ still converges.
+
+## Problem 3
+
+(a) The descent lemma at $\eta = 1/L$ gives $f(x_{t+1}) \le f(x_t) - \frac{1}{2L}\lVert \nabla f(x_t) \rVert^2 \le f(x_t)$.
+
+(b) $f^* \le f\left(x - \frac{1}{L}\nabla f(x)\right) \le f(x) - \frac{1}{2L}\lVert \nabla f(x) \rVert^2$, and rearranging gives $\lVert \nabla f(x) \rVert^2 \le 2L(f(x) - f^*)$.
+So near the minimum value, the gradient must be small, even without convexity.
+
+## Problem 4
+
+(a) The Hessian is $\frac{1}{n}X^\top X + \lambda I$.
+If $X$ has singular values $\sigma_1 \ge \cdots \ge \sigma_d$ (with zeros if $n < d$), its eigenvalues are $\sigma_i^2 / n + \lambda$.
+All are at least $\lambda$, so $f$ is $\lambda$-strongly convex (more precisely, $(\sigma_d^2/n + \lambda)$-strongly convex), and $L = \sigma_1^2 / n + \lambda$.
+
+(b) $\kappa = \frac{\sigma_1^2 / n + \lambda}{\sigma_d^2 / n + \lambda}$.
+Without weight decay and with $\sigma_d = 0$ (more features than examples, or collinear features), $\kappa$ is infinite and convergence is only $O(1/t)$.
+Weight decay bounds $\kappa$ by $1 + \sigma_1^2 / (n\lambda)$, so gradient descent converges linearly, faster for larger $\lambda$.
+It also changes the solution, so this is a trade between optimization speed and bias.
+
+## Problem 5
+
+(a) The descent lemma and then the PL condition give
+$f(x_{t+1}) - f^* \le f(x_t) - f^* - \frac{1}{2L}\lVert \nabla f(x_t) \rVert^2 \le \left(1 - \frac{\mu}{L}\right)(f(x_t) - f^*)$.
+Iterate.
+
+(b) Not convex: $f''(x) = 2 + 6\cos 2x$, which is $-4$ at $x = \pi/2$.
+PL: $f^* = 0$, attained only at $x = 0$.
+The derivative $f'(x) = 2x + 3\sin 2x$ is zero only at $x = 0$: for $0 < |x| < \pi/2$, $\sin 2x$ has the same sign as $x$, and for $|x| \ge \pi/2$, $|2x| \ge \pi > 3 \ge |3\sin 2x|$.
+So the ratio $r(x) = \frac{f'(x)^2}{2f(x)}$ is positive and continuous for $x \ne 0$.
+Near 0, $f'(x) \approx 8x$ and $f(x) \approx 4x^2$, so $r(x) \to 8$.
+For large $|x|$, $f'(x)^2 \ge (2|x| - 3)^2$ and $f(x) \le x^2 + 3$, so $r(x) \to$ at least 2.
+A positive continuous function with positive limits at 0 and at $\pm\infty$ is bounded below by some $\mu > 0$, which is the PL condition.
+
+## Problem 6
+
+(a) The minibatch gradient is the average of $b$ independent copies of a single-example gradient, each with covariance $\Sigma$.
+Covariances of independent variables add, and scaling by $1/b$ scales covariance by $1/b^2$, so the covariance is $b \Sigma / b^2 = \Sigma / b$.
+(Sampling without replacement from $n$ examples gives $\frac{n - b}{n - 1}\cdot\frac{\Sigma}{b}$, slightly smaller.)
+
+(b) $w_t$ and $\xi_t$ are independent, so $\operatorname{Var}(w_{t+1}) = (1 - \eta\lambda)^2 \operatorname{Var}(w_t) + \eta^2\sigma^2$.
+At stationarity, $v\left(1 - (1 - \eta\lambda)^2\right) = \eta^2 \sigma^2$, and $1 - (1 - \eta\lambda)^2 = \eta\lambda(2 - \eta\lambda)$, so $v = \frac{\eta\sigma^2}{\lambda(2 - \eta\lambda)}$.
+(It exists when $0 < \eta\lambda < 2$, the same stability condition as before.)
+
+(c) The mean $\mathbb{E}[w_t] = (1 - \eta\lambda)^t w_0$ decays on a time scale of about $1/(\eta\lambda)$ steps, so halving $\eta$ doubles the number of steps needed to forget the starting point.
+A constant step size therefore faces a trade: a small $\eta$ gives a low floor but a slow approach, and a large $\eta$ gives a fast approach to a high floor.
+A decaying schedule gets both: large steps while the iterate is far away and the gradient dominates the noise, and small steps once it is near the floor and the noise dominates.
+
+## Problem 7
+
+(a) Write the constraint as $g(x) = \lVert x \rVert^2 - r^2 \le 0$.
+Stationarity: $x - v + 2\lambda x = 0$, so $x = v / (1 + 2\lambda)$.
+If $\lVert v \rVert \le r$, then $\lambda = 0$ and $x = v$ satisfy all four conditions.
+Otherwise the constraint must be active (with $\lambda = 0$, $x = v$ would be infeasible), so $\lVert x \rVert = r$, which gives $x = r v / \lVert v \rVert$ and $\lambda = \frac{1}{2}(\lVert v \rVert / r - 1) > 0$.
+This is the projection: rescale onto the sphere if outside, leave alone if inside.
+
+(b) Minimize $\frac{1}{2}\lVert x - v \rVert^2$ subject to $\sum_i x_i = 1$ (multiplier $\theta$) and $-x_i \le 0$ (multipliers $\lambda_i \ge 0$).
+Stationarity: $x_i - v_i + \theta - \lambda_i = 0$.
+If $x_i > 0$, complementary slackness gives $\lambda_i = 0$, so $x_i = v_i - \theta$, which requires $v_i > \theta$.
+If $x_i = 0$, then $\lambda_i = \theta - v_i \ge 0$, so $v_i \le \theta$.
+In both cases $x_i = \max(v_i - \theta, 0)$.
+The function $\theta \mapsto \sum_i \max(v_i - \theta, 0)$ is continuous and decreases strictly from $+\infty$ to 0 as long as it is positive, so exactly one $\theta$ makes the sum equal to 1.
+
+(c) The Lagrangian (for maximization) is $\sum_i p_i r_i - \beta\left(\sum_i p_i \log\frac{p_i}{q_i} - \epsilon\right) - \nu\left(\sum_i p_i - 1\right)$, with $\beta \ge 0$.
+Setting the derivative in $p_i$ to zero gives $r_i - \beta\left(\log\frac{p_i}{q_i} + 1\right) - \nu = 0$, so
+
+$$
+p_i \propto q_i \exp(r_i / \beta).
+$$
+
+The optimal policy reweights the reference policy $q$ by the exponentiated reward, with temperature $\beta$ set by the KL budget $\epsilon$: a small budget forces a large $\beta$ and a policy close to $q$.
+(The nonnegativity constraints are inactive, since this $p$ is positive wherever $q$ is.)
+Unit 14 derives DPO from exactly this formula.
+
+## Problem 8
+
+Sort $v$ in decreasing order as $u_1 \ge \cdots \ge u_d$, and let $S_k = \sum_{j \le k} u_j$ and $\theta_k = (S_k - 1)/k$.
+The test $u_k > \theta_k$ is equivalent to $\varphi(k) = \sum_{j \le k}(u_j - u_k) < 1$.
+Since $\varphi(k + 1) = \varphi(k) + k(u_k - u_{k+1}) \ge \varphi(k)$ and $\varphi(1) = 0$, the test passes exactly for $k = 1, \ldots, K$ for some $K \ge 1$.
+
+Let $\theta$ be the true threshold and $k^*$ the size of the support $\{i : v_i > \theta\}$.
+The support consists of the $k^*$ largest entries, and $\sum_{j \le k^*}(u_j - \theta) = 1$, so $\theta = \theta_{k^*}$; since $u_{k^*} > \theta$, the test passes at $k^*$, so $k^* \le K$.
+At $k^* + 1$ (if $k^* < d$), $u_{k^*+1} \le \theta$, and $\theta_{k^*+1} = \frac{k^* \theta + u_{k^*+1}}{k^* + 1} \ge u_{k^*+1}$, so the test fails, and therefore $K = k^*$.
+So the largest $k$ passing the test gives the support size, and $\theta = \theta_K$.
+Sorting costs $O(d \log d)$, and the cumulative sums and the test cost $O(d)$.
+
+## Problem 9
+
+(a) $f = 0$ exactly when $ab = 1$, a hyperbola of global minima.
+The gradient is $(ab - 1)(b, a)$, and the Hessian is $\begin{pmatrix} b^2 & 2ab - 1 \\ 2ab - 1 & a^2 \end{pmatrix}$.
+At $ab = 1$ this is $\begin{pmatrix} b^2 & 1 \\ 1 & a^2 \end{pmatrix}$, with determinant $a^2b^2 - 1 = 0$ and trace $a^2 + b^2$, so its eigenvalues are 0 (along the hyperbola) and $a^2 + b^2$.
+
+(b) $a^2 + b^2 \ge 2|ab| = 2$, with equality at $a = b = \pm 1$, the balanced minima.
+
+(c) At $(4, 1/4)$ the sharpness is $16 + 1/16 \approx 16.06$, far above $2/\eta = 4$.
+Near that minimum, a small perturbation along the sharp direction is multiplied by about $1 - 0.5 \times 16.06 \approx -7$ per step, so gradient descent cannot stay there.
+If it converges, it must be to a minimum with $a^2 + b^2 < 4$, that is, with $a^2 \in (2 - \sqrt{3}, 2 + \sqrt{3}) \approx (0.27, 3.73)$.
+
+This toy model shows the implicit bias of a large learning rate.
+Gradient flow (infinitesimal steps) conserves $a^2 - b^2$ (check: $\frac{d}{dt}(a^2 - b^2) = -2(ab - 1)ab + 2(ab - 1)ab = 0$), so from an unbalanced start it converges to an unbalanced, sharp minimum.
+A large step size makes such minima unstable and pushes gradient descent toward balanced, flat ones, the same mechanism as the edge of stability.
