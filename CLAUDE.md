@@ -26,13 +26,25 @@ There are no grades, exams, or deadlines, and none should ever be added.
 
 ## Current state
 
-- Phase: planning finished; the owner is preparing the laptop for unattended overnight runs.
-  Do not build anything (site, labs, git repo) until the owner says to start.
-- All planning decisions are made and recorded in `course_format.md`, including: public GitHub repo with no license for now, Vercel hosting, progress in `localStorage` with optional GitHub sign-in syncing to a free Postgres, $0 compute, free resources only.
-- Next steps once the owner gives the go-ahead:
-  1. Create the GitHub repo and the Vercel deployment.
-  2. Scaffold `site/`, `labs/` (uv workspace), `solutions/`, and the `workspace/` convention.
-  3. Write Unit 0, then the core of Unit 1, following the quality bar in `course_format.md`.
+- Phase: infrastructure is set up; no lessons or labs exist yet.
+  Wait for the owner's go-ahead before writing lessons.
+- All planning decisions are in `course_format.md`.
+- The laptop is configured for unattended overnight runs (no sleep on AC power, lid close does nothing).
+
+## Infrastructure
+
+- GitHub: https://github.com/wind3264/cs499 (public, branch `main`); `gh` is logged in as the owner.
+- Site: Astro + Starlight in `site/`, currently a placeholder home page.
+  Live at https://cs499.vercel.app via Vercel project `akim-a362/cs499` (root directory `site`, framework Astro), connected to the GitHub repo so pushes to `main` deploy.
+  The Vercel CLI is logged in; use `npx vercel`.
+- Database: Neon Postgres (free tier, Washington D.C. region), attached to the Vercel project; use `DATABASE_URL`.
+  Neon also injected unused `AWS_*` and `NEON_AI_GATEWAY_*` variables; ignore them.
+- Auth: Better Auth with GitHub sign-in (chosen, not yet implemented).
+  One GitHub OAuth app with redirect URIs `https://cs499.vercel.app/api/auth/callback/github` and `http://localhost:4321/api/auth/callback/github`.
+  Env vars (Production and Development): `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, `BETTER_AUTH_SECRET`, `BETTER_AUTH_URL`.
+- Local dev env: `npx vercel env pull site/.env.local --environment=development --yes` (gitignored by `.env*`).
+  Never print, commit, or paste secret values.
+- Next build steps: KaTeX and the lesson template in the site, the progress UI (localStorage plus sign-in sync), `labs/` uv workspace with the `cs499 start` CLI, `solutions/`, then lessons from Unit 0.
 
 ## Learner profile (owner)
 
