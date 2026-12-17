@@ -1,0 +1,460 @@
+---
+title: Matrix calculus and automatic differentiation
+description: Derivatives as linear maps, gradients of matrix functions by differentials, forward and reverse mode automatic differentiation and their costs, deriving backward passes for real layers, Hessian-vector products, and implicit differentiation.
+sidebar:
+  label: 01.02 Matrix calculus and autodiff
+lesson:
+  id: '01.02'
+  hours: 9
+  accurateAsOf: '2026-12-17'
+  prereqs:
+    hard: ['01.01']
+    soft: ['00.04', '00.05']
+  subskills:
+    - Derivatives as linear maps, Jacobians, and the shape convention for gradients
+    - Computing gradients of matrix functions with differentials and the trace trick
+    - The chain rule as a product of Jacobians, and JVPs versus VJPs
+    - Forward versus reverse mode, and their costs in time and memory
+    - How a reverse-mode engine works (graph, topological order, accumulation)
+    - Deriving backward passes for linear layers, softmax cross-entropy, and layer norm
+    - Hessian-vector products and why they are cheap
+    - Implicit differentiation through the solution of an equation
+---
+
+import TutorCheckpoint from '../../../../components/TutorCheckpoint.astro';
+import Lab from '../../../../components/Lab.astro';
+
+## Why this matters
+
+Every model in this course is trained by gradient descent, and every gradient is computed by **automatic differentiation** (autodiff): the program that computes the loss is mechanically transformed into a program that computes its gradient.
+You used it in lessons 00.04 and 00.05 by calling `loss.backward()` or `jax.grad`.
+This lesson opens the box.
+
+There are three practical reasons to know what is inside.
+First, you will write backward passes by hand: fused GPU kernels (Unit 7) and custom operations need them, and the backward pass of a layer is often where the real engineering is.
+Second, the memory and compute costs of training follow directly from how reverse mode works: why training needs far more memory than inference, why the backward pass costs about twice the forward pass, and what activation checkpointing trades away.
+Third, many papers write gradients of matrix expressions without derivation, and you need to be able to check them in a few lines.
+
+**Buzzword decoder.**
+
+- **Jacobian:** the matrix of all first partial derivatives of a vector-valued function.
+- **JVP (Jacobian-vector product):** $J v$, how the output changes when the input moves in direction $v$. Computed by **forward mode**.
+- **VJP (vector-Jacobian product):** $u^\top J$, how a weighted sum of the outputs depends on every input. Computed by **reverse mode**.
+- **Backpropagation:** reverse-mode autodiff applied to a neural network.
+- **Computational graph:** the record of which operations produced which values, which reverse mode walks backward.
+- **Activation checkpointing:** storing only some intermediate values during the forward pass and recomputing the rest during the backward pass, trading compute for memory.
+- **HVP (Hessian-vector product):** $H v$ for the Hessian $H$ of a scalar function, computable without forming $H$.
+
+## 1. Derivatives are linear maps
+
+For a function $f: \mathbb{R}^n \to \mathbb{R}^m$, the derivative at $x$ is the linear map $Df(x)$ that best approximates $f$ near $x$:
+
+$$
+f(x + h) = f(x) + Df(x)[h] + o(\lVert h \rVert).
+$$
+
+In coordinates, $Df(x)$ is the $m \times n$ **Jacobian** matrix $J$ with $J_{ij} = \partial f_i / \partial x_j$.
+Thinking of the derivative as a linear map, and not as an array of partial derivatives, is what makes matrix calculus manageable, because it works the same way when the inputs and outputs are matrices.
+
+**Gradients and the shape convention.**
+For a scalar function $f: \mathbb{R}^n \to \mathbb{R}$, the Jacobian is a $1 \times n$ row, and the **gradient** $\nabla f(x)$ is the vector that represents it through the inner product: $Df(x)[h] = \langle \nabla f(x), h \rangle$.
+For a scalar function of a matrix $W$, the same definition with the Frobenius inner product $\langle A, B \rangle = \operatorname{tr}(A^\top B) = \sum_{ij} A_{ij} B_{ij}$ gives a gradient $\nabla_W f$ **with the same shape as $W$**, whose $(i, j)$ entry is $\partial f / \partial W_{ij}$.
+This is the convention every ML framework uses: `W.grad` has the shape of `W`.
+It is also your best debugging tool: if a formula's shapes do not match the variable's shape, the formula is wrong.
+
+### Differentials: the fast way to compute gradients
+
+Write $df$ for the first-order change in $f$ caused by small changes $dX$ in its inputs.
+Differentials follow the familiar rules: $d(A + B) = dA + dB$, $d(AB) = (dA) B + A (dB)$ (order matters, since matrices do not commute), $d(X^\top) = (dX)^\top$, and $dA = 0$ for a constant $A$.
+
+**The recipe.**
+Manipulate $df$ until it has the form
+
+$$
+df = \operatorname{tr}(G^\top dX) = \langle G, dX \rangle,
+$$
+
+and then $\nabla_X f = G$.
+The tools are the trace tricks from lesson 01.01: a scalar equals its trace, $\operatorname{tr}(A^\top) = \operatorname{tr}(A)$, and $\operatorname{tr}(ABC) = \operatorname{tr}(CAB)$.
+
+**Example 1: a quadratic form.**
+For $f(x) = x^\top A x$:
+$df = dx^\top A x + x^\top A\, dx$.
+The first term is a scalar, so it equals its transpose $x^\top A^\top dx$.
+So $df = x^\top (A + A^\top) dx = \langle (A + A^\top) x, dx \rangle$, and $\nabla f = (A + A^\top) x$, which is $2Ax$ for symmetric $A$.
+
+**Example 2: least squares in a weight matrix.**
+For $f(W) = \lVert W x - y \rVert^2$ with $W$ of shape $m \times n$, let $r = Wx - y$.
+Then $f = r^\top r$, $df = 2 r^\top dr = 2 r^\top (dW) x$.
+To bring $dW$ to the end, use the trace: $2 r^\top (dW) x = \operatorname{tr}(2 x r^\top dW) = \langle 2 r x^\top, dW \rangle$.
+So $\nabla_W f = 2 r x^\top$, an outer product with shape $m \times n$, as it must be.
+Every linear layer's weight gradient has this form: (gradient at the output) times (input) transposed.
+
+**Example 3: log-determinant.**
+For invertible $X$, $\det(X + dX) = \det(X) \det(I + X^{-1} dX)$, and $\det(I + E) = 1 + \operatorname{tr}(E) + O(\lVert E \rVert^2)$ (expand the determinant: the only terms linear in $E$ come from the diagonal).
+So $d \log \det X = \operatorname{tr}(X^{-1} dX)$, and $\nabla_X \log \det X = X^{-\top}$.
+This appears in Gaussian log-likelihoods (lesson 01.03) and in normalizing flows (Unit 18).
+
+## 2. The chain rule is matrix multiplication
+
+If $h = f \circ g$, then $Dh(x) = Df(g(x)) \circ Dg(x)$: the derivative of a composition is the composition of the derivatives, and in coordinates the Jacobians multiply.
+
+A neural network is a long composition: $L = \ell \circ f_k \circ \cdots \circ f_1$, mapping parameters and inputs through layers to a scalar loss.
+Its derivative is a product of Jacobians:
+
+$$
+J_L = J_\ell \, J_{f_k} \, J_{f_{k-1}} \cdots J_{f_1}.
+$$
+
+Matrix multiplication is associative, so the product can be evaluated in any order, but the cost depends heavily on the order.
+Suppose the input has $n$ components, every intermediate has $d$, and the output has $m$.
+
+- **Right to left** (starting from the input): $J_{f_2} J_{f_1}$ is $d \times n$, and every further product costs $d^2 n$ operations. This is **forward mode**.
+- **Left to right** (starting from the output): $J_\ell J_{f_k}$ is $m \times d$, and every further product costs $m d^2$. This is **reverse mode**.
+
+For training, the output is one number, the loss ($m = 1$), while the inputs are millions or billions of parameters ($n$ huge).
+Reverse mode wins by a factor of about $n$.
+That is the whole reason backpropagation is the algorithm of deep learning.
+
+### JVPs and VJPs
+
+In practice, no Jacobian is ever formed, since a single layer's Jacobian with respect to its weights could have trillions of entries.
+Instead, autodiff systems work with products of Jacobians and vectors:
+
+- A **JVP** maps an input direction $v$ to $J v$: "if the input moves along $v$, how does the output move?"
+- A **VJP** maps an output weighting $u$ to $u^\top J$ (often written $J^\top u$): "how does the weighted sum $u^\top f(x)$ depend on every input?"
+
+Every primitive operation (matrix multiply, `exp`, `sum`, and so on) comes with a rule for its JVP, its VJP, or both, expressed without forming its Jacobian.
+For example, for elementwise $y = \exp(x)$ the Jacobian is $\operatorname{diag}(e^x)$, so the VJP is $u \odot e^x$, an elementwise product that costs $O(n)$, not $O(n^2)$.
+Forward mode chains JVPs from input to output; reverse mode chains VJPs from output to input.
+
+## 3. Forward mode: dual numbers
+
+Forward mode has an elegant implementation.
+A **dual number** is $a + b \varepsilon$ with the rule $\varepsilon^2 = 0$ (like complex numbers, with $i^2 = -1$ replaced by $\varepsilon^2 = 0$).
+Arithmetic gives
+
+$$
+(a + b\varepsilon)(c + d\varepsilon) = ac + (ad + bc)\varepsilon,
+$$
+
+which is exactly the product rule in the $\varepsilon$ part.
+For a polynomial, expanding $p(a + b\varepsilon)$ and dropping powers of $\varepsilon$ beyond the first gives $p(a) + p'(a) b \varepsilon$ (problem 8), and we define every other primitive to obey the same rule: $\sin(a + b\varepsilon) = \sin a + (\cos a) b \varepsilon$, and so on.
+So if you run any program on the input $x + v\varepsilon$, the result is $f(x) + (Df(x)[v])\varepsilon$: the value and a JVP, in one pass, at about twice the cost of evaluating $f$.
+
+The derivative is **exact** (up to floating-point rounding in the arithmetic itself), unlike a finite difference.
+Finite differences face a trade-off: a large step $h$ has truncation error, and a small step suffers cancellation, since $f(x + h)$ and $f(x)$ agree in most of their digits.
+For $\sin$ at $x = 1$ in `float64`, the best one-sided difference $(f(x+h) - f(x))/h$ is accurate only to about $3 \times 10^{-9}$ (at $h \approx 10^{-8}$), and the best central difference to about $10^{-11}$ (at $h \approx 10^{-5}$).
+That is good enough for **gradient checking** (testing a hand-written backward pass, which the lab does constantly), but far too slow for training: a gradient by finite differences needs one evaluation per parameter.
+
+Forward mode also needs one pass per input direction, so a full gradient of $f: \mathbb{R}^n \to \mathbb{R}$ costs $n$ passes.
+Measured with JAX on a laptop, for a function with 3,000 inputs and one output, the full gradient took 21 ms by forward mode (`jax.jacfwd`) and 0.25 ms by reverse mode (`jax.jacrev`).
+Forward mode is the right tool when there are few inputs and many outputs, and for JVPs themselves, which appear in Hessian-vector products (section 6) and in some newer training methods.
+
+## 4. Reverse mode
+
+Reverse mode computes the gradient of a scalar output with respect to every input in one backward sweep.
+It has two phases.
+
+**Forward pass.**
+Run the program, and record every operation together with the values it needs for its VJP (for $y = Wx$, the VJP needs $W$ and $x$).
+The record is the **computational graph**: nodes are values, and each node knows which operation produced it from which parents.
+
+**Backward pass.**
+Write $\bar{v} = \partial L / \partial v$ for the gradient of the final scalar $L$ with respect to an intermediate value $v$ (the **adjoint** of $v$).
+Start with $\bar{L} = 1$.
+Visit nodes in reverse topological order (every node after all the nodes that used it), and for each node $y = \mathrm{op}(x_1, \ldots, x_k)$ apply the VJP to $\bar{y}$ and **add** the results to $\bar{x}_1, \ldots, \bar{x}_k$.
+
+The addition matters.
+When a value feeds into several later operations, it affects $L$ along several paths, and by the multivariable chain rule its adjoint is the sum of the contributions from each path.
+Forgetting to accumulate, or visiting a node before all its users have contributed, are the classic bugs in a hand-written engine; the lab tests both.
+
+**A worked example.**
+Take $L = \sum_i (e^{x_i})^2 + e^{x_i}$, computed as $a = e^x$, $b = a \odot a$, $L = \operatorname{sum}(b + a)$.
+The backward pass, from the output:
+
+1. $\bar{L} = 1$.
+2. $L = \operatorname{sum}(s)$ with $s = b + a$: the VJP of a sum broadcasts, so $\bar{s} = \mathbf{1}$.
+3. $s = b + a$: addition passes the gradient to both inputs, so $\bar{b} = \mathbf{1}$, and $a$ receives a first contribution $\mathbf{1}$.
+4. $b = a \odot a$: the product rule gives a second contribution to $a$ of $2a \odot \bar{b} = 2a$. So $\bar{a} = 2a + \mathbf{1}$ in total.
+5. $a = e^x$: $\bar{x} = \bar{a} \odot e^x = 2e^{2x} + e^x$, which matches differentiating directly.
+
+$a$ had to receive both contributions (steps 3 and 4) before step 5 could use $\bar{a}$; the reverse topological order guarantees this.
+
+### The cost of reverse mode
+
+**Time.**
+Each operation's VJP costs a small constant multiple of the operation itself.
+For a matrix multiply $Y = XW$, the forward pass is one matrix product and the backward pass is two ($\bar{X} = \bar{Y} W^\top$ and $\bar{W} = X^\top \bar{Y}$, derived in section 5).
+So for networks dominated by matrix multiplies, the backward pass costs about twice the forward pass, and a training step costs about three forward passes.
+This is the origin of the rule of thumb that training a model with $N$ parameters costs about $6N$ floating-point operations per token: $2N$ forward (one multiply and one add per parameter) and $4N$ backward (Unit 6).
+The cost of the gradient does not depend on the number of parameters beyond the cost of the function itself, a fact sometimes called the **cheap gradient principle**.
+
+**Memory.**
+The backward pass needs values saved during the forward pass, so all of them must be kept until the backward pass reaches them.
+For a network with $L$ layers, activation memory grows linearly with depth and with batch size, and it often exceeds the memory for the parameters.
+This is why inference (forward only, nothing saved) needs far less memory than training.
+
+**Activation checkpointing** (Chen et al., 2016) saves the activations only at every $k$-th layer during the forward pass, and during the backward pass recomputes the activations of each segment from its checkpoint just before they are needed.
+With $k = \sqrt{L}$, memory drops from $O(L)$ to $O(\sqrt{L})$ for the price of one extra forward pass, roughly 33% more compute.
+Large-model training uses it routinely (Unit 9).
+
+## 5. Deriving backward passes for real layers
+
+The recipe: write the differential of the layer's output, substitute it into $dL = \langle \bar{Y}, dY \rangle$, and rearrange into $\langle \bar{X}, dX \rangle$ for each input $X$.
+
+### Linear layer
+
+$Y = X W + b$, with $X$ of shape $(N, d_\text{in})$ (a batch of $N$ rows), $W$ of shape $(d_\text{in}, d_\text{out})$, and $b$ of shape $(d_\text{out},)$, broadcast over rows.
+Then $dY = dX\, W + X\, dW + \mathbf{1} db^\top$, and
+
+$$
+dL = \operatorname{tr}(\bar{Y}^\top dX\, W) + \operatorname{tr}(\bar{Y}^\top X\, dW) + \operatorname{tr}(\bar{Y}^\top \mathbf{1}\, db^\top).
+$$
+
+Cycling the first trace gives $\operatorname{tr}(W \bar{Y}^\top dX) = \langle \bar{Y} W^\top, dX \rangle$.
+The second is $\langle X^\top \bar{Y}, dW \rangle$.
+The third is $\bar{Y}^\top \mathbf{1} \cdot db$ written as a trace, so it equals $\langle \bar{Y}^\top \mathbf{1}, db \rangle$.
+Therefore
+
+$$
+\bar{X} = \bar{Y} W^\top, \qquad \bar{W} = X^\top \bar{Y}, \qquad \bar{b} = \textstyle\sum_{\text{rows}} \bar{Y}.
+$$
+
+Check the shapes: $\bar{Y} W^\top$ is $(N, d_\text{out}) \times (d_\text{out}, d_\text{in}) = (N, d_\text{in})$, and $X^\top \bar{Y}$ is $(d_\text{in}, d_\text{out})$.
+In practice, there is usually exactly one way to combine the available matrices into the required shape, so shape-matching is a fast way to recall these formulas.
+
+The bias gradient illustrates a general rule: **broadcasting in the forward pass becomes summation in the backward pass**.
+The bias was copied to every row, so every row's gradient flows back to it.
+In the lab, `unbroadcast` implements this for any broadcast pattern.
+
+### Softmax and cross-entropy
+
+Softmax maps logits $z \in \mathbb{R}^C$ to probabilities $p_i = e^{z_i} / \sum_k e^{z_k}$.
+Its Jacobian: $\partial p_i / \partial z_j = p_i \delta_{ij} - p_i p_j$, that is,
+
+$$
+J_\text{softmax} = \operatorname{diag}(p) - p p^\top.
+$$
+
+(Differentiate $\log p_i = z_i - \log \sum_k e^{z_k}$ to get $\partial \log p_i / \partial z_j = \delta_{ij} - p_j$, then multiply by $p_i$.)
+The VJP is $J^\top u = p \odot u - p (p^\top u) = p \odot (u - p^\top u)$, which costs $O(C)$.
+
+The cross-entropy loss for the correct class $y$ is $\ell = -\log p_y = -z_y + \log \sum_k e^{z_k}$, so
+
+$$
+\frac{\partial \ell}{\partial z_j} = p_j - \mathbb{1}[j = y], \qquad \nabla_z \ell = p - e_y.
+$$
+
+The gradient is "predicted probabilities minus the one-hot target": push up the correct logit, push down the others in proportion to how much probability they took.
+Averaging over a batch of $N$ examples divides by $N$.
+
+Two practical lessons follow.
+The combined gradient is simpler and more stable than chaining softmax's VJP into the logarithm's (which divides by $p_y$, possibly zero in floating point), so frameworks fuse the two into one operation (`F.cross_entropy` takes logits for this reason).
+And the forward pass should compute $\log \sum_k e^{z_k}$ stably by subtracting $\max_k z_k$ first (lesson 00.02).
+
+### Layer normalization
+
+Layer norm (Unit 4) normalizes each example's feature vector $x \in \mathbb{R}^d$:
+
+$$
+\mu = \frac{1}{d} \sum_j x_j, \qquad \sigma^2 = \frac{1}{d} \sum_j (x_j - \mu)^2, \qquad r = (\sigma^2 + \epsilon)^{-1/2}, \qquad \hat{x}_i = (x_i - \mu)\, r.
+$$
+
+(A learnable scale and shift follow, $y = \gamma \odot \hat{x} + \beta$, but those are elementwise and easy.)
+Its backward pass is a favorite interview question, and deriving it shows how to handle the coupling that statistics like $\mu$ and $\sigma$ create between all the inputs.
+
+Each $\hat{x}_i$ depends on every $x_j$ through $\mu$ and $r$.
+The pieces:
+
+- $\partial \mu / \partial x_j = 1/d$.
+- $\partial \sigma^2 / \partial x_j = \frac{2}{d} (x_j - \mu)$. (Differentiating through $\mu$ contributes $-\frac{2}{d^2} \sum_k (x_k - \mu)$, which is zero because deviations from the mean sum to zero.)
+- $\partial r / \partial x_j = -\frac{1}{2} (\sigma^2 + \epsilon)^{-3/2} \cdot \frac{2}{d} (x_j - \mu) = -\frac{r^3 (x_j - \mu)}{d} = -\frac{r^2 \hat{x}_j}{d}$.
+
+By the product rule,
+
+$$
+\frac{\partial \hat{x}_i}{\partial x_j} = r \left( \delta_{ij} - \frac{1}{d} \right) + (x_i - \mu) \frac{\partial r}{\partial x_j} = r \left( \delta_{ij} - \frac{1}{d} - \frac{\hat{x}_i \hat{x}_j}{d} \right).
+$$
+
+The VJP contracts this with the incoming gradient $g = \bar{\hat{x}}$ over $i$:
+
+$$
+\bar{x}_j = r \left( g_j - \frac{1}{d} \sum_i g_i - \hat{x}_j \cdot \frac{1}{d} \sum_i g_i \hat{x}_i \right).
+$$
+
+In words: subtract the mean of $g$, subtract the component of $g$ along $\hat{x}$, and scale by $r$.
+The Jacobian is $r \left( I - \frac{1}{d} \mathbf{1}\mathbf{1}^\top - \frac{1}{d} \hat{x} \hat{x}^\top \right)$, and since $\hat{x} \perp \mathbf{1}$ and $\lVert \hat{x} \rVert^2 \approx d$, this is approximately $r$ times the orthogonal projection onto the complement of $\operatorname{span}\{\mathbf{1}, \hat{x}\}$.
+That makes sense: shifting a row by a constant or rescaling it does not change its normalized version, so the gradient has no component in those directions.
+The lab checks your implementation against PyTorch and checks this orthogonality.
+
+## 6. Second derivatives: Hessian-vector products
+
+The Hessian $H = \nabla^2 f$ of a loss with $n$ parameters has $n^2$ entries: for a model with $10^9$ parameters, $10^{18}$.
+It can never be formed, but **Hessian-vector products** $Hv$ are cheap.
+
+The trick (Pearlmutter, 1994) is that $Hv$ is the directional derivative of the gradient: $Hv = \frac{d}{dt} \nabla f(x + tv) \big|_{t=0}$.
+So $Hv$ is a JVP of the function $x \mapsto \nabla f(x)$, which is itself computed by reverse mode.
+This is **forward-over-reverse**: in JAX, `jax.jvp(jax.grad(f), (x,), (v,))`.
+Alternatively, since $Hv = \nabla_x \langle \nabla f(x), v \rangle$ (the gradient of a scalar), you can run reverse mode twice (**reverse-over-reverse**): in PyTorch, compute the gradient with `create_graph=True` so that the backward pass itself is recorded, then differentiate $\langle \nabla f, v \rangle$.
+Either way, $Hv$ costs a small constant multiple of one gradient.
+
+HVPs are the building block for everything second-order at scale:
+
+- estimating curvature, such as the top eigenvalue of $H$ (by power iteration, lesson 01.01) or its trace (Hutchinson's estimator, lesson 01.01 problem 8), which the lab implements;
+- solving $Hx = g$ approximately by conjugate gradient, as in Newton-CG methods and in TRPO (Unit 11), which does this with the Hessian of a KL divergence;
+- studying sharpness and the "edge of stability" (lesson 01.07).
+
+## 7. Implicit differentiation
+
+Sometimes the output of a computation is defined as the solution of an equation, not by a sequence of operations: the minimizer of an inner optimization problem, the fixed point of an iteration, or the solution of a linear system.
+You could differentiate through every step of the solver, but that stores every iteration and depends on how many iterations ran.
+
+The **implicit function theorem** gives the derivative directly.
+Suppose $x^*(\theta)$ satisfies $F(x^*(\theta), \theta) = 0$, and the Jacobian $\partial_x F$ is invertible there.
+Differentiating the identity in $\theta$ gives $\partial_x F \cdot \frac{dx^*}{d\theta} + \partial_\theta F = 0$, so
+
+$$
+\frac{dx^*}{d\theta} = -\left( \partial_x F \right)^{-1} \partial_\theta F.
+$$
+
+For an optimization problem, $F$ is the gradient of the inner objective (it vanishes at the minimizer), and $\partial_x F$ is its Hessian.
+Only the solution matters, not how it was found.
+Problem 10 applies this to ridge regression.
+Applications include tuning hyperparameters by gradient descent, **deep equilibrium models** (Bai, Kolter, and Koltun, 2019), which define a layer as the fixed point of an iteration, and meta-learning.
+Blondel et al. (2021) describe how to package this as a general tool in JAX.
+
+## 8. What real frameworks do
+
+**PyTorch** records the graph during every forward pass (a "define-by-run" tape): each tensor produced by a differentiable operation points to a node that holds its backward function and the saved tensors it needs.
+`loss.backward()` walks this graph exactly as in section 4.
+`torch.autograd.Function` (lesson 00.04) lets you insert a node with a hand-written backward pass, as Part 3 of the lab does in miniature.
+
+**JAX** works by tracing: it runs your Python function on abstract values to record a program (a **jaxpr**), then transforms the program.
+JAX defines a JVP rule for each primitive; it derives VJPs by **linearizing** (a JVP whose tangent computation is recorded as a linear program) and then **transposing** that linear program, which reverses its data flow.
+This is why `jax.grad` of a `jax.jvp` and vice versa compose freely.
+
+Unit 8 builds an autodiff engine inside a small compiler and returns to these designs in detail.
+
+## Summary
+
+- The derivative is a linear map; a gradient has the shape of its variable. To differentiate a matrix expression, write $df = \operatorname{tr}(G^\top dX)$ and read off $\nabla_X f = G$.
+- The chain rule multiplies Jacobians. Multiplying from the input end is forward mode (cost proportional to the number of inputs); from the output end is reverse mode (cost proportional to the number of outputs). For a scalar loss, reverse mode computes all gradients at a small constant multiple of the cost of the loss.
+- Forward mode is dual-number arithmetic and computes JVPs. Reverse mode records a graph, then sweeps it in reverse topological order, accumulating VJPs; values used more than once sum their contributions.
+- Reverse mode must store intermediate values: training memory grows with depth and batch size. Checkpointing trades one extra forward pass for $O(\sqrt{L})$ memory.
+- Linear layer: $\bar{X} = \bar{Y} W^\top$, $\bar{W} = X^\top \bar{Y}$, $\bar{b} = $ row sum of $\bar{Y}$. Softmax cross-entropy: $p - e_y$. Layer norm: subtract the mean of $g$ and its component along $\hat{x}$, then scale by $1/\sigma$.
+- Hessian-vector products cost a few gradients; they power curvature estimates and Newton-type solvers.
+- Implicit differentiation gives $dx^*/d\theta = -(\partial_x F)^{-1} \partial_\theta F$ for solutions of $F(x, \theta) = 0$, without differentiating through the solver.
+
+## Readings
+
+- **Required:** Baydin, Pearlmutter, Radul, and Siskind, ["Automatic differentiation in machine learning: a survey"](https://arxiv.org/abs/1502.05767) (2018), sections 1 to 3 (about 1.5 hours). The clearest account of forward and reverse mode, with worked examples.
+- **Required:** Justin Johnson, ["Derivatives, Backpropagation, and Vectorization"](https://cs231n.stanford.edu/handouts/derivatives.pdf) (Stanford CS231n handout, 7 pages): how gradients of tensors with respect to tensors work, and why you never form the Jacobian.
+- **Optional:** the [JAX autodiff cookbook](https://docs.jax.dev/en/latest/notebooks/autodiff_cookbook.html): JVPs, VJPs, Hessian-vector products, and Jacobians in practice.
+- **Optional:** Chen, Xu, Zhang, and Guestrin, ["Training Deep Nets with Sublinear Memory Cost"](https://arxiv.org/abs/1604.06174) (2016), sections 1 to 4: activation checkpointing.
+- **Optional:** Bright, Edelman, and Johnson, ["Matrix Calculus (for Machine Learning and Beyond)"](https://arxiv.org/abs/2501.14787): free lecture notes that develop the "derivatives are linear maps" view much further.
+
+## Tutor checkpoint
+
+<TutorCheckpoint />
+
+## Problem set
+
+Write your answers in `workspace/problems/01.02.md`.
+[Solutions](/units/01-math/02-matrix-calculus-solutions/) are on a separate page.
+
+**Problem 1 (gradients by differentials).**
+Compute each gradient, and check that its shape matches the variable's.
+(a) $f(x) = \lVert A x - b \rVert^2$, with respect to $x$.
+(b) $f(W) = a^\top W b$, with respect to $W$.
+(c) $f(X) = \operatorname{tr}(X^\top A X)$, with respect to $X$.
+(d) $f(\Sigma) = \log \det \Sigma + y^\top \Sigma^{-1} y$, with respect to a symmetric positive definite $\Sigma$. (You will need $d(\Sigma^{-1}) = -\Sigma^{-1} (d\Sigma) \Sigma^{-1}$; prove it by differentiating $\Sigma \Sigma^{-1} = I$.)
+
+**Problem 2 (softmax Jacobian).**
+Let $J = \operatorname{diag}(p) - p p^\top$ with $p$ a probability vector with all entries positive.
+(a) Show that $J \mathbf{1} = 0$, and explain why this must be so from the definition of softmax.
+(b) Show that $J$ is symmetric positive semidefinite. (Hint: $v^\top J v$ is a variance.)
+(c) What is the rank of $J$?
+
+**Problem 3 (cross-entropy variants).**
+(a) With **label smoothing**, the target is $q = (1 - \alpha) e_y + \frac{\alpha}{C} \mathbf{1}$ and the loss is $-\sum_i q_i \log p_i$. Show that the gradient with respect to the logits is $p - q$.
+(b) For binary classification with one logit $z$, $p = \sigma(z) = 1/(1 + e^{-z})$, and the loss $-[y \log p + (1 - y) \log(1 - p)]$, show that $\partial \ell / \partial z = p - y$.
+(c) Why should a framework compute (b) from $z$ directly (`binary_cross_entropy_with_logits`) and not from $p$?
+
+**Problem 4 (forward or reverse).**
+A function is a composition $f = f_3 \circ f_2 \circ f_1$ with $f_1: \mathbb{R}^{n} \to \mathbb{R}^{d}$, $f_2: \mathbb{R}^d \to \mathbb{R}^d$, $f_3: \mathbb{R}^d \to \mathbb{R}^m$.
+(a) Count the multiply-adds needed to form the full Jacobian $J_3 J_2 J_1$ (given the three Jacobians as dense matrices) in each of the two orders.
+(b) Which order is cheaper when $n = 10^6, d = 10^3, m = 1$? When $n = 1, m = 10^6$?
+(c) A physics simulation maps 3 initial conditions to a trajectory of $10^5$ numbers, and you want the full Jacobian. Which mode should you use?
+
+**Problem 5 (backprop by hand).**
+A two-layer network computes $H = \mathrm{relu}(X W_1 + b_1)$, $Z = H W_2 + b_2$, and the mean softmax cross-entropy $L$ of $Z$ against labels $y$, with $X$ of shape $(N, d)$.
+(a) Write out the backward pass: formulas for $\bar{Z}$, $\bar{W}_2$, $\bar{b}_2$, $\bar{H}$, $\bar{W}_1$, $\bar{b}_1$, with the shape of each.
+(b) Which forward-pass values must be saved for the backward pass?
+(c) Count the matrix multiplies in the forward and backward passes, and confirm the "backward costs about twice forward" rule.
+
+**Problem 6 (layer norm with scale and shift).**
+For $y = \gamma \odot \hat{x} + \beta$ applied to a batch of rows, with $\gamma, \beta \in \mathbb{R}^d$ shared across rows:
+(a) Give $\bar{\gamma}$, $\bar{\beta}$, and $\bar{\hat{x}}$ in terms of $\bar{y}$.
+(b) Using the section 5 Jacobian, show directly that $\sum_j \bar{x}_j = 0$ for every row. Interpret this.
+(c) Batch normalization normalizes each feature across the batch instead of each example across features. Without deriving anything, what does (b) suggest about $\bar{x}$ in batch norm?
+
+**Problem 7 (memory).**
+An MLP has 24 layers of width 4096 and is trained with batch size 1024 in `float32`.
+(a) Assume each layer must save its input for the backward pass (and ignore everything else). How much activation memory does that take? Compare with the memory for the weights.
+(b) With checkpoints every $k$ layers, the memory is about (number of checkpoints) + (one segment's activations during recomputation), measured in layer-activations. Minimize $L/k + k$ over $k$, and compute the memory for $L = 24$.
+(c) Why does checkpointing cost roughly one extra forward pass, and not one extra forward pass per segment?
+
+**Problem 8 (dual numbers).**
+(a) Prove that for any polynomial $p$, $p(a + b\varepsilon) = p(a) + p'(a) b \varepsilon$.
+(b) The best central-difference error for $\sin'(1)$ in `float64` was about $10^{-11}$, at $h \approx 10^{-5}$. Explain this with a model of the error: truncation error $\approx C_1 h^2$ and rounding error $\approx C_2 \epsilon_\text{mach} / h$, with $\epsilon_\text{mach} \approx 10^{-16}$. What step minimizes the sum, and what error results?
+(c) Why does forward mode not suffer from the rounding error in (b)?
+
+**Problem 9 (Hessian-vector products).**
+(a) For $f(x) = \frac{1}{2} x^\top A x + \sum_i \cos x_i$, write $\nabla f$ and $H v$ explicitly.
+(b) Explain why reverse-over-reverse computes $Hv$: what function is differentiated in the second pass?
+(c) How many HVPs does it take to form the full Hessian of a function of $n$ variables? For a network with $10^8$ parameters, is that feasible?
+
+**Problem 10 (implicit differentiation).**
+Ridge regression returns $w^*(\lambda) = \arg\min_w \frac{1}{2}\lVert X w - y \rVert^2 + \frac{\lambda}{2} \lVert w \rVert^2$.
+(a) Write the optimality condition $F(w, \lambda) = 0$.
+(b) Use the implicit function theorem to show $\frac{dw^*}{d\lambda} = -(X^\top X + \lambda I)^{-1} w^*$.
+(c) Verify (b) by differentiating the closed form $w^* = (X^\top X + \lambda I)^{-1} X^\top y$ directly.
+(d) How could you use (b) to tune $\lambda$ by gradient descent on a validation loss?
+
+**Problem 11 (a NaN from nowhere).**
+In PyTorch, `x = torch.zeros(3, requires_grad=True); torch.sqrt((x**2).sum()).backward()` leaves `x.grad` full of `nan`, while `torch.linalg.norm(x).backward()` gives zeros.
+(a) Trace the backward pass of the first version and find where the `nan` comes from.
+(b) Why can `torch.linalg.norm` return zeros? Is zero a valid answer?
+(c) Suggest a fix for the first version that keeps the gradient finite everywhere.
+
+## Lab
+
+<Lab dir="01.02-autodiff" compute="Laptop CPU" hours={4} />
+
+You will build forward mode with dual numbers and a reverse-mode engine on NumPy arrays (with broadcasting), write fused backward passes for softmax cross-entropy and layer norm, train a three-layer network on the spirals with nothing but your engine, and compute Hessian-vector products and Hutchinson trace estimates with PyTorch.
+
+## Rabbit holes
+
+- **Checkpointing, optimally.**
+  Griewank's "revolve" algorithm finds the optimal checkpoint schedule for a given memory budget, and recent work does the same for arbitrary computation graphs.
+  How does the optimal schedule differ from every $\sqrt{L}$ layers?
+- **Reversible networks.**
+  RevNets (Gomez et al., 2017) use layers whose inputs can be reconstructed exactly from their outputs, so no activations need to be stored at all.
+- **Forward gradients.**
+  Baydin et al. (2022), "Gradients without Backpropagation", estimate gradients from a single JVP in a random direction.
+  The estimate is unbiased; work out its variance and why it grows with the number of parameters.
+- **Higher-order autodiff and Taylor mode.**
+  Dual numbers generalize to truncated Taylor series, which compute higher derivatives along a direction efficiently (JAX's `jax.experimental.jet`).
+
+## External resources
+
+All free:
+
+- [Andrej Karpathy, "The spelled-out intro to neural networks and backpropagation: building micrograd"](https://www.youtube.com/watch?v=VMj-3S1tku0): builds a scalar reverse-mode engine from nothing in about 2.5 hours. The lab's Part 2 is the array version of this.
+- [Andrej Karpathy, "Building makemore Part 4: Becoming a Backprop Ninja"](https://www.youtube.com/watch?v=q8SA3rM6ckI): derives backward passes by hand for a real network, including cross-entropy and batch norm. The best practice for section 5.
+- [3Blue1Brown, "Backpropagation calculus"](https://www.youtube.com/watch?v=tIeHLnjs5U8): the chain rule through a network, visually.
+- [MIT 18.S096, "Matrix Calculus for Machine Learning and Beyond"](https://ocw.mit.edu/courses/18-s096-matrix-calculus-for-machine-learning-and-beyond-january-iap-2023/): a short MIT course (lecture videos and notes) built on derivatives as linear maps; the deepest treatment of section 1.
+- [Parr and Howard, "The Matrix Calculus You Need For Deep Learning"](https://explained.ai/matrix-calculus/): a gentler, example-heavy introduction, useful if section 1 felt fast.
+- [Blondel and Roulet, *The Elements of Differentiable Programming*](https://arxiv.org/abs/2403.14606): a free book covering autodiff, implicit differentiation, and much more, for reference.
+- [PyTorch, "Autograd mechanics"](https://docs.pytorch.org/docs/stable/notes/autograd.html): how PyTorch's engine records and saves tensors, and what that means for memory and in-place operations.

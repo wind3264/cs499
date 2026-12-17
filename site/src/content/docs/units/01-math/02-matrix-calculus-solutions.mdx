@@ -1,0 +1,165 @@
+---
+title: 'Solutions: Matrix calculus and automatic differentiation'
+description: Worked solutions to the lesson 01.02 problem set.
+sidebar:
+  hidden: true
+---
+
+Solutions to the [lesson 01.02](/units/01-math/02-matrix-calculus/) problem set.
+Try each problem seriously before reading its solution; the point is the reasoning, not the answer.
+
+## Problem 1
+
+(a) Let $r = Ax - b$. Then $df = 2 r^\top dr = 2 r^\top A\, dx = \langle 2 A^\top r, dx \rangle$, so $\nabla f = 2 A^\top (A x - b)$, a vector shaped like $x$.
+
+(b) $df = a^\top (dW) b = \operatorname{tr}(b a^\top dW) = \langle a b^\top, dW \rangle$, so $\nabla_W f = a b^\top$, which has the shape of $W$ (rows indexed like $a$, columns like $b$).
+
+(c) $df = \operatorname{tr}(dX^\top A X) + \operatorname{tr}(X^\top A\, dX)$.
+The first trace equals the trace of its transpose, $\operatorname{tr}(X^\top A^\top dX)$.
+So $df = \operatorname{tr}(X^\top (A + A^\top) dX) = \langle (A + A^\top) X, dX \rangle$, and $\nabla_X f = (A + A^\top) X$.
+
+(d) First the inverse: differentiating $\Sigma \Sigma^{-1} = I$ gives $d\Sigma\, \Sigma^{-1} + \Sigma\, d(\Sigma^{-1}) = 0$, so $d(\Sigma^{-1}) = -\Sigma^{-1} (d\Sigma) \Sigma^{-1}$.
+Then
+$$
+df = \operatorname{tr}(\Sigma^{-1} d\Sigma) - y^\top \Sigma^{-1} (d\Sigma) \Sigma^{-1} y = \operatorname{tr}\left( (\Sigma^{-1} - \Sigma^{-1} y y^\top \Sigma^{-1})\, d\Sigma \right).
+$$
+Since $\Sigma$ is symmetric, so is the matrix in parentheses, and $\nabla_\Sigma f = \Sigma^{-1} - \Sigma^{-1} y y^\top \Sigma^{-1}$.
+Setting it to zero gives $\Sigma = y y^\top$ (for one observation; with many it gives the sample covariance), the start of the maximum-likelihood estimate of a Gaussian's covariance in lesson 01.03.
+(A subtlety: this treats the entries of $\Sigma$ as independent variables. If you parametrize only the upper triangle of a symmetric matrix, the off-diagonal gradient entries double. Frameworks use the convention above.)
+
+## Problem 2
+
+(a) $J \mathbf{1} = p - p (p^\top \mathbf{1}) = p - p = 0$, since the entries of $p$ sum to 1.
+Softmax is invariant to adding the same constant to every logit: $e^{z_i + c} / \sum_k e^{z_k + c} = e^{z_i} / \sum_k e^{z_k}$.
+So moving the logits along $\mathbf{1}$ does not change the output, and the derivative in that direction is zero.
+
+(b) $J$ is clearly symmetric.
+For any $v$, $v^\top J v = \sum_i p_i v_i^2 - (\sum_i p_i v_i)^2$.
+If $V$ is a random variable that equals $v_i$ with probability $p_i$, this is $\mathbb{E}[V^2] - (\mathbb{E}[V])^2 = \operatorname{Var}(V) \ge 0$.
+
+(c) $v^\top J v = 0$ exactly when $V$ is constant, which (since every $p_i > 0$) means all the $v_i$ are equal: $v \in \operatorname{span}\{\mathbf{1}\}$.
+For a PSD matrix, $v^\top J v = 0$ implies $J v = 0$, so the null space is exactly $\operatorname{span}\{\mathbf{1}\}$ and the rank is $C - 1$.
+
+## Problem 3
+
+(a) $\ell = -\sum_i q_i \log p_i = -\sum_i q_i \left(z_i - \log \sum_k e^{z_k}\right) = -q^\top z + \log \sum_k e^{z_k}$, using $\sum_i q_i = 1$.
+The gradient of the first term is $-q$, and of the second (the log-sum-exp) is $p$.
+So $\nabla_z \ell = p - q$.
+
+(b) $\log p = -\log(1 + e^{-z})$ and $\log(1 - p) = -z - \log(1 + e^{-z})$.
+So $\ell = (1 - y) z + \log(1 + e^{-z})$, and $\partial \ell / \partial z = (1 - y) - \frac{e^{-z}}{1 + e^{-z}} = (1 - y) - (1 - p) = p - y$.
+
+(c) For large $|z|$, $p = \sigma(z)$ rounds to exactly 0 or 1 in floating point, and then $\log p$ or $\log(1 - p)$ is $-\infty$, giving an infinite loss and a `nan` gradient.
+Working from $z$, the loss is $(1 - y) z + \operatorname{softplus}(-z)$, which can be computed stably for any $z$ (using $\operatorname{softplus}(t) = \max(t, 0) + \log(1 + e^{-|t|})$).
+
+## Problem 4
+
+(a) Right to left (forward mode): $J_2 J_1$ costs $d \cdot d \cdot n$, then $J_3 (J_2 J_1)$ costs $m \cdot d \cdot n$. Total $d^2 n + m d n$.
+Left to right (reverse mode): $J_3 J_2$ costs $m d^2$, then $(J_3 J_2) J_1$ costs $m d n$. Total $m d^2 + m d n$.
+
+(b) With $n = 10^6, d = 10^3, m = 1$: forward costs $10^{12} + 10^9$, reverse $10^6 + 10^9$. Reverse is about 1000 times cheaper.
+With $n = 1, m = 10^6$: forward costs $10^6 + 10^9$, reverse $10^{12} + 10^9$. Forward is about 1000 times cheaper.
+In general, the cost of the first product dominates, and you want it to involve the small end.
+
+(c) Forward mode, with 3 JVPs (one per initial condition), each costing about as much as one simulation. Reverse mode would need $10^5$ VJPs, and would also have to store the whole simulation state for the backward pass.
+
+## Problem 5
+
+(a) With $A = X W_1 + b_1$ (pre-activation), $H = \mathrm{relu}(A)$, $Z = H W_2 + b_2$, $P = \operatorname{softmax}(Z)$ row by row, and $Y$ the one-hot labels:
+
+| Gradient | Formula | Shape |
+|---|---|---|
+| $\bar{Z}$ | $(P - Y) / N$ | $(N, C)$ |
+| $\bar{W}_2$ | $H^\top \bar{Z}$ | $(h, C)$ |
+| $\bar{b}_2$ | column sums of $\bar{Z}$ | $(C,)$ |
+| $\bar{H}$ | $\bar{Z} W_2^\top$ | $(N, h)$ |
+| $\bar{A}$ | $\bar{H} \odot \mathbb{1}[A > 0]$ | $(N, h)$ |
+| $\bar{W}_1$ | $X^\top \bar{A}$ | $(d, h)$ |
+| $\bar{b}_1$ | column sums of $\bar{A}$ | $(h,)$ |
+
+(b) $X$ (for $\bar{W}_1$), the ReLU mask $\mathbb{1}[A > 0]$ or $A$ itself, $H$ (for $\bar{W}_2$), and $P$ (or $Z$, to recompute it). The weights are needed too, but they are kept anyway.
+
+(c) Forward: 2 matrix multiplies ($X W_1$ and $H W_2$).
+Backward: 3 ($H^\top \bar{Z}$, $\bar{Z} W_2^\top$, $X^\top \bar{A}$).
+The ratio is 1.5, not 2, because nobody needs $\bar{X}$, the gradient with respect to the input data.
+In a deep network, every layer except the first needs both its weight gradient and its input gradient, so the ratio approaches 2.
+
+## Problem 6
+
+(a) $\bar{\gamma} = \sum_\text{rows} \bar{y} \odot \hat{x}$, $\bar{\beta} = \sum_\text{rows} \bar{y}$ (broadcast in the forward pass, summed in the backward pass), and $\bar{\hat{x}} = \bar{y} \odot \gamma$, which then goes through the layer-norm backward pass.
+
+(b) $\sum_j \bar{x}_j = \bar{x}^\top \mathbf{1}$, and $\bar{x} = J^\top g = J g$ (the Jacobian is symmetric), so $\bar{x}^\top \mathbf{1} = g^\top J \mathbf{1}$.
+With $J = r(I - \frac{1}{d} \mathbf{1}\mathbf{1}^\top - \frac{1}{d} \hat{x}\hat{x}^\top)$: $J \mathbf{1} = r(\mathbf{1} - \mathbf{1} - \frac{1}{d} \hat{x} (\hat{x}^\top \mathbf{1})) = 0$, since $\hat{x}$ has mean zero.
+So the input gradient of every row sums to zero.
+Interpretation: adding a constant to all features of a row does not change the layer's output, so the loss cannot depend on that direction, and the gradient has no component along it.
+
+(c) The same argument applies along the other axis: batch norm's output is unchanged when a constant is added to one feature across the whole batch, so for each feature, $\bar{x}$ summed over the batch is zero.
+(It is also orthogonal to that feature's normalized values across the batch.)
+
+## Problem 7
+
+(a) Each layer saves a $1024 \times 4096$ `float32` input: $1024 \times 4096 \times 4$ bytes $\approx 16.8$ MB, and 24 layers need about 0.40 GB.
+The weights take $24 \times 4096^2 \times 4$ bytes $\approx 1.6$ GB (plus another 1.6 GB for gradients and 3.2 GB for Adam's moments).
+In this example, activations are the smaller part, but they scale with batch size: at batch size 4096 they would match the weights.
+In a transformer, each layer saves many tensors (attention inputs and outputs, the MLP's 4x-wide hidden layer, normalization statistics) for each of $B \times T$ tokens, and activations usually dominate.
+
+(b) $L/k + k$ is minimized at $k = \sqrt{L}$ (set the derivative $-L/k^2 + 1$ to zero), giving $2\sqrt{L}$.
+For $L = 24$, $k = 4$ or $k = 6$ both give 10 layer-activations instead of 24: about 0.17 GB.
+
+(c) Every segment is recomputed exactly once, during the backward pass, just before its gradients are needed; the segments together cover the network once, so the recomputation adds up to one forward pass in total.
+
+## Problem 8
+
+(a) By linearity, it suffices to check monomials $x^k$.
+By the binomial theorem, $(a + b\varepsilon)^k = \sum_j \binom{k}{j} a^{k - j} (b\varepsilon)^j$, and every term with $j \ge 2$ vanishes because $\varepsilon^2 = 0$.
+What remains is $a^k + k a^{k-1} b \varepsilon$, which is $p(a) + p'(a) b \varepsilon$ for $p(x) = x^k$.
+
+(b) The total error is $E(h) \approx C_1 h^2 + C_2 \epsilon_\text{mach} / h$.
+Setting $E'(h) = 2 C_1 h - C_2 \epsilon_\text{mach} / h^2 = 0$ gives $h^* = (C_2 \epsilon_\text{mach} / 2C_1)^{1/3} \sim \epsilon_\text{mach}^{1/3} \approx 5 \times 10^{-6}$, and the error there is of order $\epsilon_\text{mach}^{2/3} \approx 2 \times 10^{-11}$.
+This matches the measurement.
+(For a one-sided difference, the truncation error is $O(h)$, so $h^* \sim \epsilon_\text{mach}^{1/2} \approx 10^{-8}$ and the error is about $10^{-8}$, also matching.)
+
+(c) Forward mode never subtracts nearly equal numbers to estimate a derivative.
+It evaluates the derivative formula (for example $\cos a \cdot b$) directly, so its only errors are the ordinary rounding errors of each operation, a few units in the last place.
+
+## Problem 9
+
+(a) Assuming $A$ is symmetric: $\nabla f = A x - \sin(x)$ (elementwise sine), and $H = A - \operatorname{diag}(\cos x)$, so $H v = A v - \cos(x) \odot v$.
+
+(b) The first pass computes $\nabla f(x)$ while recording its computation as a graph.
+The second pass differentiates the scalar function $\phi(x) = \langle \nabla f(x), v \rangle$, with $v$ held fixed.
+Its gradient is $\nabla \phi(x) = (\nabla^2 f(x))^\top v = H v$, since the Jacobian of $\nabla f$ is the Hessian, which is symmetric.
+
+(c) $n$ HVPs, one per basis vector $e_i$ (each gives one column of $H$).
+For $n = 10^8$, that is $10^8$ HVPs, each costing a few forward passes, and the result would have $10^{16}$ entries (40 petabytes in `float32`).
+It is infeasible, which is why second-order methods work with HVPs or with structured approximations (K-FAC, Shampoo).
+
+## Problem 10
+
+(a) The gradient of the objective vanishes at the minimizer: $F(w, \lambda) = X^\top (X w - y) + \lambda w = 0$.
+
+(b) $\partial_w F = X^\top X + \lambda I$ (invertible for $\lambda > 0$) and $\partial_\lambda F = w$.
+So $\frac{dw^*}{d\lambda} = -(X^\top X + \lambda I)^{-1} w^*$.
+
+(c) Let $M = X^\top X + \lambda I$, so $w^* = M^{-1} X^\top y$, and $dM = I\, d\lambda$.
+Using $d(M^{-1}) = -M^{-1} (dM) M^{-1}$ from problem 1, $dw^* = -M^{-1} M^{-1} X^\top y\, d\lambda = -M^{-1} w^*\, d\lambda$, which agrees.
+
+(d) Let $V(w)$ be the loss on a validation set.
+By the chain rule, $\frac{d}{d\lambda} V(w^*(\lambda)) = \nabla V(w^*)^\top \frac{dw^*}{d\lambda} = -\nabla V(w^*)^\top M^{-1} w^*$, which costs one extra linear solve.
+Take gradient steps on $\log \lambda$ (so that $\lambda$ stays positive and steps are scale-free), re-solving for $w^*$ each time.
+For ridge regression you could also just try many $\lambda$ values; the method pays off when there are many hyperparameters, for example one regularization strength per feature.
+
+## Problem 11
+
+(a) The forward pass computes $u = \sum_i x_i^2 = 0$ and $s = \sqrt{u} = 0$.
+Backward: $\bar{u} = \bar{s} \cdot \frac{1}{2\sqrt{u}} = \frac{1}{0} = \infty$.
+Then $\bar{x}_i = \bar{u} \cdot 2 x_i = \infty \cdot 0 = \mathrm{nan}$.
+The true function $\lVert x \rVert$ is not differentiable at 0, and the chain rule, applied mechanically, multiplies an infinite derivative by a zero one.
+
+(b) `torch.linalg.norm` has its own backward rule, $x / \lVert x \rVert$, written to return 0 when $\lVert x \rVert = 0$.
+Zero is a valid choice in the sense of convex analysis: the norm is convex, and its **subgradients** at 0 are all vectors of norm at most 1, which include 0.
+It is also the natural choice for optimization, since 0 is the minimum.
+
+(c) Use `torch.sqrt((x**2).sum() + eps)` with a small `eps` such as `1e-12`, which changes the value negligibly and makes the derivative finite everywhere.
+Alternatively, use `torch.linalg.norm`, or the "double `where`" pattern: replace the input of `sqrt` with a safe value where it would be 0, and select the output with a second `torch.where`, so that the infinite branch is never evaluated.
+(A single `where` on the output is not enough: the backward pass multiplies the unselected branch's gradient by 0, and $0 \cdot \infty$ is still `nan`.)
