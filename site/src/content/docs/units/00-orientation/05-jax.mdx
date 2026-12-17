@@ -1,0 +1,459 @@
+---
+title: JAX fundamentals
+description: Pure functions and function transformations - explicit random keys, grad, tracing and jaxprs, jit, vmap, control flow under tracing, pytrees, and how JAX compares with PyTorch.
+sidebar:
+  label: 00.05 JAX fundamentals
+lesson:
+  id: '00.05'
+  hours: 8
+  accurateAsOf: '2026-12-17'
+  prereqs:
+    hard: ['00.04']
+  subskills:
+    - Pure functions and why JAX's transformations require them
+    - Explicit PRNG keys (split, fold_in, never reuse)
+    - grad, value_and_grad, and differentiating with respect to pytrees
+    - Tracing, jaxprs, and what can and cannot depend on traced values
+    - jit (compilation, fusion, recompilation, static arguments, async dispatch)
+    - vmap and composing transformations (per-example gradients)
+    - Control flow under tracing (jnp.where and its NaN-gradient trap, lax.cond, lax.scan)
+    - JAX versus PyTorch design trade-offs
+---
+
+import TutorCheckpoint from '../../../../components/TutorCheckpoint.astro';
+import Lab from '../../../../components/Lab.astro';
+
+## Why this matters
+
+JAX is the second major deep learning framework.
+Google DeepMind's models are trained with it, much of the reinforcement learning research you will meet in Units 11 to 15 runs on it (including environments that run entirely on the accelerator, thousands of copies at once), and it is the natural way to use the free TPUs on Kaggle.
+
+It is also worth learning for a deeper reason.
+PyTorch and JAX compute the same gradients, but they are built on different ideas.
+PyTorch records what your program **did** (a tape of operations) and replays it backwards.
+JAX takes your **function** and transforms it into another function: its gradient, a compiled version, or a batched version.
+Seeing the second design makes the first one clearer, and the idea of transforming programs comes back in Unit 8 (compilers) and Unit 9 (distributed training).
+
+**Buzzword decoder.**
+
+- **Pure function:** a function whose output depends only on its inputs, and which has no side effects (no printing, no mutating global state, no hidden random number generator).
+- **Function transformation:** a function that takes a function and returns a new function, such as `jax.grad(f)`.
+- **Tracing:** running a function with placeholder inputs that record operations instead of computing values.
+- **jaxpr:** JAX's intermediate representation, the list of primitive operations a trace produces.
+- **XLA:** the compiler that JAX (and TensorFlow) uses to turn traced programs into fast code for CPUs, GPUs, and TPUs.
+- **JIT (just-in-time) compilation:** compiling a function the first time it is called with given input shapes, rather than ahead of time.
+- **PRNG key:** an explicit value that determines a sequence of pseudorandom numbers.
+- **Pytree:** any nested structure of lists, tuples, and dicts with arrays at the leaves.
+
+## 1. NumPy with a few changes
+
+`jax.numpy` mirrors NumPy's API: `jnp.sum`, `jnp.einsum`, broadcasting, and indexing all behave as you know them.
+The differences:
+
+**Arrays are immutable.**
+`x[0] = 5` raises an error.
+Instead, `x.at[0].set(5)` returns a new array.
+Inside compiled code the compiler usually turns this into an in-place update, so it is not as wasteful as it looks.
+
+**The default float type is `float32`**, as in PyTorch; 64-bit types are disabled unless you turn them on.
+
+**Execution is asynchronous**, as on a GPU in PyTorch, and this is true on every device, including the CPU.
+On the laptop used for this course, `y @ y` for a 2000-by-2000 matrix returned to Python after 11 ms, but the result was ready only after another 140 ms.
+To time JAX code, call `.block_until_ready()` on the result.
+
+## 2. Pure functions
+
+JAX's transformations work by **tracing** your function (section 5): calling it once with placeholder inputs and recording the array operations it performs.
+Anything else the function does is not recorded.
+
+```python
+@jax.jit
+def f(x):
+    print("called with", x)    # a side effect
+    return x * 2
+
+f(1.0)   # prints: called with JitTracer(~float32[])
+f(2.0)   # prints nothing!
+```
+
+The `print` ran once, during tracing, and printed a placeholder (a **tracer**) rather than a number.
+The second call reused the compiled code, which contains only the multiplication.
+The same thing happens to any side effect: appending to a global list, incrementing a counter, or reading a global variable that later changes (its value at tracing time gets baked in as a constant).
+
+So JAX asks you to write **pure functions**: everything a function depends on comes in through its arguments, and everything it produces goes out through its return value.
+Model parameters, optimizer state, and random keys are all passed in and returned explicitly.
+This feels verbose at first, and it is the price of the transformations.
+(To print values inside compiled code, use `jax.debug.print`.)
+
+## 3. Randomness with explicit keys
+
+NumPy's `Generator` and PyTorch's global seed hold hidden state that changes every time you draw a number.
+That is a side effect, so JAX does not allow it.
+Instead, a **key** fully determines the random numbers drawn from it:
+
+```python
+key = jax.random.key(0)
+jax.random.normal(key)    # 1.6226422
+jax.random.normal(key)    # 1.6226422 again: same key, same number
+```
+
+To get new randomness, **split** a key into fresh, independent keys, and use each one exactly once:
+
+```python
+key, k_init, k_dropout = jax.random.split(key, 3)
+params = init(k_init)
+y = dropout(k_dropout, x)
+```
+
+The common pattern is to keep one "main" key, split off a subkey whenever you need randomness, and carry the remaining main key forward.
+`jax.random.fold_in(key, i)` derives a key from an integer, which is handy for giving step $i$ or worker $i$ its own randomness.
+
+Reusing a key is a silent bug, and it can be worse than it sounds.
+Drawing two arrays of different shapes from the same key does not give unrelated numbers:
+
+```python
+k = jax.random.key(0)
+jax.random.uniform(k, (5, 5))[0]   # [0.9477 0.9786 0.3323 0.4687 0.5699]
+jax.random.uniform(k, (5,))        # [0.9477 0.9786 0.3323 0.4687 0.5699]
+```
+
+Initializing a weight matrix and its bias from the same key makes the bias identical to the first row of the weights.
+The lab tests for exactly this.
+
+Explicit keys have real benefits beyond purity.
+Results are reproducible by construction, and because a key can be split into independent streams without any coordination, randomness works naturally in parallel code (thousands of environments, or many devices), where a shared global generator would be a bottleneck or a source of nondeterminism.
+Under the hood, JAX's default generator (Threefry) is a counter-based design: the random bits are a hash of the key and a counter, so splitting is just hashing.
+
+## 4. grad
+
+`jax.grad(f)` returns a **new function** that computes the gradient of `f` with respect to its first argument:
+
+```python
+def loss(w, x, y):
+    return jnp.mean((x @ w - y) ** 2)
+
+grad_loss = jax.grad(loss)          # a function
+g = grad_loss(w, x, y)              # same shape as w
+```
+
+There is no `.backward()`, no `.grad` attribute, and nothing to zero, because nothing accumulates: `grad_loss` is an ordinary function that returns the gradient.
+Variants:
+
+- `jax.grad(f, argnums=(0, 1))` differentiates with respect to several arguments.
+- `jax.value_and_grad(f)` returns the loss and its gradient together, which is what a training step needs.
+- `has_aux=True` lets `f` return `(loss, extra)`, where `extra` (accuracy, say) is passed through without being differentiated.
+- `jax.grad(jax.grad(f))` is the second derivative. Transformations compose.
+
+The argument being differentiated does not have to be a single array.
+If `params` is a list of dicts of arrays, `jax.grad(loss)(params, x, y)` returns a list of dicts of gradients with the same structure.
+These nested structures are called pytrees (section 9).
+
+## 5. Tracing and jaxprs
+
+How can `jax.grad` produce a gradient function from Python code it cannot read?
+It **traces**: it calls your function with **tracers**, placeholder objects that know only a shape and dtype, and records every `jnp` operation applied to them.
+`jax.make_jaxpr` shows the recording:
+
+```python
+def f(x, w):
+    return jnp.tanh(x @ w).sum()
+
+jax.make_jaxpr(f)(jnp.ones((2, 3)), jnp.ones((3, 4)))
+```
+
+```text
+{ lambda ; a:f32[2,3] b:f32[3,4]. let
+    c:f32[2,4] = dot_general[dimension_numbers=(([1], [0]), ([], []))] a b
+    d:f32[2,4] = tanh c
+    e:f32[] = reduce_sum[axes=(0, 1)] d
+  in (e,) }
+```
+
+(The output is slightly abbreviated: real jaxprs carry a few more annotations on each operation.)
+This **jaxpr** is a small, explicit program: inputs with shapes, a list of primitive operations, and outputs.
+(`dot_general` is JAX's general contraction, an einsum in disguise.)
+Transformations are functions from jaxprs to jaxprs.
+`jax.make_jaxpr(jax.grad(f, argnums=1))` shows the gradient program: the forward operations, then `1 - tanh^2` (the derivative of `tanh`), then a matrix product with `x` transposed, exactly the chain rule you would apply by hand.
+
+Tracing explains every rule JAX imposes.
+
+**Python control flow cannot depend on traced values.**
+During tracing, `x` has a shape but no value, so `if x > 0:` cannot be decided:
+
+```python
+@jax.jit
+def g(x):
+    if x > 0:          # TracerBoolConversionError
+        return x
+    return -x
+```
+
+Section 8 shows the alternatives.
+Control flow that depends only on **shapes** or on ordinary Python values is fine, because those are known during tracing.
+
+**Python loops are unrolled.**
+A `for` loop over `range(3)` runs three times during tracing, so the jaxpr contains three copies of the body.
+That is fine for a handful of layers and terrible for a 1000-step loop, which produces a 1000-step program that takes a long time to compile.
+`lax.scan` (section 8) keeps one copy of the body.
+
+**Traces are reused by shape and dtype.**
+A jitted function is traced and compiled once for each new combination of input shapes and dtypes.
+Calling a jitted function on arrays of shapes 3, 3, 4, 5, 5 traces it three times.
+If your batch shapes vary (say, variable-length sequences), every new shape triggers a recompile, which is why JAX code usually pads inputs to a few fixed sizes.
+
+**Static arguments.**
+Arguments marked static (`jax.jit(f, static_argnums=1)`) are treated as ordinary Python values during tracing, so they can control Python logic, but every new value triggers a recompile.
+Use them for things like a number of layers or a flag, never for data.
+
+## 6. jit
+
+`jax.jit(f)` traces `f`, hands the jaxpr to the **XLA** compiler, and caches the compiled program.
+XLA sees the whole function at once, so it can do what NumPy cannot: **fuse** chains of elementwise operations into a single loop that reads each input once and writes each output once (the operator fusion from lesson 00.02, problem 11), and eliminate the Python and dispatch overhead between operations.
+
+On the laptop used for this course, `lambda x: jnp.sin(jnp.cos(x)) * x + x**2` on 1000 elements took 1.27 ms per call without `jit` (five separate operations, each dispatched from Python) and 40 µs with it, about 30 times faster.
+The first call paid about 0.1 s to trace and compile.
+
+Usually you jit the largest unit of work that runs repeatedly: the whole training step (forward pass, gradient, and optimizer update), not individual layers.
+Do not jit code that runs once, or code that you are still debugging with `print`.
+
+## 7. vmap
+
+`jax.vmap(f)` turns a function written for **one** example into a function that works on a **batch**, without loops:
+
+```python
+def predict_one(params, x):          # x has shape (d,)
+    return mlp(params, x)
+
+predict_batch = jax.vmap(predict_one, in_axes=(None, 0))   # x now has shape (N, d)
+```
+
+`in_axes` says which axis of each argument to map over: `None` for `params` (shared by every example) and `0` for `x`.
+`vmap` is not a loop in disguise.
+It transforms the traced program: each primitive has a **batching rule** that says how to apply it to a whole batch (a matrix-vector product becomes a matrix-matrix product, for example), so the result runs as efficiently as if you had written the batched version by hand.
+
+The payoff comes from composing transformations.
+The gradient of the loss **on each example separately**, which differentially private training and several data-attribution methods need, is one line:
+
+```python
+per_example_grads = jax.vmap(jax.grad(loss), in_axes=(None, 0, 0))(params, x, y)
+```
+
+In PyTorch this used to require tricks; JAX gets it from composing `vmap` with `grad`.
+You will use this in the lab.
+
+## 8. Control flow under tracing
+
+When a computation needs to branch or loop on data values, use one of these.
+
+**`jnp.where(cond, a, b)`** computes both `a` and `b` everywhere and picks elementwise.
+It works with `jit`, `vmap`, and `grad`, and it is the right tool for elementwise conditions such as a piecewise function.
+
+It has one trap.
+Because both branches are computed, a branch that is invalid where it is not selected can still poison the gradient:
+
+```python
+f = lambda x: jnp.where(x > 0, jnp.sqrt(x), 0.0)
+jax.grad(f)(-1.0)    # nan
+```
+
+The forward value at $-1$ is 0, as intended.
+But the backward pass computes the derivative of both branches and multiplies the unselected one by zero, and the derivative of $\sqrt{x}$ at $-1$ is `nan`, and $0 \times \text{nan} = \text{nan}$.
+The fix is the "double where": make the dangerous branch's input safe first.
+
+```python
+def f(x):
+    safe_x = jnp.where(x > 0, x, 1.0)       # sqrt never sees a negative number
+    return jnp.where(x > 0, jnp.sqrt(safe_x), 0.0)
+```
+
+PyTorch's `torch.where` has the same trap, for the same reason.
+
+**`jax.lax.cond(pred, true_fn, false_fn, *args)`** runs only one branch, chosen by a scalar predicate at run time.
+Under `vmap`, it becomes a `where`, since different examples may need different branches.
+
+**`jax.lax.scan(step, init, xs)`** is the loop for sequential computations.
+It calls `step(carry, x)` for each row `x` of `xs`, threading the `carry` from one step to the next and stacking the per-step outputs:
+
+```python
+def cumsum(xs):
+    def step(total, x):
+        total = total + x
+        return total, total          # (new carry, output for this step)
+    final, outputs = jax.lax.scan(step, 0.0, xs)
+    return outputs
+
+cumsum(jnp.arange(4.0))             # [0. 1. 3. 6.]
+```
+
+The body appears once in the compiled program regardless of the number of steps.
+Recurrent networks, training loops, and environment rollouts in JAX-based RL are all written with `scan`.
+`lax.fori_loop` and `lax.while_loop` cover loops that do not stack outputs.
+
+## 9. Pytrees
+
+A **pytree** is any nested combination of lists, tuples, dicts (and a few other containers) with arrays at the leaves.
+JAX treats model parameters, gradients, and optimizer states as pytrees, so they need no special classes:
+
+```python
+params = [{"w": w1, "b": b1}, {"w": w2, "b": b2}]
+
+jax.tree.leaves(params)                                  # [b1, w1, b2, w2]
+jax.tree.map(lambda p, g: p - lr * g, params, grads)     # one SGD step
+jax.tree.map(jnp.zeros_like, params)                     # zeros with the same structure
+```
+
+`jax.tree.map(f, t1, t2)` applies `f` leaf by leaf to trees with the same structure.
+An optimizer is then just a pure function from `(params, grads, state)` to `(new_params, new_state)`.
+In the lab you write Adam this way in about ten lines.
+The Optax library provides a large collection of optimizers built on this pattern, and Flax provides `nn.Module`-like conveniences on top of pytrees; neither is needed in this course's labs.
+
+## 10. JAX versus PyTorch
+
+| | PyTorch | JAX |
+|---|---|---|
+| Parameters | Owned by `nn.Module` objects | Plain pytrees passed to functions |
+| Gradients | Tape recorded while running; `.backward()` fills `.grad` | `grad` transforms a function into its gradient function |
+| Randomness | Global and per-generator hidden state | Explicit keys, split and passed around |
+| Execution | Eager by default; `torch.compile` for compilation | Eager by default; `jit` compiles the whole function with XLA |
+| Batching | Write batched code by hand | Write per-example code, `vmap` it |
+| Control flow | Any Python | Python on static values; `where`, `cond`, `scan` on traced values |
+| Debugging | Print and step through anything | Easy outside `jit`, harder inside |
+| Ecosystem | Most research code and open models | Google DeepMind, TPU users, much of RL research |
+
+Neither is strictly better.
+PyTorch is easier to debug and has the larger ecosystem; JAX's transformations make some things (per-example gradients, vectorized environments, large-scale sharding) much simpler.
+This course uses PyTorch by default and JAX where its design pays off, especially in the RL units.
+
+## Summary
+
+- JAX transforms **pure** functions. Side effects run once, at tracing time; state comes in through arguments and goes out through return values.
+- Randomness uses explicit keys: split them, and use each key exactly once.
+- `grad(f)` is a function that returns the gradient; nothing accumulates. Transformations compose.
+- Tracing records operations on shape-and-dtype placeholders into a jaxpr. Python control flow on traced values fails, Python loops unroll, and each new input shape recompiles.
+- `jit` compiles with XLA, fusing operations and removing per-operation overhead. Execution is asynchronous; use `block_until_ready` when timing.
+- `vmap` batches a per-example function using batching rules, so `vmap(grad(loss))` gives per-example gradients.
+- Use `jnp.where` (with the double-where trick when a branch can produce `nan`), `lax.cond`, and `lax.scan` for data-dependent control flow.
+- Parameters, gradients, and optimizer states are pytrees, manipulated with `jax.tree.map`.
+
+## Readings
+
+- **Required:** JAX documentation, ["Key concepts"](https://docs.jax.dev/en/latest/key-concepts.html), and the tutorials on [jit](https://docs.jax.dev/en/latest/jit-compilation.html), [automatic vectorization](https://docs.jax.dev/en/latest/automatic-vectorization.html), and [automatic differentiation](https://docs.jax.dev/en/latest/automatic-differentiation.html), about 1.5 hours total.
+- **Required:** ["Common gotchas in JAX"](https://docs.jax.dev/en/latest/notebooks/Common_Gotchas_in_JAX.html), about 30 minutes. Most JAX bugs are on this page.
+- **Optional:** JAX documentation, ["Pseudorandom numbers"](https://docs.jax.dev/en/latest/random-numbers.html) and ["Pytrees"](https://docs.jax.dev/en/latest/pytrees.html).
+- **Optional:** Kingma and Ba, ["Adam: A Method for Stochastic Optimization"](https://arxiv.org/abs/1412.6980) (2015), Algorithm 1, which you implement in the lab.
+
+## Tutor checkpoint
+
+<TutorCheckpoint />
+
+## Problem set
+
+Write your answers in `workspace/problems/00.05.md`.
+[Solutions](/units/00-orientation/05-jax-solutions/) are on a separate page.
+
+**Problem 1 (predict the output).**
+What does each snippet print, and why?
+
+(a)
+```python
+@jax.jit
+def f(x):
+    print("tracing")
+    return x + 1
+f(jnp.ones(3)); f(jnp.zeros(3)); f(jnp.ones(4)); f(jnp.ones(3, dtype=jnp.int32))
+```
+
+(b)
+```python
+counter = 0
+@jax.jit
+def g(x):
+    global counter
+    counter += 1
+    return x * counter
+print(g(1.0), g(1.0), counter)
+```
+
+(c)
+```python
+scale = 2.0
+h = jax.jit(lambda x: x * scale)
+print(h(1.0)); scale = 3.0; print(h(1.0))
+```
+
+**Problem 2 (keys).**
+(a) What is wrong with this initialization, and what will you observe?
+```python
+key = jax.random.key(0)
+w1 = jax.random.normal(key, (784, 256))
+w2 = jax.random.normal(key, (256, 10))
+```
+(b) A training loop does `dropout(key, x, 0.1)` with the same `key` at every step. What happens to training?
+(c) Rewrite (a) and a training loop that uses a different dropout mask at every step, with correct key handling.
+
+**Problem 3 (tracing rules).**
+For each function, say whether `jax.jit(f)` works when called on a float array `x` of shape `(5,)`; if not, explain why and fix it.
+(a) `def f(x): return x if x.shape[0] > 3 else -x`
+(b) `def f(x): return x if x.sum() > 0 else -x`
+(c) `def f(x, n): return sum(x**i for i in range(n))`, called as `f(x, 3)`
+(d) `def f(x): return x[x > 0].sum()`
+
+**Problem 4 (the where trap).**
+(a) Explain precisely why `jax.grad(lambda x: jnp.where(x > 0, jnp.log(x), 0.0))(0.0)` is `nan`, tracing the backward pass.
+(b) Fix it with the double-where trick.
+(c) Does the same problem occur in the forward pass? Why or why not?
+
+**Problem 5 (vmap shapes).**
+Let `f(a, b) = a @ b` with `a` of shape `(3, 4)` and `b` of shape `(4,)`.
+Give the output shape of each, or say why it fails:
+(a) `jax.vmap(f, in_axes=(None, 0))(a, B)` with `B` of shape `(10, 4)`
+(b) `jax.vmap(f, in_axes=(0, None))(A, b)` with `A` of shape `(10, 3, 4)`
+(c) `jax.vmap(f, in_axes=(0, 0))(A, B)` with `A` of shape `(10, 3, 4)` and `B` of shape `(7, 4)`
+(d) `jax.vmap(jax.vmap(f, in_axes=(None, 0)), in_axes=(0, None))(A, B)` with `A` of shape `(10, 3, 4)` and `B` of shape `(7, 4)`
+
+**Problem 6 (per-example gradient cost).**
+For a linear model $f(x) = w^\top x$ with squared loss, write the per-example gradient in closed form.
+Then explain why computing all $N$ per-example gradients with `vmap(grad(...))` costs about the same FLOPs as one ordinary batch gradient, but needs $N$ times more memory for the result.
+
+**Problem 7 (scan).**
+(a) Write the exponential moving average $m_t = \beta m_{t-1} + (1 - \beta) x_t$ over a sequence `xs` with `lax.scan`, returning all $m_t$.
+(b) What would `jax.make_jaxpr` show for a version written with a Python `for` loop over 1000 steps, and why does that matter?
+
+**Problem 8 (Adam's bias correction).**
+Adam's first moment estimate starts at $m_0 = 0$ and updates $m_t = \beta_1 m_{t-1} + (1 - \beta_1) g_t$.
+(a) Show that if every gradient equals the same value $g$, then $m_t = (1 - \beta_1^t) g$.
+(b) Explain why Adam divides by $1 - \beta_1^t$, and what would go wrong in the first steps without it, for $\beta_2 = 0.999$ in particular.
+
+**Problem 9 (design comparison).**
+For each task, say whether you would rather use PyTorch or JAX, and why, in two or three sentences:
+(a) fine-tuning a popular open-weights language model from the Hugging Face hub;
+(b) training 4096 copies of a small reinforcement learning environment in parallel on one GPU;
+(c) debugging a new model architecture whose shapes keep coming out wrong;
+(d) computing per-example gradient norms for every example in a dataset.
+
+## Lab
+
+<Lab dir="00.05-jax" compute="Laptop CPU" hours={4} />
+
+You will write dropout with explicit keys, MLP parameters as a pytree, a jittable SGD step, per-example gradients and DP-style clipping with `vmap`, a piecewise function and a recurrent network that work under tracing, and Adam as a pure function (checked against `torch.optim.Adam`), then train on the spirals from lab 00.04.
+
+## Rabbit holes
+
+- **Autodidax.**
+  The JAX team's ["Autodidax: JAX core from scratch"](https://docs.jax.dev/en/latest/autodidax.html) builds a working miniature of JAX, including tracing, jaxprs, `jvp`, `vmap`, `grad`, and `jit`, in a single notebook.
+  It is long and excellent, and best attempted after Unit 4.
+- **Forward mode.**
+  `jax.jvp` computes Jacobian-vector products in a single forward pass, and `jax.grad` is built from `jvp` plus a transposition step.
+  Why can reverse mode be derived from forward mode by "transposing" the linear parts of a program?
+- **Everything on the accelerator.**
+  [PureJaxRL](https://github.com/luchris429/purejaxrl) runs the environment, the agent, and the training loop inside one `jit`, vectorized with `vmap`, and reports speedups of over 1000 times compared with typical RL code.
+  Unit 12 returns to this.
+
+## External resources
+
+All free:
+
+- [JAX documentation](https://docs.jax.dev/en/latest/): the tutorials are among the best of any library; work through the "Getting started" sequence.
+- [How to Scale Your Model](https://jax-ml.github.io/scaling-book/) (Google DeepMind): a free online book on TPUs, sharding, and the cost of training and serving transformers, written with JAX. Read the first chapters now for intuition, and the rest in Unit 9.
+- [Optax documentation](https://optax.readthedocs.io/): optimizers as composable pure functions, for when you want more than the Adam you write in the lab.
+- [Abadi et al., "Deep Learning with Differential Privacy"](https://arxiv.org/abs/1607.00133) (2016): the DP-SGD paper; section 3.1 is the clipping you implement in the lab.

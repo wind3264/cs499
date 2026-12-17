@@ -1,0 +1,179 @@
+---
+title: 'Solutions: JAX fundamentals'
+description: Worked solutions to the lesson 00.05 problem set.
+sidebar:
+  hidden: true
+---
+
+Solutions to the [lesson 00.05](/units/00-orientation/05-jax/) problem set.
+Try each problem seriously before reading its solution; the point is the reasoning, not the answer.
+
+## Problem 1
+
+(a) `tracing` is printed **three** times.
+The first call traces for float32 arrays of shape `(3,)`.
+The second call has the same shape and dtype, so it reuses the compiled code (the values do not matter).
+The third call has a new shape, `(4,)`, and the fourth a new dtype, `int32`; each triggers a new trace.
+
+(b) It prints `1.0 1.0 1`.
+The first call traces `g`, which runs the Python body once: `counter` becomes 1, and the traced program computes `x * 1`.
+The second call reuses the compiled program, which contains only the multiplication by the constant 1, so the Python body (and the increment) never runs again.
+
+(c) It prints `2.0` twice.
+`scale` is read during tracing and baked into the compiled program as the constant 2.0.
+Changing the Python variable later does not change the compiled program, and the second call (same shape and dtype) reuses it.
+If a value can change, pass it as an argument.
+
+## Problem 2
+
+(a) Both arrays are drawn from the same key.
+In JAX this does not just give "correlated" numbers: the draws come from the same stream, so `w2` is exactly the first 2560 entries of `w1` (flattened), reshaped.
+The model still trains, so nothing points at the bug, but the second layer's initialization is a copy of part of the first layer's.
+
+(b) The same key gives the same mask at every step, so the same units are dropped every time.
+Those units never contribute to the output and never receive a gradient, so the network is effectively a fixed, smaller sub-network with its activations scaled up.
+The regularization that dropout is supposed to provide, from training a different random sub-network at every step, is gone.
+
+(c)
+
+```python
+key = jax.random.key(0)
+key, k1, k2 = jax.random.split(key, 3)
+w1 = jax.random.normal(k1, (784, 256))
+w2 = jax.random.normal(k2, (256, 10))
+
+for step in range(num_steps):
+    key, k_drop = jax.random.split(key)   # a fresh key every step
+    params, loss = train_step(params, batch, k_drop)
+```
+
+Alternatively, `k_drop = jax.random.fold_in(base_key, step)` derives a different key from the step number, which has the nice property that step $s$ always gets the same randomness, even after resuming from a checkpoint.
+
+## Problem 3
+
+(a) **Works.** `x.shape[0]` is known during tracing (shapes are static), so the Python `if` is decided at trace time and only one branch is recorded.
+
+(b) **Fails** with a `TracerBoolConversionError`: `x.sum() > 0` depends on the values, which do not exist during tracing.
+Fix: `jnp.where(x.sum() > 0, x, -x)`, or `jax.lax.cond(x.sum() > 0, lambda x: x, lambda x: -x, x)`.
+
+(c) **Fails** when `n` is traced: `range(n)` needs a concrete Python integer, giving a `TracerIntegerConversionError`.
+Fix: mark it static, `jax.jit(f, static_argnums=1)`.
+Then `n = 3` is an ordinary Python integer during tracing, the loop unrolls into three terms, and each new value of `n` compiles a new version.
+
+(d) **Fails** with a `NonConcreteBooleanIndexError`.
+The result of `x[x > 0]` has a length that depends on the values, and compiled programs must have shapes known at compile time.
+Fix: keep the shape fixed and zero out the unwanted entries: `jnp.where(x > 0, x, 0.0).sum()`, or `jnp.sum(x, where=x > 0)`.
+
+## Problem 4
+
+(a) `jnp.where(c, a, b)` passes the incoming gradient to `a` where `c` is true and to `b` where it is false; the other branch receives a gradient of exactly 0.
+At $x = 0$ the condition is false, so the `log` branch receives a gradient of 0.
+The backward pass of `log` multiplies its incoming gradient by $1/x = 1/0 = \infty$.
+So the gradient flowing back to $x$ through the `log` branch is $0 \cdot \infty = \text{nan}$, and adding the other branch's contribution does not help, because $\text{nan} + \text{anything} = \text{nan}$.
+
+(b)
+
+```python
+def f(x):
+    safe_x = jnp.where(x > 0, x, 1.0)
+    return jnp.where(x > 0, jnp.log(safe_x), 0.0)
+```
+
+Where $x \le 0$, the `log` now sees 1.0, whose derivative is the finite value 1, and $0 \cdot 1 = 0$.
+Where $x > 0$, `safe_x` equals `x`, so nothing changes.
+The inner `where` also passes gradient only to its selected branch, and the constant 1.0 has no gradient to pass, so it introduces no new problems.
+
+(c) No.
+The forward pass computes `log(0) = -inf` in the unselected branch, but `where` discards it and returns 0.
+Values that are not selected never reach the output.
+Only the backward pass multiplies by them, which is where $0 \cdot \infty$ appears.
+
+## Problem 5
+
+(a) Each mapped call computes `a @ B[i]`, of shape `(3,)`, and `vmap` stacks 10 of them: `(10, 3)`.
+
+(b) Each call computes `A[i] @ b`, of shape `(3,)`: `(10, 3)`.
+
+(c) **Error.** Both arguments are mapped over axis 0, but their sizes are 10 and 7.
+`vmap` requires every mapped axis to have the same size.
+
+(d) The inner `vmap` maps over the rows of `B` with `a` fixed, giving a function from `(a, B)` to shape `(7, 3)`.
+The outer `vmap` maps that over the first axis of `A`: `(10, 7, 3)`.
+Nested `vmap`s produce all combinations, like an outer product.
+
+## Problem 6
+
+For $\ell_i(w) = (w^\top x_i - y_i)^2$, the per-example gradient is
+
+$$
+\nabla_w \ell_i = 2\,(w^\top x_i - y_i)\, x_i .
+$$
+
+The ordinary batch gradient of the mean loss is the average of these, $\frac{2}{N} X^\top r$, where $r = Xw - y$.
+
+Both need the residuals $r$ ($O(Nd)$ FLOPs).
+The batch gradient then computes $X^\top r$, another $O(Nd)$.
+The per-example gradients scale each row $x_i$ by $2 r_i$, also $O(Nd)$.
+So the arithmetic is the same order; the batch gradient just adds the $N$ scaled rows together, while the per-example version keeps them separate.
+
+The difference is the size of the result: the batch gradient has $d$ numbers, while the per-example gradients have $N \cdot d$.
+The same holds for a linear layer in a network, where each example's weight gradient is an outer product $\delta_i x_i^\top$ and the batch gradient is their sum $\Delta^\top X$.
+Same FLOPs, $N$ times the memory.
+That is why per-example methods usually process the batch in chunks, or compute per-example **norms** without ever storing the full per-example gradients.
+
+## Problem 7
+
+(a)
+
+```python
+def ema(xs, beta):
+    def step(m, x):
+        m = beta * m + (1 - beta) * x
+        return m, m
+    _, ms = jax.lax.scan(step, 0.0, xs)
+    return ms
+```
+
+(b) A Python loop is unrolled during tracing, so the jaxpr would contain 1000 copies of the two multiplications and the addition: about 3000 operations instead of 3.
+Compile time and the size of the compiled program grow with the number of steps, and a training loop or long sequence written this way can take minutes to compile, or more.
+`scan` records the body once and compiles it into a real loop.
+
+## Problem 8
+
+(a) By induction on $t$.
+For $t = 0$: $m_0 = 0 = (1 - \beta_1^0)\, g$.
+If $m_{t-1} = (1 - \beta_1^{t-1})\, g$, then
+
+$$
+m_t = \beta_1 (1 - \beta_1^{t-1})\, g + (1 - \beta_1)\, g = (\beta_1 - \beta_1^t + 1 - \beta_1)\, g = (1 - \beta_1^t)\, g .
+$$
+
+(b) Because the averages start at zero, $m_t$ underestimates the typical gradient by the factor $1 - \beta_1^t$, and $v_t$ underestimates the typical squared gradient by $1 - \beta_2^t$.
+Dividing by these factors removes the bias.
+
+Without the correction, the step is proportional to $m_t / \sqrt{v_t}$, which for a constant gradient is
+
+$$
+\frac{(1 - \beta_1^t)\, g}{\sqrt{1 - \beta_2^t}\, |g|} .
+$$
+
+With $\beta_2 = 0.999$, the denominator's bias is much larger and lasts much longer than the numerator's.
+At $t = 1$ the ratio is $0.1 / \sqrt{0.001} \approx 3.2$; it peaks around 6.6 near $t = 12$, is still 3.2 at $t = 100$, and only approaches 1 after several thousand steps.
+So an uncorrected Adam takes steps up to six or seven times larger than intended right at the start of training, when the model is most fragile, which can destabilize it.
+
+## Problem 9
+
+These are judgment calls; the reasoning matters more than the choice.
+
+(a) **PyTorch.** Most open-weights models and the Hugging Face ecosystem (model code, fine-tuning libraries, quantization tools) are PyTorch-first.
+Using JAX would mean converting the model and losing that tooling.
+
+(b) **JAX.** If the environment is written in JAX, `vmap` runs thousands of copies in one compiled program, and the whole rollout and training loop can live in one `jit` with `lax.scan`, with no data moving between CPU and GPU.
+This is the approach of PureJaxRL and of the JAX-based environment libraries you will meet in Unit 12.
+
+(c) **PyTorch**, or JAX without `jit`.
+Eager execution lets you print shapes and step through with a debugger anywhere; inside `jit`, you only see tracers.
+(JAX outside `jit` is also eager, so the gap is smaller than it seems, but PyTorch is friendlier for this.)
+
+(d) **JAX** makes it a one-liner: `jax.vmap(jax.grad(loss), in_axes=(None, 0, 0))`, followed by a norm per example.
+PyTorch can now do the same with `torch.func.vmap` and `torch.func.grad`, which were modeled on JAX, so this one is closer than it used to be.
