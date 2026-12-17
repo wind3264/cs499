@@ -1,0 +1,88 @@
+---
+title: 'Solutions: Clustering, mixtures, and EM'
+description: Worked solutions to the lesson 03.05 problem set.
+sidebar:
+  hidden: true
+---
+
+Solutions to the [lesson 03.05](/units/03-classical-ml/05-clustering-em/) problem set.
+Try each problem seriously before reading its solution; the point is the reasoning, not the answer.
+
+## Problem 1
+
+**Assignment step.** Each term $\lVert x_i - \mu_{c_i} \rVert^2$ depends only on $c_i$, and choosing the nearest center minimizes it, so $J$ cannot increase.
+
+**Update step.** For fixed assignments, $J$ splits into one sum per cluster, and $\sum_{i \in C_j}\lVert x_i - \mu \rVert^2$ is minimized at the cluster mean, since its gradient $-2\sum_{i \in C_j}(x_i - \mu)$ vanishes there and the function is convex. So $J$ cannot increase.
+
+**Termination.** Break ties in favor of a point's current center, so a point changes cluster only when another center is strictly closer.
+Then every iteration that changes the assignment strictly decreases $J$.
+After each update step, $J$ is a function of the assignment alone (the centers are the means of the assigned points), so no assignment can occur twice.
+There are at most $k^n$ assignments, so the algorithm stops after finitely many iterations.
+
+The bound $k^n$ is astronomically large, and constructions are known (Vattani, 2011) on which Lloyd's algorithm takes exponentially many iterations even in the plane; in practice it converges in tens of iterations.
+
+## Problem 2
+
+With weights $1/k$ and covariances $\sigma^2 I$,
+
+$$
+r_{ij} = \frac{\exp(-\lVert x_i - \mu_j \rVert^2/2\sigma^2)}{\sum_l \exp(-\lVert x_i - \mu_l \rVert^2/2\sigma^2)}.
+$$
+
+Divide the numerator and denominator by the term for the nearest mean $j^*$: every other term becomes $\exp\big(-(\lVert x_i - \mu_l \rVert^2 - \lVert x_i - \mu_{j^*} \rVert^2)/2\sigma^2\big)$, whose exponent is a negative constant divided by $\sigma^2$ (no ties), so it tends to 0.
+Hence $r_{ij} \to \mathbf{1}\{j = j^*\}$.
+The mean update $\mu_j = \sum_i r_{ij}x_i/\sum_i r_{ij}$ then becomes the average of the points assigned to $j$: the k-means update.
+
+## Problem 3
+
+Using $p(x, z \mid \theta) = p(z \mid x, \theta)\,p(x \mid \theta)$,
+
+$$
+\begin{aligned}
+\text{ELBO}(q, \theta) &= \sum_z q(z)\log\frac{p(z \mid x, \theta)\,p(x \mid \theta)}{q(z)} \\
+&= \log p(x \mid \theta) - \sum_z q(z)\log\frac{q(z)}{p(z \mid x, \theta)},
+\end{aligned}
+$$
+
+because $\sum_z q(z) = 1$; the last sum is $\operatorname{KL}(q \Vert p(z \mid x, \theta))$.
+Since $\log p(x \mid \theta)$ does not depend on $q$, maximizing the ELBO over $q$ is minimizing the KL divergence, which is 0 exactly at $q = p(z \mid x, \theta)$.
+
+Jensen's version: $\log p(x) = \log\sum_z q(z)\frac{p(x, z)}{q(z)} \ge \sum_z q(z)\log\frac{p(x, z)}{q(z)}$, since $\log$ is concave (for $q$ positive wherever $p(x, z)$ is).
+
+## Problem 4
+
+**Weights.** Maximize $\sum_j N_j\log\pi_j$ subject to $\sum_j\pi_j = 1$.
+The Lagrangian $\sum_j N_j\log\pi_j - \lambda(\sum_j\pi_j - 1)$ has derivative $N_j/\pi_j - \lambda$, so $\pi_j = N_j/\lambda$, and the constraint gives $\lambda = \sum_j N_j = n$.
+
+**Means.** The terms involving $\mu_j$ are $-\tfrac12\sum_i r_{ij}(x_i - \mu_j)^\top\Sigma_j^{-1}(x_i - \mu_j)$, with gradient $\Sigma_j^{-1}\sum_i r_{ij}(x_i - \mu_j)$. Setting it to zero gives $\mu_j = \sum_i r_{ij}x_i/N_j$.
+
+**Covariances.** With precision $\Lambda = \Sigma_j^{-1}$, the terms are $\tfrac{N_j}{2}\log\det\Lambda - \tfrac12\operatorname{tr}\big(\Lambda\sum_i r_{ij}(x_i - \mu_j)(x_i - \mu_j)^\top\big)$.
+Using $\partial\log\det\Lambda/\partial\Lambda = \Lambda^{-1}$ and $\partial\operatorname{tr}(\Lambda S)/\partial\Lambda = S$, the gradient is $\tfrac{N_j}{2}\Lambda^{-1} - \tfrac12 S_j$, which vanishes at $\Sigma_j = \Lambda^{-1} = S_j/N_j$.
+
+## Problem 5
+
+Set $\mu_1 = x_1$ and $\Sigma_1 = \sigma^2 I$, and keep the other components fixed with some component (say component 2) having positive density at every data point.
+The contribution of point 1 is at least $\log\big(\pi_1(2\pi\sigma^2)^{-d/2}\big) = \log\pi_1 - \tfrac{d}{2}\log(2\pi) - d\log\sigma \to +\infty$ as $\sigma \to 0$.
+Every other point $i$ contributes at least $\log\big(\pi_2\,\mathcal{N}(x_i \mid \mu_2, \Sigma_2)\big)$, a fixed finite number.
+So the log-likelihood tends to $+\infty$.
+
+With a single Gaussian, the same component must explain every point, so shrinking the covariance toward a degenerate one sends the density of the points off that subspace to zero, and their log-densities to $-\infty$.
+If $n > d$ and the points are in general position, they do not lie in any lower-dimensional affine subspace, so the sample covariance is nonsingular and the likelihood has a finite maximum.
+
+## Problem 6
+
+Full covariance: $k - 1$ weights, $kd$ means, and $kd(d + 1)/2$ covariance entries (a symmetric matrix), for $(k - 1) + kd + kd(d + 1)/2$.
+Diagonal covariance: $(k - 1) + kd + kd = (k - 1) + 2kd$.
+
+For $d = 50$, $k = 10$: full has $9 + 500 + 10 \cdot 1{,}275 = 13{,}259$ parameters; diagonal has $9 + 1{,}000 = 1{,}009$.
+With high-dimensional data, full covariances need far more data per component, which is why diagonal or low-rank (factor analysis) covariances are common.
+
+## Problem 7
+
+The farthest point from the current seeds is very often an **outlier**: a single isolated point far from everything.
+Farthest-point seeding would spend centers on outliers and then leave genuine clusters unseeded.
+
+Uniform sampling has the opposite problem: it picks seeds where points are dense, and it often puts two seeds in one big cluster while missing small, distant clusters.
+
+Sampling proportionally to $D(x)^2$ favors far points, so uncovered clusters are likely to receive a seed, but it weighs each point individually, so a whole uncovered cluster of $m$ points collectively has $m$ times the chance of one outlier at a similar distance.
+The analysis of Arthur and Vassilvitskii makes this precise and gives the $O(\log k)$ guarantee in expectation.

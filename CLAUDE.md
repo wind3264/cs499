@@ -27,7 +27,7 @@ There are no grades, exams, or deadlines, and none should ever be added.
 ## Current state
 
 - Phase: building content (owner authorized continuous building on 2026-12-17; keep going until told to stop).
-- Published lessons: all of Units 0 (00.01-00.06), 1 (01.01-01.11), and 2 (02.01-02.06), plus 03.01-03.04. Next: 03.05 (clustering, mixtures, and EM).
+- Published lessons: all of Units 0 (00.01-00.06), 1 (01.01-01.11), and 2 (02.01-02.06), plus 03.01-03.05. Next: 03.06 (dimensionality reduction and density estimation).
 - Not yet verified end to end: completing GitHub sign-in (needs the owner to click "Authorize" on GitHub once); everything up to that redirect works locally and in production.
 
 ## Infrastructure

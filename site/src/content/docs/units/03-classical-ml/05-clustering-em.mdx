@@ -1,0 +1,292 @@
+---
+title: Clustering, mixtures, and EM
+description: k-means and Lloyd's algorithm, why initialization matters and how k-means++ fixes it, Gaussian mixture models, the EM algorithm derived from the evidence lower bound and why it never decreases the likelihood, the unbounded mixture likelihood, and choosing the number of components with BIC.
+sidebar:
+  label: 03.05 Clustering, mixtures, and EM
+lesson:
+  id: '03.05'
+  hours: 5
+  accurateAsOf: '2026-12-17'
+  prereqs:
+    hard: ['01.03', '01.06']
+    soft: ['02.06']
+  subskills:
+    - The k-means objective and why Lloyd's algorithm converges
+    - Seeding k-means well with k-means++
+    - Gaussian mixture models as latent-variable models, and responsibilities by Bayes' rule
+    - Deriving EM from the evidence lower bound, and proving it never decreases the likelihood
+    - The closed-form M step for Gaussian mixtures
+    - Why the mixture likelihood is unbounded, and how practice copes
+    - Choosing the number of components with BIC
+---
+
+import TutorCheckpoint from '../../../../components/TutorCheckpoint.astro';
+import Lab from '../../../../components/Lab.astro';
+
+## Why this matters
+
+Clustering is the oldest unsupervised learning task: given unlabeled points, find groups.
+It is used directly for segmenting customers, compressing colors, and grouping documents, and constantly as a tool inside larger systems.
+Vector databases (Unit 16) use k-means to partition embeddings for fast search, and product quantization compresses vectors with per-subspace k-means codebooks.
+
+The bigger reason to study it carefully is the **EM algorithm**.
+EM is the standard way to fit models with **latent variables**, quantities you never observe, such as which cluster produced a point.
+You have already run one instance, Baum-Welch for hidden Markov models (lesson 02.06).
+The bound that EM maximizes, the **evidence lower bound** or ELBO, is the same objective that trains variational autoencoders and, in disguise, diffusion models (Unit 18).
+This lesson derives it in the simplest setting where every step has a closed form.
+
+**Buzzword decoder.**
+
+- **Inertia:** the k-means objective, the total squared distance from each point to its cluster center.
+- **Lloyd's algorithm:** the standard k-means algorithm, alternating assignment and center updates.
+- **k-means++:** a randomized seeding rule that picks spread-out initial centers.
+- **Gaussian mixture model (GMM):** a density that is a weighted sum of Gaussians.
+- **Latent variable:** an unobserved variable in a model, such as the component that generated a point.
+- **Responsibility:** the posterior probability that a given component generated a given point.
+- **EM (expectation-maximization):** alternate between computing the posterior over latent variables (E) and maximizing the expected complete-data log-likelihood (M).
+- **ELBO:** a lower bound on the log-likelihood that EM pushes up; it equals the log-likelihood exactly when the bound is tight.
+- **BIC:** the Bayesian information criterion, a penalized likelihood for choosing model size.
+
+## 1. k-means
+
+Given points $x_1, \ldots, x_n \in \mathbb{R}^d$ and a number of clusters $k$, k-means seeks centers $\mu_1, \ldots, \mu_k$ and an assignment $c_i$ of each point to a cluster that minimize the **inertia**
+
+$$
+J = \sum_{i=1}^n \lVert x_i - \mu_{c_i} \rVert^2.
+$$
+
+**Lloyd's algorithm** minimizes $J$ by coordinate descent over the two groups of variables:
+
+1. **Assign:** with the centers fixed, set each $c_i$ to the nearest center. This minimizes $J$ over assignments.
+2. **Update:** with the assignments fixed, set each $\mu_j$ to the mean of its points. This minimizes $J$ over centers, since the mean minimizes the sum of squared distances.
+
+Neither step can increase $J$, and there are finitely many assignments, so the algorithm stops after finitely many iterations (problem 1).
+Each iteration costs $O(nkd)$.
+
+It stops at a **local** minimum, and finding the global minimum is NP-hard, even in the plane.
+How bad local minima get depends on the starting centers.
+The lab places 25 tight clusters on a $5 \times 5$ grid (40 points each); the true partition has inertia 43.8.
+Running Lloyd's algorithm from 50 different starts:
+
+| Seeding | Inertia of the seeds alone (median) | Final inertia (median) | Final inertia (worst) | Runs reaching the true partition |
+| --- | --- | --- | --- | --- |
+| 25 random data points | 297 | 97.4 | 142.9 | 0 of 50 |
+| k-means++ | 138 | 70.2 | 114.2 | 3 of 50 |
+
+With random seeding, some regions get two centers and others none, and Lloyd's algorithm cannot move a center across a gap that a well-placed neighbor already covers.
+
+**k-means++** (Arthur and Vassilvitskii, 2007) spreads the seeds: choose the first center uniformly at random, then each next center from the data with probability proportional to $D(x)^2$, the squared distance to the nearest center chosen so far.
+Points in uncovered regions are far from every center, so they are likely to be picked.
+The seeding alone is guaranteed to have expected inertia within a factor $O(\log k)$ of optimal, and it halved the median seed cost in the lab.
+Why sample proportionally to $D^2$ instead of taking the farthest point? Problem 7.
+In practice you also run several seedings and keep the best result.
+
+k-means implicitly assumes round clusters of similar size and spread, because it assigns points to the nearest center, which carves space into **Voronoi cells** with straight boundaries.
+Elongated or differently sized clusters need a model with shapes: the Gaussian mixture.
+
+## 2. Gaussian mixture models
+
+A **Gaussian mixture** generates a point in two steps: pick a component $z \in \{1, \ldots, k\}$ with probability $\pi_z$, then draw $x \sim \mathcal{N}(\mu_z, \Sigma_z)$.
+The density of $x$ sums over the unobserved $z$:
+
+$$
+p(x) = \sum_{j=1}^k \pi_j\,\mathcal{N}(x \mid \mu_j, \Sigma_j).
+$$
+
+Given the parameters, Bayes' rule gives the posterior probability that component $j$ generated point $i$, its **responsibility**:
+
+$$
+r_{ij} = p(z_i = j \mid x_i) = \frac{\pi_j\,\mathcal{N}(x_i \mid \mu_j, \Sigma_j)}{\sum_l \pi_l\,\mathcal{N}(x_i \mid \mu_l, \Sigma_l)}.
+$$
+
+These are soft cluster assignments.
+Compute them in log space with the log-sum-exp trick (lesson 01.09): for a point far from every component, every density underflows to zero, and the naive ratio is $0/0$.
+
+The log-likelihood of the data is
+
+$$
+\log p(X) = \sum_{i=1}^n \log\sum_{j=1}^k \pi_j\,\mathcal{N}(x_i \mid \mu_j, \Sigma_j).
+$$
+
+The sum inside the logarithm couples all components, so setting the gradient to zero gives no closed form.
+But if the $z_i$ were known, the problem would separate into $k$ independent Gaussian fits, each solved by a sample mean and covariance.
+EM exploits exactly this.
+
+## 3. EM from the evidence lower bound
+
+Write $\theta$ for all the parameters and consider one point $x$ with latent $z$.
+For **any** distribution $q(z)$ over the components,
+
+$$
+\log p(x \mid \theta) = \underbrace{\sum_z q(z)\log\frac{p(x, z \mid \theta)}{q(z)}}_{\text{ELBO}(q, \theta)} + \underbrace{\operatorname{KL}\big(q(z)\ \Vert\ p(z \mid x, \theta)\big)}_{\ge\, 0}.
+$$
+
+To verify this, write $p(x, z) = p(z \mid x)\,p(x)$ inside the first sum; the $\log p(x)$ term comes out because $q$ sums to 1, and what remains is minus the KL divergence (problem 3).
+Since KL divergence is nonnegative (lesson 01.06), the ELBO is a lower bound on the log-likelihood for every $q$, and it is **tight** exactly when $q$ is the posterior $p(z \mid x, \theta)$.
+
+EM is coordinate ascent on the ELBO, summed over the data:
+
+- **E step:** with $\theta$ fixed, maximize over $q$. The answer is the posterior, $q_i(z) = p(z \mid x_i, \theta)$, which for a GMM is the responsibilities. Now the bound touches the log-likelihood.
+- **M step:** with $q$ fixed, maximize over $\theta$. The entropy term of the ELBO does not involve $\theta$, so this maximizes $\sum_i\sum_j r_{ij}\log\big(\pi_j\mathcal{N}(x_i \mid \mu_j, \Sigma_j)\big)$, a weighted version of the easy, separated problem.
+
+**Monotonicity.**
+Let $\theta^{\text{old}}$ be the parameters before an iteration and $q$ the posterior computed from them.
+Then
+
+$$
+\log p(X \mid \theta^{\text{new}}) \ge \text{ELBO}(q, \theta^{\text{new}}) \ge \text{ELBO}(q, \theta^{\text{old}}) = \log p(X \mid \theta^{\text{old}}).
+$$
+
+The first inequality is the bound, the second is the M step, and the equality is the tightness after the E step.
+So EM **never decreases the likelihood**, with no step size to tune.
+It converges to a stationary point (usually a local maximum), and its convergence can be slow when components overlap heavily.
+
+**The M step for a Gaussian mixture.**
+With $N_j = \sum_i r_{ij}$, the effective number of points in component $j$, maximizing the weighted log-likelihood gives (problem 4)
+
+$$
+\pi_j = \frac{N_j}{n}, \qquad \mu_j = \frac{1}{N_j}\sum_i r_{ij}\,x_i, \qquad \Sigma_j = \frac{1}{N_j}\sum_i r_{ij}\,(x_i - \mu_j)(x_i - \mu_j)^\top.
+$$
+
+These are the sample proportion, mean, and covariance, with each point counted fractionally according to its responsibility.
+
+**In the lab.**
+The data are 1,500 points from a three-component mixture with weights $(0.5, 0.3, 0.2)$; the largest component is a long diagonal ellipse.
+EM initialized from k-means converged in 24 iterations, with the log-likelihood rising monotonically from $-5{,}232$ to $-5{,}078.7$, slightly above the $-5{,}084.0$ of the true parameters (the maximum-likelihood fit tracks the sample).
+It recovered the means to within 0.04 and the weights as $(0.50, 0.28, 0.22)$.
+Labeling each point by its largest responsibility agreed with the true components 96.9% of the time, which equals the accuracy of the Bayes-optimal classifier that knows the true parameters.
+k-means, whose straight Voronoi boundaries cut through the long ellipse, managed 85.4%.
+The lab also checks the ELBO directly: at the responsibilities it equaled the log-likelihood to every printed digit, and at the hard k-means assignments it was $-5{,}378.5$, 146 below.
+
+**k-means is a limit of EM.**
+Fix all covariances to $\sigma^2 I$ and the weights to $1/k$, and let $\sigma \to 0$.
+The responsibilities become one-hot on the nearest center, and the M step becomes the k-means update (problem 2).
+k-means is "hard EM" for round, equally sized clusters with vanishing variance.
+
+## 4. The likelihood has no maximum
+
+Put one component's mean exactly on a data point, $\mu_1 = x_1$, and shrink its covariance to $\sigma^2 I$ with $\sigma \to 0$.
+Its density at $x_1$ grows like $\sigma^{-d}$, while the other components still give every other point a positive density, so the log-likelihood goes to $+\infty$ (problem 5).
+The global "maximum likelihood estimate" of a Gaussian mixture does not exist; what EM finds is a good local maximum, and degenerate solutions are a real danger with small clusters or many components.
+
+The lab fits 10 components to 50 points with a covariance floor $\epsilon I$ added in each M step:
+
+| Covariance floor $\epsilon$ | Final log-likelihood |
+| --- | --- |
+| $10^{-1}$ | $-144.1$ |
+| $10^{-2}$ | $-114.7$ |
+| $10^{-4}$ | $-96.3$ |
+| $10^{-6}$ | $-82.5$ |
+| $10^{-8}$ | $-68.7$ |
+| $10^{-10}$ | $-54.9$ |
+| $10^{-12}$ | $-41.1$ |
+
+Several components each captured two points and collapsed onto the line through them, with one covariance eigenvalue pinned at the floor.
+Every hundredfold decrease of the floor bought the same gain of about 14, without limit.
+Practical remedies are a covariance floor (scikit-learn's `reg_covar`), priors on the covariances (MAP-EM), restarts from several initializations, and refusing components that own too few points.
+
+## 5. How many components?
+
+The maximized log-likelihood only increases with $k$, since a bigger mixture can always mimic a smaller one, so it cannot choose $k$ by itself.
+The **Bayesian information criterion**
+
+$$
+\text{BIC} = -2\log p(X \mid \hat\theta) + p\log n,
+$$
+
+where $p$ is the number of free parameters, approximates $-2$ times the log marginal likelihood of the model for large $n$, the same evidence that chose GP hyperparameters in lesson 03.03.
+A full-covariance GMM in $d$ dimensions has $p = (k - 1) + kd + kd(d + 1)/2$ parameters.
+On the lab's data:
+
+| Components $k$ | Log-likelihood | Parameters | BIC |
+| --- | --- | --- | --- |
+| 1 | $-6{,}324.9$ | 5 | 12,686 |
+| 2 | $-5{,}289.7$ | 11 | 10,660 |
+| 3 | $-5{,}078.7$ | 17 | **10,282** |
+| 4 | $-5{,}074.4$ | 23 | 10,317 |
+| 5 | $-5{,}070.5$ | 29 | 10,353 |
+| 6 | $-5{,}069.5$ | 35 | 10,395 |
+
+After $k = 3$, each extra component buys a few units of log-likelihood for 6 more parameters, and BIC picks the true value.
+AIC, with penalty $2p$ instead of $p\log n$, penalizes less and tends to choose larger models; cross-validated held-out likelihood is the assumption-free alternative.
+
+## 6. Beyond Gaussian mixtures
+
+- **EM everywhere.** Any latent-variable model whose complete-data likelihood is easy has an EM algorithm: HMMs (Baum-Welch), factor analysis and probabilistic PCA (lesson 03.06), mixtures of experts, and missing-data problems.
+- **When the E step is intractable.** If the posterior over latent variables has no closed form, restrict $q$ to a tractable family and maximize the ELBO over both $q$ and $\theta$: this is **variational inference**. A variational autoencoder (Unit 18) amortizes it by training a network to output $q(z \mid x)$, so the ELBO and its KL term are the ones derived above.
+- **Other clustering methods.** DBSCAN finds clusters of arbitrary shape as dense regions and labels sparse points as noise; hierarchical clustering builds a tree of merges; spectral clustering runs k-means on eigenvectors of a similarity graph. Each has a different notion of "cluster", and none is right in general.
+
+## Summary
+
+- k-means minimizes within-cluster squared distance; Lloyd's algorithm alternates nearest-center assignment and mean updates, never increases the objective, and stops at a local minimum. k-means++ seeding with probability $\propto D^2$ gives far better starts.
+- A Gaussian mixture is a latent-variable model; responsibilities are posteriors over components, computed in log space.
+- $\log p(x) = \text{ELBO}(q) + \operatorname{KL}(q \Vert p(z \mid x))$. EM alternates setting $q$ to the posterior (tight bound) and maximizing the ELBO in $\theta$, so the likelihood never decreases. For GMMs the M step is a weighted mean and covariance.
+- The mixture likelihood is unbounded because components can collapse onto points; use covariance floors, priors, and restarts.
+- Choose the number of components with BIC or held-out likelihood, never the training likelihood.
+
+## Readings
+
+- **Required:** [Stanford CS229 lecture notes](https://cs229.stanford.edu/main_notes.pdf), the chapters on k-means, mixtures of Gaussians, and the EM algorithm (about 1.5 hours): EM derived from Jensen's inequality, with the ELBO.
+- **Required:** Bishop, [*Pattern Recognition and Machine Learning*](https://www.microsoft.com/en-us/research/publication/pattern-recognition-machine-learning/) (free PDF), chapter 9 (about 2 hours): k-means, GMMs, EM, the singularity problem, and the general view of EM with pictures of the bound.
+- **Optional:** Arthur and Vassilvitskii, ["k-means++: The Advantages of Careful Seeding"](https://theory.stanford.edu/~sergei/papers/kMeansPP-soda.pdf) (2007): the seeding rule and its $O(\log k)$ guarantee, with a short proof.
+
+## Tutor checkpoint
+
+<TutorCheckpoint />
+
+## Problem set
+
+Write your answers in `workspace/problems/03.05.md`.
+[Solutions](/units/03-classical-ml/05-clustering-em-solutions/) are on a separate page.
+
+**Problem 1 (Lloyd converges).**
+Prove that neither step of Lloyd's algorithm increases $J$, and that the algorithm terminates after finitely many iterations.
+Why might it still take exponentially many iterations in the worst case, in principle?
+
+**Problem 2 (k-means as a limit of EM).**
+For a GMM with fixed weights $1/k$ and covariances $\sigma^2 I$, show that as $\sigma \to 0$ the responsibilities become one-hot on the nearest mean (assuming no ties), and the M step for the means becomes the k-means update.
+
+**Problem 3 (the ELBO decomposition).**
+Prove that $\log p(x \mid \theta) = \text{ELBO}(q, \theta) + \operatorname{KL}(q \Vert p(z \mid x, \theta))$ for any $q$, and that $q = p(z \mid x, \theta)$ maximizes the ELBO over $q$.
+Then give the alternative proof of $\log p(x) \ge \text{ELBO}$ by Jensen's inequality.
+
+**Problem 4 (the M step).**
+Maximize $\sum_i\sum_j r_{ij}\big(\log\pi_j + \log\mathcal{N}(x_i \mid \mu_j, \Sigma_j)\big)$ over $\pi$ (with a Lagrange multiplier for $\sum_j \pi_j = 1$), the means, and the covariances, and obtain the updates of section 3.
+
+**Problem 5 (no maximum).**
+Show that the GMM log-likelihood is unbounded above when $k \ge 2$ and the data contain at least two distinct points, by sending one component's covariance to zero around a data point.
+Why does a single Gaussian ($k = 1$) not have this problem when $n > d$ and the points are in general position?
+
+**Problem 6 (BIC).**
+Count the free parameters of a full-covariance GMM with $k$ components in $d$ dimensions, and of a diagonal-covariance one.
+For $d = 50$ and $k = 10$, compare the two counts.
+
+**Problem 7 (why $D^2$ sampling).**
+A deterministic alternative to k-means++ picks each next seed as the point farthest from the current seeds.
+Explain why this behaves badly with outliers, and why sampling proportionally to $D(x)^2$ is a reasonable compromise between uniform sampling and farthest-point selection.
+
+## Lab
+
+<Lab dir="03.05-mixtures" compute="Laptop CPU" hours={3} />
+
+You will write Lloyd's algorithm and k-means++ seeding, a Gaussian mixture fit by EM with stable log-densities and an explicit ELBO, and BIC model selection, and you will watch the mixture likelihood run off to infinity as the covariance floor shrinks.
+
+## Rabbit holes
+
+- **Convergence rate of EM.**
+  EM's convergence is linear, with rate set by the fraction of information that is missing; when components overlap heavily, it can crawl, and accelerated or quasi-Newton variants help.
+- **Dirichlet process mixtures.**
+  A Bayesian nonparametric prior lets the number of components grow with the data, inferred by Gibbs sampling or variational methods.
+- **Spectral and provable clustering.**
+  For well-separated mixtures, spectral methods and method-of-moments estimators recover the components provably, avoiding EM's local optima.
+- **Vector quantization at scale.**
+  Product quantization and inverted-file indexes (FAISS) run k-means on billions of embeddings; Unit 16 uses them for retrieval.
+
+## External resources
+
+All free:
+
+- [StatQuest, "K-means clustering"](https://www.youtube.com/watch?v=4b5d3muPQmA): a short visual introduction to Lloyd's algorithm and choosing $k$.
+- [Stanford CS229 (Autumn 2018), lecture 13, "Expectation-Maximization Algorithms"](https://www.youtube.com/watch?v=rVfZHWTwXSA): Andrew Ng derives EM with Jensen's inequality.
+- [Alexander Ihler, "Clustering (4): Gaussian Mixture Models and EM"](https://www.youtube.com/watch?v=qMTuMa86NzU): a compact lecture on GMMs and the EM updates.
+- [Chris Piech, "K Means" (Stanford CS221 handout)](https://stanford.edu/~cpiech/cs221/handouts/kmeans.html): a short, clear note on k-means as coordinate descent.
