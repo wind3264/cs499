@@ -1,0 +1,282 @@
+---
+title: Logic and planning
+description: Propositional and first-order logic as tools for AI - entailment, resolution, Horn clauses, unification, and forward chaining - then classical planning with STRIPS and PDDL, the Sussman anomaly, heuristics derived automatically from the delete relaxation (h_max, h_add, FF), planning graphs, and planning under uncertainty.
+sidebar:
+  label: 02.05 Logic and planning
+lesson:
+  id: '02.05'
+  hours: 7
+  accurateAsOf: '2026-12-17'
+  prereqs:
+    hard: ['02.01', '02.04']
+    soft: []
+  subskills:
+    - Entailment, satisfiability, and the reduction of entailment to unsatisfiability
+    - Resolution and refutation, and Horn clauses with forward chaining
+    - First-order unification and the occurs check
+    - Modeling planning problems in STRIPS and PDDL
+    - Why subgoals interact (the Sussman anomaly)
+    - The delete relaxation and the heuristics h_max, h_add, and h_FF
+    - Planning graphs and mutexes
+    - Planning under uncertainty and where MDPs and POMDPs come in
+---
+
+import TutorCheckpoint from '../../../../components/TutorCheckpoint.astro';
+import Lab from '../../../../components/Lab.astro';
+
+## Why this matters
+
+The search algorithms of lesson 02.01 need a hand-written successor function and a hand-designed heuristic for every new problem.
+**Automated planning** removes both requirements: you describe the actions of a domain declaratively, in a standard language, and a domain-independent planner both searches and **derives its own heuristic** from the description.
+Planners schedule spacecraft operations, warehouse robots, and industrial processes.
+For this course, planning matters for two more reasons.
+First, it is the classical ancestor of the agents of Unit 17, which also turn a goal into a sequence of tool calls, and LLM-based agents are often paired with classical planners or plan validators because their own plans can be wrong.
+Second, the boundary between deterministic planning and planning under uncertainty is exactly where Markov decision processes (Unit 11) begin.
+
+Planning is built on logic, so this lesson begins with a quick refresher on propositional and first-order logic from the point of view of AI: not what is true in a model, which you know from your math courses, but how a program can **mechanically derive** consequences, with resolution and unification.
+The same machinery underlies SAT solving (lesson 02.04), Prolog and Datalog, and the proof assistants of Unit 21.
+
+**Buzzword decoder.**
+
+- **Knowledge base (KB):** a set of sentences taken as true.
+- **Entailment** $KB \models \alpha$: $\alpha$ is true in every model of $KB$.
+- **Resolution:** an inference rule that combines two clauses containing complementary literals.
+- **Horn clause:** a clause with at most one positive literal, such as "if $A$ and $B$ then $C$".
+- **Unification:** finding a substitution for variables that makes two first-order expressions identical.
+- **STRIPS / PDDL:** a representation of planning problems as facts, plus actions with preconditions, add effects, and delete effects; PDDL is the standard file format.
+- **Delete relaxation:** a simplified planning problem in which actions never make facts false, the source of most planning heuristics.
+- **Planning graph:** a layered graph of the facts and actions reachable in $k$ steps.
+
+## 1. Propositional logic, mechanically
+
+A knowledge base is a set of propositional sentences, and the central question is **entailment**: is a query $\alpha$ true in every model (truth assignment) in which all of $KB$ is true?
+The key observation, which connects logic to lesson 02.04, is
+
+$$
+KB \models \alpha \iff KB \land \lnot\alpha \text{ is unsatisfiable}.
+$$
+
+So any SAT solver decides propositional entailment: convert $KB \land \lnot\alpha$ to CNF and ask whether it is satisfiable.
+(Conversion to CNF by distributing $\lor$ over $\land$ can blow up exponentially, so practical systems use the **Tseitin** transformation, which adds a new variable per subformula and produces an equisatisfiable CNF of linear size.)
+
+**Resolution** is the inference rule underneath both CDCL and classical theorem provers:
+
+$$
+\frac{(A_1 \lor \cdots \lor A_k \lor \ell) \qquad (B_1 \lor \cdots \lor B_m \lor \lnot\ell)}{A_1 \lor \cdots \lor A_k \lor B_1 \lor \cdots \lor B_m}.
+$$
+
+It is sound (any model of both premises satisfies the resolvent, since either $\ell$ is false, making some $A_i$ true, or $\ell$ is true, making some $B_j$ true).
+It is also **refutation complete**: if a set of clauses is unsatisfiable, repeated resolution eventually derives the empty clause.
+So to prove $KB \models \alpha$, add the clauses of $\lnot\alpha$ and resolve until the empty clause appears.
+That always terminates in the propositional case, because there are only finitely many clauses over finitely many variables, but it can take exponentially long, as the pigeonhole principle of lesson 02.04 showed.
+
+**Horn clauses** are a tractable special case.
+A Horn clause has at most one positive literal, so it can be read as a rule "$A_1 \land \cdots \land A_k \Rightarrow B$" or a fact "$B$".
+For Horn knowledge bases, **forward chaining** (fire every rule whose premises are all known, until nothing changes) decides entailment of atoms in linear time; it is exactly unit propagation.
+This is why Horn-SAT is in P while general SAT is NP-complete, and why rule systems and Datalog restrict themselves to Horn clauses.
+
+## 2. First-order logic and unification
+
+First-order logic adds objects, relations, functions, and quantifiers, so one sentence such as $\forall x\, \forall y\, \text{Parent}(x, y) \Rightarrow \text{Ancestor}(x, y)$ covers infinitely many propositional facts.
+The price is that entailment becomes only **semi-decidable** (Church and Turing, 1936): a procedure can confirm every true entailment eventually, but no procedure can always detect non-entailment.
+
+Mechanical first-order reasoning hinges on **unification**: given two expressions such as $\text{Knows}(\text{John}, x)$ and $\text{Knows}(y, \text{Mother}(y))$, find a substitution that makes them identical, here $\{y \mapsto \text{John},\ x \mapsto \text{Mother}(\text{John})\}$.
+If two expressions are unifiable, they have a **most general unifier** (MGU), one that commits to as little as possible, and every other unifier is an instance of it.
+The algorithm walks both expressions in parallel, binding a variable when it meets one, and fails on a clash of different constants or function symbols.
+It must perform the **occurs check**: $x$ cannot be unified with $f(x)$, since the only "solution" would be an infinite term.
+Prolog omits the check by default for speed, which is unsound in rare cases.
+
+With unification, resolution lifts to first-order clauses (Robinson, 1965): resolve two clauses on literals that **unify**, applying the MGU to the result.
+This first-order resolution is still refutation complete.
+In practice, two restricted forms are everywhere:
+
+- **Datalog:** function-free Horn rules, evaluated by forward chaining. It always terminates (only finitely many ground facts can be derived), and it powers program analyses, database query engines, and knowledge-graph reasoning. The lab derives every ancestor relation from a list of parents this way.
+- **Prolog:** Horn rules with function symbols, evaluated by backward chaining (depth-first search from the query), so it can loop.
+
+Full first-order provers (Vampire, E) and the higher-order proof assistants of Unit 21 (Lean, Isabelle) build on these ideas.
+
+## 3. Classical planning: STRIPS and PDDL
+
+A **classical planning problem** assumes a fully observable world, deterministic actions, and a known initial state.
+In the **STRIPS** representation (Fikes and Nilsson, 1971):
+
+- A **state** is a set of ground facts (atoms), and every fact not listed is false (the closed-world assumption).
+- An **action** has a **precondition** (facts that must hold), an **add list** (facts it makes true), and a **delete list** (facts it makes false). Applying $a$ to state $s$ gives $(s \setminus \text{del}(a)) \cup \text{add}(a)$.
+- The **goal** is a set of facts that must hold at the end; a **plan** is a sequence of actions leading from the initial state to a state containing the goal.
+
+**PDDL** (the Planning Domain Definition Language, McDermott et al., 1998) is the standard text format.
+A **domain** file declares action **schemas** with variables, such as `stack(?x, ?y)`, and a **problem** file lists the objects, initial state, and goal; the planner **grounds** the schemas by substituting objects for variables.
+Blocks world, the classic example, has four schemas, which you will write in the lab:
+
+| Action | Precondition | Add | Delete |
+| --- | --- | --- | --- |
+| pickup($x$) | clear($x$), ontable($x$), handempty | holding($x$) | clear($x$), ontable($x$), handempty |
+| putdown($x$) | holding($x$) | clear($x$), ontable($x$), handempty | holding($x$) |
+| stack($x$, $y$) | holding($x$), clear($y$) | on($x$, $y$), clear($x$), handempty | holding($x$), clear($y$) |
+| unstack($x$, $y$) | on($x$, $y$), clear($x$), handempty | holding($x$), clear($y$) | on($x$, $y$), clear($x$), handempty |
+
+With $n$ blocks there are $2n + 2n(n - 1)$ ground actions.
+
+**Subgoals interact.**
+In the **Sussman anomaly** (Sussman, 1975), block C sits on A, B is on the table, and the goal is A on B and B on C.
+Achieving either subgoal first and then the other fails: putting A on B first (after clearing C away) leaves B buried so it cannot be put on C without undoing the first subgoal, and putting B on C first buries A under the B-C tower.
+The optimal plan, of length 6, interleaves them: unstack C from A and put it down, pick up B and stack it on C, then pick up A and stack it on B.
+Early planners that solved subgoals one at a time failed on it, which is why modern planners search over complete states.
+
+Plan existence for STRIPS is PSPACE-complete in general (Bylander, 1994), and finding **shortest** plans in blocks world is NP-hard (Gupta and Nau, 1992), even though finding **some** plan there is easy (problem 8).
+So the practical question, as in lesson 02.01, is heuristics.
+
+## 4. Heuristics from the delete relaxation
+
+The insight behind modern planners (Bonet and Geffner's HSP, 2001; Hoffmann and Nebel's FF, 2001) is that a good heuristic can be computed automatically from the action descriptions by solving a relaxed problem, as in lesson 02.01.
+The relaxation that works is to **ignore delete lists**.
+In the relaxed problem, facts only accumulate, so nothing is ever undone and subgoals never conflict.
+The cost of an optimal relaxed plan, $h^+$, is admissible, but computing it is itself NP-hard, so planners approximate it.
+
+**$h_{\max}$ and $h_{\text{add}}$.**
+Assign each fact a cost: 0 for facts in the current state, and otherwise the cheapest way to achieve it, where an action's cost is 1 plus a combination of the costs of its preconditions:
+
+$$
+c(f) = \min_{a:\, f \in \text{add}(a)} \Big(1 + \bigoplus_{p \in \text{pre}(a)} c(p)\Big),
+$$
+
+computed as a fixed point like the Bellman-Ford algorithm.
+With $\bigoplus = \max$, the heuristic $h_{\max}$ (the max over goal facts) is **admissible**: it is the cost of the single most expensive goal fact, and every plan must at least achieve that fact (problem 6).
+But it is weak, because it ignores all other goals.
+With $\bigoplus = \sum$, the heuristic $h_{\text{add}}$ is much more informative but **not admissible**: it counts shared work twice, for example when one action achieves two goal facts.
+
+**FF's heuristic.**
+FF builds a **relaxed planning graph**: layer 0 holds the current facts; layer $t$ adds every fact produced by an action whose preconditions all appear in earlier layers.
+Once all goals appear, FF extracts an actual relaxed plan backward, choosing one achiever for each needed fact and adding that achiever's preconditions as new subgoals at their own layers.
+The number of distinct actions in this relaxed plan is $h_{\text{FF}}$.
+It avoids most of $h_{\text{add}}$'s double counting, because a shared action is counted once, and it is not admissible either, since the extracted relaxed plan need not be optimal.
+For the Sussman anomaly, $h_{\max} = 3$, $h_{\text{add}} = 5$, and $h_{\text{FF}} = 5$, against a true optimum of 6 (problem 7).
+
+The lab measured forward search on random blocks-world problems, five per size.
+The mean plan length:
+
+| Method | 4 blocks | 6 | 8 | 10 | 12 |
+| --- | --- | --- | --- | --- | --- |
+| BFS (optimal) | 7.6 | 13.6 | 20.8 | - | - |
+| A* with $h_{\max}$ (optimal) | 7.6 | 13.6 | 20.8 | - | - |
+| Greedy with $h_{\text{add}}$ | 8.4 | 17.2 | 38.0 | 36.0 | 60.0 |
+| Greedy with $h_{\text{FF}}$ | 8.4 | 18.0 | 30.4 | 30.8 | 59.6 |
+| Weighted A* ($w = 2$) with $h_{\text{FF}}$ | 7.6 | 14.0 | 21.6 | 25.2 | 36.8 |
+
+The median number of expanded states:
+
+| Method | 4 blocks | 6 | 8 | 10 | 12 |
+| --- | --- | --- | --- | --- | --- |
+| BFS (optimal) | 84 | 4,047 | 370,411 | - | - |
+| A* with $h_{\max}$ (optimal) | 26 | 767 | 55,670 | - | - |
+| Greedy with $h_{\text{add}}$ | 12 | 40 | 157 | 134 | 330 |
+| Greedy with $h_{\text{FF}}$ | 10 | 50 | 109 | 122 | 777 |
+| Weighted A* ($w = 2$) with $h_{\text{FF}}$ | 10 | 40 | 99 | 288 | 1,064 |
+
+Three lessons stand out.
+Optimal planning hits a wall quickly: with 8 blocks, breadth-first search expanded over 370,000 states, and A* with $h_{\max}$, though it expanded 7 times fewer states, took **longer** (86 seconds against 6), because $h_{\max}$ is expensive to compute and too weak to pay for itself.
+Greedy search with an informative heuristic is dramatically faster but returns plans that can be twice as long as optimal.
+Weighted A* with $h_{\text{FF}}$ sits in between, with near-optimal plans at a small fraction of the cost.
+Also, $h_{\text{add}}$ overestimated the optimal plan length in 45 of 60 random five-block problems, while $h_{\max}$ never can.
+
+**Planning graphs and beyond.**
+**Graphplan** (Blum and Furst, 1997) built the same layered graph with more information: it records pairs of actions and pairs of facts that are **mutually exclusive** (mutex) at each layer, such as two actions where one deletes the other's precondition.
+The first layer at which all goals appear with no mutex between them is an admissible estimate that is often better than $h_{\max}$, and Graphplan searched backward through the graph for a plan.
+Today's leading planners, such as Fast Downward (Helmert, 2006), combine heuristic search with richer heuristics: **landmarks** (facts that every plan must achieve at some point), abstractions like the pattern databases of lesson 02.01, and translations of planning into SAT.
+
+## 5. Beyond classical planning
+
+Real problems break the classical assumptions in several ways, and each break leads to a different model:
+
+- **Hierarchical task networks (HTN):** instead of searching over primitive actions, the planner refines abstract tasks ("deliver package") into subtasks using methods written by an expert, as in SHOP2. Many deployed planners and game AIs use HTNs, because they encode know-how and scale well.
+- **Time and resources:** temporal and numeric planning (PDDL 2.1) add durations, concurrency, and quantities such as fuel.
+- **Nondeterministic actions:** an action may have several possible outcomes, and the plan becomes a **policy** or a contingent plan that branches on what happened.
+- **Probabilistic actions:** if outcomes have known probabilities and you want to maximize expected reward, the problem is a **Markov decision process**. The value iteration you used for Pig in lesson 02.02 is the basic algorithm; Unit 11 develops it.
+- **Partial observability:** if the agent cannot see the full state, it must plan over **belief states** (probability distributions over states): a **POMDP**. Lesson 02.06 builds the filtering machinery that maintains a belief state.
+
+**Planning and language models.**
+Language models can write plausible plans in natural language, but plausible is not correct: a plan that skips a precondition fails when executed.
+Studies on blocks world and similar domains found that early models solved only a minority of instances and collapsed when the object names were disguised; reasoning models do much better on standard instances but still degrade on larger or unfamiliar ones.
+A robust pattern is to let the model propose, and check the plan with a validator such as the `validate` function you write in the lab, or to have the model translate a problem into PDDL for a classical planner to solve.
+Units 15 and 17 return to verifiers and agents.
+
+## Summary
+
+- $KB \models \alpha$ exactly when $KB \land \lnot\alpha$ is unsatisfiable, so SAT solvers decide propositional entailment. Resolution is sound and refutation complete; Horn clauses allow linear-time forward chaining.
+- First-order reasoning rests on unification (most general unifiers, with the occurs check). Entailment is semi-decidable; Datalog (terminating forward chaining) and Prolog (backward chaining) are the practical fragments.
+- STRIPS describes actions by preconditions, add lists, and delete lists; PDDL is the standard format with schemas grounded over objects. Subgoals interact (the Sussman anomaly), and planning is PSPACE-complete in general.
+- Ignoring delete lists yields automatic heuristics: $h_{\max}$ (admissible, weak), $h_{\text{add}}$ (informative, overcounts), and FF's relaxed-plan heuristic, computed from relaxed planning graphs. Graphplan adds mutexes; modern planners add landmarks and abstractions.
+- Uncertainty turns plans into policies: MDPs for probabilistic outcomes, POMDPs for hidden state. Language-model plans should be checked by a validator or handed to a classical planner.
+
+## Readings
+
+- **Required:** Hoffmann and Nebel, ["The FF Planning System: Fast Plan Generation Through Heuristic Search"](https://arxiv.org/abs/1106.0675) (2001), sections 1-4 (about 1.5 hours): STRIPS, the delete relaxation, relaxed planning graphs, and relaxed plan extraction, from the paper that made the approach standard.
+- **Required:** [Planning.wiki, "What is PDDL?"](https://planning.wiki/guide/whatis/pddl) and the pages it links on domains and problems (about 30 minutes): the language, with examples you can paste into the [online PDDL editor](https://editor.planning.domains/) and solve.
+- **Optional:** Ghallab, Nau, and Traverso, [*Acting, Planning, and Learning*](https://projects.laas.fr/planning/) (2025; free preprint PDF on the authors' page): the chapters on deterministic planning and on planning with nondeterministic and probabilistic models.
+- **Optional:** Helmert, ["The Fast Downward Planning System"](https://arxiv.org/abs/1109.6051) (2006): how a state-of-the-art planner translates PDDL into a compact multi-valued representation before searching.
+
+## Tutor checkpoint
+
+<TutorCheckpoint />
+
+## Problem set
+
+Write your answers in `workspace/problems/02.05.md`.
+[Solutions](/units/02-classical-ai/05-logic-and-planning-solutions/) are on a separate page.
+
+**Problem 1 (entailment as unsatisfiability).**
+Prove that $KB \models \alpha$ if and only if $KB \land \lnot\alpha$ is unsatisfiable.
+
+**Problem 2 (resolution by hand).**
+From the clauses $(A \lor B)$, $(\lnot A \lor C)$, $(\lnot B \lor C)$, derive the empty clause after adding $\lnot C$. Show each resolution step.
+
+**Problem 3 (Horn clauses).**
+(a) Rewrite $(\lnot A \lor \lnot B \lor C)$ and $(\lnot A \lor \lnot B)$ as rules or constraints.
+(b) Explain why forward chaining on Horn clauses runs in time linear in the total size of the clauses (keep a count of unsatisfied premises per rule).
+(c) Why can't the same algorithm handle the clause $(A \lor B)$?
+
+**Problem 4 (unification).**
+Find the most general unifier, or explain why none exists:
+(a) $P(x, f(y))$ and $P(g(z), f(a))$;
+(b) $P(x, x)$ and $P(a, b)$;
+(c) $P(x, f(x))$ and $P(y, y)$;
+(d) $Q(x, y, z)$ and $Q(y, z, a)$.
+
+**Problem 5 (the Sussman anomaly).**
+Show that no plan that first achieves on(A, B) and then achieves on(B, C) without ever making on(A, B) false can succeed, and likewise in the other order. Then verify that the 6-step plan in the lesson is valid by listing the state after each action.
+
+**Problem 6 (h_max).**
+(a) Prove that $h_{\max}$ is admissible.
+(b) Give a two-action example where $h_{\text{add}}$ overestimates the optimal plan length.
+(c) Show that $h_{\max} \le h^+ \le h^*$, where $h^+$ is the length of an optimal relaxed plan.
+
+**Problem 7 (heuristics for Sussman).**
+Compute the relaxed fact costs for the Sussman anomaly from the initial state, and obtain $h_{\max} = 3$ and $h_{\text{add}} = 5$. Build the relaxed planning graph, extract FF's relaxed plan, and check that it has 5 actions. Which real constraint, ignored by the relaxation, accounts for the sixth step of the optimal plan?
+
+**Problem 8 (blocks world is easy, optimal blocks world is not).**
+(a) Give an algorithm that solves any blocks-world problem with $n$ blocks in at most $4n$ actions.
+(b) Explain why this does not contradict NP-hardness of finding the **shortest** plan.
+
+## Lab
+
+<Lab dir="02.05-planning" compute="Laptop CPU" hours={4} />
+
+You will write resolution refutation, first-order unification with the occurs check, and a Datalog forward chainer, then encode blocks world in STRIPS, validate plans, implement $h_{\max}$, $h_{\text{add}}$, and $h_{\text{FF}}$, and compare breadth-first search, A*, and greedy search on random problems.
+
+## Rabbit holes
+
+- **Planning as satisfiability.**
+  Kautz and Selman encoded "is there a plan of length $k$?" as a SAT formula with a copy of every fact for each time step, and solved it with SAT solvers (lesson 02.04); the approach remains competitive for some domains.
+- **Landmarks.**
+  A landmark is a fact or action that every plan must include. Counting unachieved landmarks gives strong heuristics (the LAMA planner), and admissible landmark heuristics power optimal planners.
+- **Generalized planning.**
+  Instead of one plan per problem, learn a program or policy that solves every problem of a domain (for example, every blocks-world instance); it is where planning meets program synthesis and reinforcement learning.
+
+## External resources
+
+All free:
+
+- [Planning.wiki](https://planning.wiki/): a community reference for PDDL and planners, with a guide to the language's versions and features.
+- [Planning.Domains online editor](https://editor.planning.domains/): write PDDL in the browser and run a planner on it.
+- [MIT 16.410/16.413 Principles of Autonomy and Decision Making](https://ocw.mit.edu/courses/16-410-principles-of-autonomy-and-decision-making-fall-2010/): a free course covering search, constraint satisfaction, planning, and planning under uncertainty.
+- [Ghallab, Nau, and Traverso, *Acting, Planning, and Learning*](https://projects.laas.fr/planning/): a modern textbook with a free preprint.

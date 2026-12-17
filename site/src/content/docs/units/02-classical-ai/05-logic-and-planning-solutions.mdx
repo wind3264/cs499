@@ -1,0 +1,104 @@
+---
+title: 'Solutions: Logic and planning'
+description: Worked solutions to the lesson 02.05 problem set.
+sidebar:
+  hidden: true
+---
+
+Solutions to the [lesson 02.05](/units/02-classical-ai/05-logic-and-planning/) problem set.
+Try each problem seriously before reading its solution; the point is the reasoning, not the answer.
+
+## Problem 1
+
+($\Rightarrow$) If $KB \models \alpha$, every model of $KB$ makes $\alpha$ true, so no model makes both $KB$ and $\lnot\alpha$ true: $KB \land \lnot\alpha$ is unsatisfiable.
+($\Leftarrow$) If $KB \land \lnot\alpha$ has no model, then every model of $KB$ falsifies $\lnot\alpha$, that is, satisfies $\alpha$, so $KB \models \alpha$.
+
+## Problem 2
+
+1. Resolve $(A \lor B)$ with $(\lnot A \lor C)$ on $A$: $(B \lor C)$.
+2. Resolve $(B \lor C)$ with $(\lnot B \lor C)$ on $B$: $(C \lor C)$, which is the clause $(C)$.
+3. Resolve $(C)$ with $(\lnot C)$: the empty clause.
+
+So the three clauses entail $C$: this is proof by cases.
+
+## Problem 3
+
+(a) $(\lnot A \lor \lnot B \lor C)$ is the rule $A \land B \Rightarrow C$; $(\lnot A \lor \lnot B)$ is the constraint "not both $A$ and $B$", a rule with conclusion false.
+
+(b) Give each rule a counter of premises not yet known to be true, and keep a queue of newly derived facts.
+When a fact is dequeued, decrement the counter of every rule that has it as a premise; when a counter reaches zero, derive the rule's conclusion (if new) and enqueue it.
+Each fact is dequeued at most once, and each occurrence of a fact as a premise is decremented at most once, so the total work is linear in the size of the knowledge base.
+
+(c) $(A \lor B)$ has two positive literals: it says one of them is true without saying which.
+No single conclusion can be fired, so deriving consequences requires reasoning by cases, which is what makes general SAT hard.
+
+## Problem 4
+
+(a) $\{x \mapsto g(z),\ y \mapsto a\}$.
+
+(b) None: $x \mapsto a$ from the first argument, and then the second argument requires $a = b$, a clash of constants.
+
+(c) None: $x \mapsto y$ from the first argument, and then $f(y)$ must equal $y$, which fails the occurs check.
+
+(d) $x \mapsto y$, then $y \mapsto z$, then $z \mapsto a$; applying the bindings, the MGU is $\{x \mapsto a,\ y \mapsto a,\ z \mapsto a\}$.
+
+## Problem 5
+
+**On(A, B) first.** In the initial state C is on A, so A must be cleared: C goes elsewhere (to the table or onto B).
+If C goes onto B, B is not clear, and stacking A on B needs B clear, so C must move again; either way, once A is on B, B is under A.
+Achieving on(B, C) then requires holding B, which requires B clear, which requires removing A from B: on(A, B) becomes false.
+
+**On(B, C) first.** C is on A, and stacking B onto C leaves the tower A-C-B with A at the bottom.
+Achieving on(A, B) then requires holding A, which requires A clear, which requires removing C from A, which requires removing B from C: on(B, C) becomes false.
+
+**The optimal plan.** Initial: on(C, A), ontable(A), ontable(B), clear(C), clear(B), handempty.
+
+1. unstack(C, A): holding(C), clear(A), ontable(A), ontable(B), clear(B).
+2. putdown(C): ontable(C), clear(C), handempty, plus the rest.
+3. pickup(B): holding(B); A and C on the table and clear.
+4. stack(B, C): on(B, C), clear(B), handempty, ontable(C), ontable(A), clear(A).
+5. pickup(A): holding(A), on(B, C), clear(B).
+6. stack(A, B): on(A, B), on(B, C), clear(A), handempty: the goal holds.
+
+## Problem 6
+
+(a) Take any real plan $a_1, \ldots, a_L$.
+Claim: every fact true after $k$ steps has relaxed cost $c(f) \le k$ (with $\max$ as the combination).
+At $k = 0$, true facts are in the initial state and cost 0.
+If the claim holds after $k$ steps, then $a_{k+1}$'s preconditions all cost at most $k$, so each fact it adds costs at most $1 + k$; facts that persist keep their bound.
+At the end, every goal fact costs at most $L$, so $h_{\max} = \max_g c(g) \le L$; applied to an optimal plan, $h_{\max} \le h^*$.
+
+(b) One action with no preconditions that adds both goal facts $g_1$ and $g_2$: each costs 1, so $h_{\text{add}} = 2$, but the optimal plan has length 1.
+
+(c) The proof in (a) used only preconditions and add lists, never delete lists, so it applies to any relaxed plan too, giving $h_{\max} \le h^+$.
+Every real plan is also a relaxed plan (ignoring deletions can only keep more facts true), so the optimal relaxed plan is no longer than the optimal real plan: $h^+ \le h^*$.
+
+## Problem 7
+
+Relaxed costs from the initial state (facts in the state cost 0):
+
+- unstack(C, A) has its preconditions at cost 0, so holding(C) and clear(A) cost 1.
+- pickup(B) gives holding(B) at cost 1.
+- pickup(A) needs clear(A) (cost 1), ontable(A), and handempty (cost 0), so holding(A) costs 2 under both max and sum.
+- stack(B, C) needs holding(B) (1) and clear(C) (0): on(B, C) costs $1 + 1 = 2$ under both.
+- stack(A, B) needs holding(A) (2) and clear(B) (0): on(A, B) costs $1 + 2 = 3$ under both.
+
+So $h_{\max} = \max(3, 2) = 3$ and $h_{\text{add}} = 3 + 2 = 5$.
+
+Relaxed planning graph: layer 1 adds holding(C), clear(A) (by unstack(C, A)), and holding(B) (by pickup(B)); layer 2 adds holding(A) (pickup(A)), on(B, C) (stack(B, C)), and others; layer 3 adds on(A, B) (stack(A, B)).
+Extraction: on(A, B) needs stack(A, B), whose precondition holding(A) needs pickup(A), whose precondition clear(A) needs unstack(C, A); on(B, C) needs stack(B, C), whose precondition holding(B) needs pickup(B).
+That is 5 distinct actions, so $h_{\text{FF}} = 5$.
+
+The missing step is putdown(C).
+In the relaxation, unstack(C, A) never deletes handempty, so the hand is still "empty" while holding C, and B and A can be picked up without putting C down.
+The constraint that the hand holds one block at a time is exactly what the delete lists encode.
+
+## Problem 8
+
+(a) Phase 1: for every block not on the table, from the tops of towers downward, unstack it and put it down: at most $2n$ actions, after which every block is on the table and clear.
+Phase 2: build each goal tower from the bottom up, with a pickup and a stack for each block that must be on another: at most $2n$ actions.
+Total at most $4n$.
+
+(b) NP-hardness concerns the optimization problem: deciding whether a plan of length at most $k$ exists.
+Existence of some plan is trivial here, and the hard part is avoiding the unnecessary moves to the table, which requires deciding cleverly which blocks to move directly onto their final positions.
+Many planning domains are like this: satisficing is easy, optimizing is hard.
