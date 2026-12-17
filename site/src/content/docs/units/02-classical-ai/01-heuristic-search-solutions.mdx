@@ -1,0 +1,127 @@
+---
+title: 'Solutions: Heuristic and local search'
+description: Worked solutions to the lesson 02.01 problem set.
+sidebar:
+  hidden: true
+---
+
+Solutions to the [lesson 02.01](/units/02-classical-ai/01-heuristic-search/) problem set.
+Try each problem seriously before reading its solution; the point is the reasoning, not the answer.
+
+## Problem 1
+
+(a) Let $s = s_0, s_1, \ldots, s_k$ be an optimal path from $s$ to a goal $s_k$.
+Applying consistency at each step and $h(s_k) = 0$:
+$h(s_0) \le c(s_0, s_1) + h(s_1) \le c(s_0, s_1) + c(s_1, s_2) + h(s_2) \le \cdots \le \sum_i c(s_i, s_{i+1}) + h(s_k) = h^*(s)$.
+
+(b) When A* pops a state $s$ with value $f(s)$, every state in the frontier has value at least $f(s)$.
+The states it pushes while expanding $s$ have $f(s') = g(s) + c(s, s') + h(s') \ge g(s) + h(s) = f(s)$ by consistency.
+So after the expansion, every state in the frontier still has value at least $f(s)$, and the next state popped has $f \ge f(s)$.
+By induction, popped $f$-values never decrease.
+
+(c) Suppose A* pops $s$ for the first time with $g(s) > g^*(s)$.
+Take an optimal path from the start to $s$.
+By the invariant in the proof of section 2, some state $s'$ on this path is in the frontier with $g(s') = g^*(s')$ (the first state on the path not yet expanded with its optimal $g$; it is not the entry being popped, since that entry has a non-optimal $g$).
+Because $f$ is non-decreasing along a path when $h$ is consistent,
+$f(s') = g^*(s') + h(s') \le g^*(s) + h(s) < g(s) + h(s)$,
+so A* should have popped $s'$ before this entry for $s$, a contradiction.
+Hence the first pop of every state has $g = g^*$, and its $g$ can never improve afterward.
+
+## Problem 2
+
+Frontier entries are written state($f$, $g$).
+
+With reopening:
+
+1. Start: S(0, 0).
+2. Expand S: A(5, 1), B(2, 1).
+3. Expand B: C(4, 4) is added. Frontier: A(5, 1), C(4, 4).
+4. Expand C: G(7, 7). Frontier: A(5, 1), G(7, 7).
+5. Expand A: C is reached with $g = 2 < 4$, so C(2, 2) is pushed again. Frontier: C(2, 2), G(7, 7).
+6. Expand C again: G is reached with $g = 5 < 7$, so G(5, 5) is pushed. Frontier: G(5, 5), G(7, 7) (stale).
+7. Pop G(5, 5): return cost 5, path S, A, C, G.
+
+Without reopening, step 5 ignores the cheaper path to C because C has already been expanded, the frontier is just G(7, 7), and A* returns cost 7 via S, B, C, G.
+
+## Problem 3
+
+(a) Suppose $s$ has $g^*(s) + h(s) < C^*$ but A* stops (pops a goal with $f = C^*$) without expanding it.
+At that moment, by the argument of section 2 applied to an optimal path to $s$, some state $s'$ on that path is in the frontier with $g(s') = g^*(s')$, and by consistency $f(s') \le g^*(s) + h(s) < C^*$.
+But A* popped the goal with $f = C^*$ while $s'$ with a smaller $f$ was in the frontier, a contradiction.
+
+(b) Popped $f$-values are non-decreasing (problem 1), and the goal is popped with $f = C^*$, so every expanded state has $g(s) + h(s) \le C^*$; since $g(s) = g^*(s)$ when popped, $g^*(s) + h(s) \le C^*$.
+
+(c) If A* with $h_2$ expands $s$ with $g^*(s) + h_2(s) < C^*$, then $g^*(s) + h_1(s) \le g^*(s) + h_2(s) < C^*$, so by (a) A* with $h_1$ expands $s$ too.
+The only states where the comparison can go the other way have $f = C^*$ exactly, where tie-breaking decides.
+
+## Problem 4
+
+(a) If any misplaced tile may jump directly to its goal cell, each misplaced tile needs exactly one move and correctly placed tiles need none, so the optimum is the number of misplaced tiles.
+If tiles may move to any adjacent cell regardless of occupancy, tiles do not interact, each takes its shortest grid path, of length row distance plus column distance, and the optimum is the sum: the Manhattan distance.
+
+(b) $\max(h_1, h_2)(s) \le h^*(s)$ because each is.
+For consistency, suppose $\max(h_1, h_2)(s) = h_1(s)$; then $h_1(s) \le c(s, s') + h_1(s') \le c(s, s') + \max(h_1, h_2)(s')$, and similarly if the maximum is $h_2(s)$.
+
+(c) With overlapping patterns, moves of tile 4 are counted by both databases, so the sum can exceed the true cost: for example, if only tile 4 is out of place, both databases may count its moves.
+A non-additive database counts every move made in its abstract problem, including moves of non-pattern tiles that are needed to make room; two such databases both count those moves, so even disjoint patterns can double count.
+Additivity needs each real move to be charged to at most one database.
+
+## Problem 5
+
+(a) Manhattan distance: tiles 7, 8, 6, 4, 1, 2, 3 are each 2 away and tile 5 is home, so it is 14.
+Lines with conflicts: the middle row holds 6, 5, 4, whose goal is that row, completely reversed; the middle column holds 8, 5, 2, whose goal is that column, completely reversed; and the left column holds 7, 6, 1, of which 7 and 1 belong in that column, in reverse order.
+Pair counting: $3 + 3 + 1 = 7$ pairs, so $14 + 14 = 28 > 26$: not admissible.
+The section 3 version: in each reversed line of three, the longest increasing subsequence has length 1, so 2 tiles must leave; in the left column, 1 tile must leave; total $2 + 2 + 1 = 5$ and $14 + 10 = 24 \le 26$.
+The difference comes from the two fully reversed lines of three, where pair counting charges 3 tiles instead of 2.
+
+(b) Tiles that stay in their goal line throughout can never pass each other (passing requires one to leave the line), so their relative order never changes; at the goal they are in goal order, so they must be in goal order already, that is, they form an increasing subsequence of goal positions.
+Hence at most the longest increasing subsequence can stay, and the rest must leave; each that leaves makes at least one move out of the line and one back, 2 moves that Manhattan distance does not count (Manhattan counts only the net displacement, which is along the line).
+
+(c) The row contribution counts extra **vertical** moves of tiles whose goal row is that row, and the column contribution counts extra **horizontal** moves of tiles whose goal column is that column.
+A tile counted in both its row and its column contributes extra vertical moves to one and extra horizontal moves to the other, which are different moves, so nothing is counted twice.
+
+## Problem 6
+
+Let $s_0, \ldots, s_k$ be an optimal path.
+As in section 2, while weighted A* runs, some $s_i$ is in the frontier with $g(s_i) = g^*(s_i)$.
+When it pops a goal $G$ (with $h(G) = 0$),
+
+$$
+g(G) \le g^*(s_i) + w h(s_i) \le g^*(s_i) + w h^*(s_i) \le w\left(g^*(s_i) + h^*(s_i)\right) = w C^*,
+$$
+
+using $w \ge 1$ in the third step.
+
+## Problem 7
+
+(a) If the last iteration expands $L$ nodes, the earlier ones expand $L/b, L/b^2, \ldots$, so the total is at most $L(1 + 1/b + 1/b^2 + \cdots) = L\frac{b}{b - 1}$.
+
+(b) For $b = 2$, at most twice the last iteration; for $b = 10$, at most about 1.11 times.
+
+(c) With real-valued costs, almost every node can have a distinct $f$, so raising the bound to the next $f$ may add just one new node per iteration.
+Then the growth factor $b$ is close to 1 and the bound in (a) is useless: if A* would expand $N$ nodes, IDA* can take $N$ iterations of up to $N$ nodes each, $O(N^2)$ in total.
+Remedies raise the bound by more than the minimum, accepting slightly suboptimal solutions or adding a final check.
+
+## Problem 8
+
+(a) A 2-opt move reverses a segment; reversing the same segment again restores the tour, so neighbors come in pairs.
+The proposal picks the segment endpoints uniformly from the same set of index pairs in both tours, so $q(x \to y) = q(y \to x)$.
+
+(b) For $y \ne x$, $\pi(x)P(x \to y) = \frac{1}{Z}e^{-L(x)/T}q\min\left(1, e^{-(L(y) - L(x))/T}\right) = \frac{q}{Z}\min\left(e^{-L(x)/T}, e^{-L(y)/T}\right)$, which is symmetric in $x$ and $y$, so it equals $\pi(y)P(y \to x)$.
+
+(c) As $T \to \infty$, every weight tends to 1: $\pi$ is uniform over tours and the chain is a random walk.
+As $T \to 0$, the weights of the shortest tours dominate all others exponentially, so $\pi$ concentrates uniformly on the optimal tours.
+Annealing tries to track this distribution as it sharpens, which is why cooling too fast leaves the search stuck in a local minimum.
+
+## Problem 9
+
+(a) First token: A with probability 0.6, B with 0.4.
+After A: two tokens with probability 0.5 each, giving sequences of probability 0.30.
+After B: one token with probability 0.9, giving 0.36.
+Greedy decoding takes A first and ends with probability 0.30.
+Beam search with $k = 2$ keeps both A and B, extends both, and finds the sequence of probability 0.36.
+
+(b) First token: A 0.4, B 0.35, C 0.25.
+After A: four tokens with probability 0.25 each (sequences of 0.1); after B: four tokens with 0.25 each (0.0875); after C: one token with probability 1 (0.25).
+Beam search with $k = 2$ keeps A and B after the first step and never sees C, so it returns a sequence of probability 0.1 and misses the best, 0.25.
+Early probabilities can be misleading when the continuation is spread thin.

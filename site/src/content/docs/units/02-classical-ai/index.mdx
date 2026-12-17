@@ -1,0 +1,37 @@
+---
+title: 'Unit 2: Classical AI - Search, Planning, and Reasoning'
+description: Heuristic search, game-tree search with chance, Monte Carlo tree search, constraint satisfaction and SAT, logic and planning, and probabilistic reasoning with Bayesian networks and hidden Markov models.
+sidebar:
+  label: Overview
+  order: 0
+---
+
+Before machine learning took over, AI meant search: finding a path, a move, a plan, or an assignment by exploring a space of possibilities cleverly.
+Those methods never went away.
+Monte Carlo tree search is the backbone of AlphaZero (Unit 13), game-tree search with chance nodes is how the falling-block puzzle agent of Unit 12 looks ahead, SAT and SMT solvers check programs and hardware, planners schedule robots and logistics, and test-time search over the outputs of language models (Unit 14) borrows beam search, best-first search, and tree search directly.
+
+You have already written alpha-beta search, and you know algorithms well, so this unit moves quickly over breadth-first search, depth-first search, and plain minimax.
+It spends its time on what a strong algorithms background usually does not cover: why A* is optimal and how to design its heuristics, how to search when the game has dice, the bandit view of Monte Carlo tree search, why modern SAT solvers handle millions of variables, how planners derive heuristics automatically, and exact and approximate inference in probabilistic models.
+
+This unit is short and sits at the start of the reinforcement learning track (see the [course map](/start/course-map/)).
+
+## Lessons
+
+1. **[02.01 Heuristic and local search](/units/02-classical-ai/01-heuristic-search/)**: A* and its optimality, admissible and consistent heuristics, relaxed problems and pattern databases, IDA* and weighted A*, and local search from hill climbing to simulated annealing and beam search.
+2. **02.02 Game-tree search with chance**: a quick review of minimax and alpha-beta, then expectimax, pruning with chance nodes, transposition tables with Zobrist hashing, and evaluation functions.
+3. **02.03 Monte Carlo tree search**: multi-armed bandits and UCB1, UCT and its guarantees, PUCT and learned priors, progressive widening, and MCTS in stochastic games.
+4. **02.04 Constraint satisfaction and SAT**: backtracking, arc consistency, variable and value ordering, DPLL, conflict-driven clause learning, and SMT solvers.
+5. **02.05 Logic and planning**: propositional and first-order logic, resolution, STRIPS and PDDL, planning graphs and automatically derived heuristics, and a preview of planning under uncertainty.
+6. **02.06 Probabilistic reasoning**: Bayesian networks, d-separation, variable elimination, hidden Markov models with the forward-backward and Viterbi algorithms, and Kalman and particle filters.
+
+Lessons without links are not published yet.
+
+## How long it takes
+
+About 40 to 50 hours in total.
+Lessons 02.01 and 02.02 will move fast for you; Monte Carlo tree search, SAT solving, and probabilistic inference are where most of the time goes.
+
+## Main resource
+
+Berkeley's CS188 (Introduction to Artificial Intelligence) has free lecture videos, notes, and projects covering most of this unit.
+Each lesson points to the relevant parts.
