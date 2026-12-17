@@ -1,0 +1,438 @@
+---
+title: Probability for machine learning
+description: Multivariate Gaussians (sampling, conditioning, marginalizing), maximum likelihood and why every classifier is trained by it, exponential families, MAP estimation as regularization, and exact Bayesian inference with conjugate priors and the evidence.
+sidebar:
+  label: 01.03 Probability for ML
+lesson:
+  id: '01.03'
+  hours: 9
+  accurateAsOf: '2026-12-17'
+  prereqs:
+    hard: ['01.01', '01.02']
+    soft: []
+  subskills:
+    - Linear transformations of random vectors and sampling Gaussians with a Cholesky factor
+    - Conditioning and marginalizing multivariate Gaussians (Schur complements)
+    - Maximum likelihood, and recognizing common losses as negative log-likelihoods
+    - Exponential families, the log-partition function, and moment matching
+    - MAP estimation and its correspondence with regularization
+    - Conjugate Bayesian updating (Beta-Bernoulli, Bayesian linear regression) and predictive distributions
+    - The marginal likelihood (evidence) and Bayesian model selection
+---
+
+import TutorCheckpoint from '../../../../components/TutorCheckpoint.astro';
+import Lab from '../../../../components/Lab.astro';
+
+## Why this matters
+
+Almost every loss function in machine learning is a negative log-likelihood in disguise.
+Mean squared error is the likelihood of a Gaussian, cross-entropy is the likelihood of a categorical distribution, and language-model pretraining is maximum likelihood estimation of the next token.
+Weight decay is a Gaussian prior.
+Variational autoencoders and diffusion models (Unit 18) are built from Gaussians that are conditioned, marginalized, and transformed.
+Bandits and RL exploration (Units 11 and 12) use Bayesian posteriors to decide what to try next.
+
+You know probability well, so this lesson spends little time on axioms and single-variable distributions.
+It concentrates on the multivariate Gaussian, which ML uses far more heavily than a probability course does, and on statistical modeling: how to turn a model into a loss, what priors do, and what a Bayesian treatment adds.
+
+**Buzzword decoder.**
+
+- **Likelihood:** $p(\text{data} \mid \theta)$ viewed as a function of the parameters $\theta$, with the data fixed.
+- **MLE (maximum likelihood estimation):** choosing the $\theta$ that makes the observed data most probable.
+- **Prior, posterior:** a distribution over $\theta$ before and after seeing data.
+- **MAP (maximum a posteriori):** choosing the $\theta$ with the highest posterior density.
+- **Conjugate prior:** a prior whose posterior is in the same family, so updating just changes its parameters.
+- **Exponential family:** a broad class of distributions (Gaussian, Bernoulli, categorical, Poisson, and more) with a shared structure that makes their likelihoods convex and their gradients simple.
+- **Evidence (marginal likelihood):** $p(\text{data})$ under a model, with the parameters integrated out; used to compare models.
+- **Precision matrix:** the inverse of a covariance matrix.
+
+## 1. Random vectors
+
+A **random vector** $x \in \mathbb{R}^d$ has a mean $\mu = \mathbb{E}[x]$ and a covariance matrix $\Sigma = \mathbb{E}[(x - \mu)(x - \mu)^\top]$, whose entries are $\Sigma_{ij} = \operatorname{Cov}(x_i, x_j)$.
+$\Sigma$ is symmetric and positive semidefinite (lesson 01.01).
+
+Linear maps act on these simply.
+If $y = A x + b$, then by linearity of expectation
+
+$$
+\mathbb{E}[y] = A \mu + b, \qquad \operatorname{Cov}(y) = \mathbb{E}[A (x - \mu)(x - \mu)^\top A^\top] = A \Sigma A^\top.
+$$
+
+In particular, the variance of a single linear combination is $\operatorname{Var}(a^\top x) = a^\top \Sigma a$, and the direction $a$ (unit length) of greatest variance is the top eigenvector of $\Sigma$, which is principal component analysis (Unit 3).
+
+## 2. The multivariate Gaussian
+
+A random vector has the Gaussian distribution $N(\mu, \Sigma)$, for positive definite $\Sigma$, if its density is
+
+$$
+p(x) = \frac{1}{(2\pi)^{d/2} (\det \Sigma)^{1/2}} \exp\left( -\frac{1}{2} (x - \mu)^\top \Sigma^{-1} (x - \mu) \right).
+$$
+
+The quadratic form $(x - \mu)^\top \Sigma^{-1} (x - \mu)$ is the squared **Mahalanobis distance**.
+Its level sets, and so the density's contours, are ellipsoids with axes along the eigenvectors of $\Sigma$ and semi-axis lengths proportional to $\sqrt{\lambda_i}$.
+
+### Sampling, and why Cholesky
+
+The key structural fact: **a linear transformation of a Gaussian is Gaussian**.
+If $z \sim N(0, I)$ (independent standard normals), then $A z + \mu \sim N(\mu, A A^\top)$.
+(Problem 1 proves it.)
+So to sample from $N(\mu, \Sigma)$, find any $A$ with $A A^\top = \Sigma$.
+The standard choice is the **Cholesky factor** $L$, the lower-triangular matrix with $L L^\top = \Sigma$, which costs $d^3 / 3$ operations to compute and is numerically stable.
+
+The same factor evaluates the density safely.
+Solve $L z = x - \mu$ by forward substitution; then $(x - \mu)^\top \Sigma^{-1} (x - \mu) = \lVert z \rVert^2$, and $\log \det \Sigma = 2 \sum_i \log L_{ii}$.
+Neither step forms $\Sigma^{-1}$ or $\det \Sigma$, both of which overflow, underflow, or lose accuracy for ill-conditioned covariances.
+This pattern, "factor once, then solve", is how all numerical code should handle Gaussians; the lab tests it on a covariance with condition number $10^8$.
+
+**Reparameterization.**
+Writing a sample as $x = \mu + L z$ with $z$ drawn independently of the parameters makes $x$ a differentiable function of $\mu$ and $L$.
+This is the **reparameterization trick**, which lets VAEs (Unit 18) backpropagate through sampling.
+
+### Marginals
+
+Split $x$ into two blocks, $x = (x_1, x_2)$, with
+
+$$
+\mu = \begin{pmatrix} \mu_1 \\ \mu_2 \end{pmatrix}, \qquad \Sigma = \begin{pmatrix} \Sigma_{11} & \Sigma_{12} \\ \Sigma_{21} & \Sigma_{22} \end{pmatrix}, \qquad \Sigma_{21} = \Sigma_{12}^\top.
+$$
+
+The marginal of $x_1$ is $N(\mu_1, \Sigma_{11})$: just drop the other rows and columns.
+(Selecting $x_1$ is a linear map, so this follows from the transformation rule.)
+
+### Conditionals
+
+Given that we observe $x_2 = a$, the conditional distribution of $x_1$ is again Gaussian:
+
+$$
+x_1 \mid x_2 = a \;\sim\; N\left( \mu_1 + \Sigma_{12} \Sigma_{22}^{-1} (a - \mu_2),\;\; \Sigma_{11} - \Sigma_{12} \Sigma_{22}^{-1} \Sigma_{21} \right).
+$$
+
+**Derivation.**
+Let $K = \Sigma_{12} \Sigma_{22}^{-1}$ and define $r = x_1 - K x_2$, the part of $x_1$ that is not linearly predictable from $x_2$.
+Then $\operatorname{Cov}(r, x_2) = \Sigma_{12} - K \Sigma_{22} = 0$.
+The pair $(r, x_2)$ is a linear transformation of $x$, so it is jointly Gaussian, and for jointly Gaussian vectors, zero covariance implies independence.
+So $r$ is independent of $x_2$, with mean $\mu_1 - K \mu_2$ and covariance
+
+$$
+\operatorname{Cov}(r) = \Sigma_{11} - K \Sigma_{21} - \Sigma_{12} K^\top + K \Sigma_{22} K^\top = \Sigma_{11} - \Sigma_{12} \Sigma_{22}^{-1} \Sigma_{21}.
+$$
+
+Now $x_1 = r + K x_2$, and conditioning on $x_2 = a$ leaves $r$'s distribution unchanged, so $x_1 \mid x_2 = a$ is $r + K a$, which gives the formula. $\square$
+
+Things to notice:
+
+- The conditional mean is **linear** in the observation: Gaussian conditioning is linear regression.
+- The conditional covariance $\Sigma_{11} - \Sigma_{12} \Sigma_{22}^{-1} \Sigma_{21}$ (the **Schur complement**) does not depend on the observed value, and is never larger than $\Sigma_{11}$: observing something never increases uncertainty about a Gaussian.
+- In two dimensions with correlation $\rho$: $\mathbb{E}[x_1 \mid x_2] = \mu_1 + \rho \frac{\sigma_1}{\sigma_2}(x_2 - \mu_2)$ and $\operatorname{Var}(x_1 \mid x_2) = \sigma_1^2 (1 - \rho^2)$.
+
+This formula is the engine of Kalman filters, Gaussian processes (a Gaussian process prediction is exactly this conditional), and the closed-form steps inside diffusion models (Unit 18).
+The **precision matrix** $\Sigma^{-1}$ also has a meaning: its $(i, j)$ entry is zero exactly when $x_i$ and $x_j$ are independent given all the other variables (problem 3).
+
+## 3. Maximum likelihood
+
+A **statistical model** is a family of distributions $p(x \mid \theta)$.
+Given independent observations $x_1, \ldots, x_n$, the **likelihood** is $\prod_i p(x_i \mid \theta)$, and the maximum likelihood estimate is
+
+$$
+\hat{\theta}_\text{MLE} = \arg\max_\theta \sum_{i=1}^n \log p(x_i \mid \theta) = \arg\min_\theta \underbrace{-\frac{1}{n} \sum_{i=1}^n \log p(x_i \mid \theta)}_{\text{negative log-likelihood (NLL)}}.
+$$
+
+Taking logarithms turns a product into a sum (and avoids underflow), and dividing by $n$ turns it into an average, which is what a minibatch estimates.
+
+### Every common loss is an NLL
+
+**Regression with Gaussian noise.**
+Model $y = f_\theta(x) + \varepsilon$ with $\varepsilon \sim N(0, \sigma^2)$.
+Then $-\log p(y \mid x, \theta) = \frac{1}{2\sigma^2} (y - f_\theta(x))^2 + \frac{1}{2} \log(2 \pi \sigma^2)$.
+For fixed $\sigma$, the second term is a constant, and minimizing the NLL is minimizing **mean squared error**.
+
+**Binary classification.**
+Model $P(y = 1 \mid x) = \sigma(f_\theta(x))$, with $\sigma$ the logistic function.
+The NLL of one example is $-[y \log p + (1 - y) \log(1 - p)]$, the **binary cross-entropy**.
+With $f_\theta(x) = w^\top x$, this is **logistic regression**.
+
+**Multiclass classification.**
+Model $P(y = k \mid x) = \operatorname{softmax}(f_\theta(x))_k$.
+The NLL is $-\log \operatorname{softmax}(f_\theta(x))_y$, the **cross-entropy loss**, whose gradient you derived in lesson 01.02: $p - e_y$.
+
+**Language modeling.**
+A language model assigns probabilities to sequences by the chain rule, $p(t_1, \ldots, t_T) = \prod_i p(t_i \mid t_{< i})$, with each factor a softmax over the vocabulary.
+Pretraining minimizes the NLL of a huge corpus: maximum likelihood, one next token at a time (Unit 6).
+
+So "choosing a loss" usually means "choosing a noise model".
+If your regression targets have outliers, a Laplace noise model gives the absolute error loss, which is less sensitive to them; if your counts are counts, a Poisson model may fit better than squared error.
+
+### The Gaussian MLE
+
+For data $x_1, \ldots, x_n \in \mathbb{R}^d$ under $N(\mu, \Sigma)$, the NLL is, up to constants,
+
+$$
+\frac{n}{2} \log \det \Sigma + \frac{1}{2} \sum_i (x_i - \mu)^\top \Sigma^{-1} (x_i - \mu).
+$$
+
+Setting the gradient in $\mu$ to zero gives $\hat{\mu} = \bar{x}$, the sample mean.
+Setting the gradient in $\Sigma$ to zero (using lesson 01.02's problem 1d) gives $\hat{\Sigma} = \frac{1}{n} \sum_i (x_i - \bar{x})(x_i - \bar{x})^\top$.
+Note the $1/n$: the MLE of the variance is biased low (problem 4).
+Biased estimators are common and often fine; lesson 01.04 discusses what bias and variance of an estimator mean.
+
+### When the MLE does not exist
+
+On linearly separable data, logistic regression's likelihood can be pushed toward 1 by scaling up any separating $w$, so the NLL decreases forever and has no minimizer: the weights run off to infinity (problem 7).
+Unregularized maximum likelihood overfits in a precise sense.
+The fix is a prior, which is next.
+
+## 4. Exponential families
+
+Many distributions share one form:
+
+$$
+p(x \mid \eta) = h(x) \exp\left( \eta^\top T(x) - A(\eta) \right).
+$$
+
+Here $\eta$ is the **natural parameter**, $T(x)$ the **sufficient statistic**, $h(x)$ a base measure, and $A(\eta) = \log \int h(x) e^{\eta^\top T(x)} dx$ the **log-partition function**, which makes the density integrate to 1.
+
+| Distribution | $T(x)$ | Natural parameter $\eta$ | $A(\eta)$ |
+|---|---|---|---|
+| Bernoulli($\mu$) | $x$ | $\log \frac{\mu}{1 - \mu}$ (the logit) | $\log(1 + e^\eta)$ |
+| Categorical($p$) | one-hot $x$ | logits $z$ (up to a constant) | $\log \sum_k e^{z_k}$ |
+| Gaussian, variance 1 | $x$ | $\mu$ | $\eta^2 / 2$ |
+| Poisson($\lambda$) | $x$ | $\log \lambda$ | $e^\eta$ |
+
+The logits that a classifier outputs are natural parameters, and softmax is the map from natural parameters to means.
+
+**The two key identities.**
+Differentiating $A(\eta) = \log \int h(x) e^{\eta^\top T(x)} dx$ under the integral:
+
+$$
+\nabla A(\eta) = \frac{\int T(x) h(x) e^{\eta^\top T(x)} dx}{\int h(x) e^{\eta^\top T(x)} dx} = \mathbb{E}_\eta[T(x)], \qquad \nabla^2 A(\eta) = \operatorname{Cov}_\eta[T(x)].
+$$
+
+(The second follows by differentiating the first in the same way.)
+Check them on the Bernoulli: $A'(\eta) = \frac{e^\eta}{1 + e^\eta} = \sigma(\eta) = \mu$, and $A''(\eta) = \sigma(\eta)(1 - \sigma(\eta)) = \mu(1 - \mu)$, the variance.
+
+**Consequences.**
+
+- Since covariance matrices are PSD, $A$ is convex, so the NLL $-\sum_i [\eta^\top T(x_i) - A(\eta)]$ is convex in $\eta$: maximum likelihood in the natural parameters is a convex problem with no bad local optima.
+- Setting the NLL's gradient to zero gives **moment matching**: $\mathbb{E}_{\hat{\eta}}[T(x)] = \frac{1}{n} \sum_i T(x_i)$. The MLE is the member of the family whose expected sufficient statistics equal the observed averages. For a categorical distribution, that means the predicted probabilities equal the observed frequencies.
+- In a **generalized linear model**, $\eta = W x$. The gradient of the NLL with respect to $W$ is $(\mathbb{E}_\eta[T] - T(y)) x^\top$: "expected minus observed, times the input". Logistic regression ($X^\top (p - y)$) and softmax regression ($(p - e_y) x^\top$) are instances, and so is the last layer of every classifier network.
+- The data enter the likelihood only through $\sum_i T(x_i)$, which is why $T$ is called sufficient: nothing else about the data matters for estimating $\eta$.
+
+## 5. MAP estimation is regularization
+
+A **prior** $p(\theta)$ expresses beliefs before seeing data.
+Bayes' rule gives the **posterior**
+
+$$
+p(\theta \mid D) = \frac{p(D \mid \theta)\, p(\theta)}{p(D)} \propto p(D \mid \theta)\, p(\theta).
+$$
+
+The **MAP estimate** maximizes it, which means minimizing
+
+$$
+-\log p(D \mid \theta) - \log p(\theta).
+$$
+
+The prior adds a penalty to the NLL.
+
+- A Gaussian prior $\theta \sim N(0, \frac{1}{\alpha} I)$ gives $-\log p(\theta) = \frac{\alpha}{2} \lVert \theta \rVert^2 + \text{const}$: **L2 regularization**, which in neural networks is called **weight decay** (lesson 01.08 explains why it is implemented differently in Adam).
+- A Laplace prior $p(\theta_i) \propto e^{-\lambda |\theta_i|}$ gives **L1 regularization**, which produces exactly sparse solutions (problem 8).
+- For linear regression with noise precision $\beta = 1/\sigma^2$ and prior precision $\alpha$, MAP is **ridge regression** with $\lambda = \alpha / \beta$.
+
+The regularized logistic regression of section 3 always has a unique minimizer, because the penalty makes the objective strongly convex.
+
+MAP has a flaw that is easy to miss: it is **not invariant to reparameterization**.
+Densities change by a Jacobian factor when you change variables, so the mode of the posterior over a probability $p$ and the mode of the posterior over its logit $\log \frac{p}{1 - p}$ correspond to different values of $p$ (problem 11).
+The MLE does not have this problem, since the likelihood is a function, not a density, of the parameters.
+Neither does the fully Bayesian approach.
+
+## 6. Bayesian inference
+
+The Bayesian approach keeps the whole posterior instead of a single best $\theta$, and makes predictions by averaging over it:
+
+$$
+p(x_\text{new} \mid D) = \int p(x_\text{new} \mid \theta)\, p(\theta \mid D)\, d\theta.
+$$
+
+This **posterior predictive** distribution accounts for uncertainty about $\theta$, which matters most when data are scarce.
+The integral is usually intractable, but for **conjugate** priors it has a closed form.
+
+### The Beta-Bernoulli model
+
+A coin lands heads with unknown probability $\mu$.
+Put a $\operatorname{Beta}(a, b)$ prior on it, with density proportional to $\mu^{a - 1} (1 - \mu)^{b - 1}$.
+After observing $h$ heads and $t$ tails, the posterior is
+
+$$
+p(\mu \mid D) \propto \mu^{h} (1 - \mu)^{t} \cdot \mu^{a - 1} (1 - \mu)^{b - 1} = \mu^{a + h - 1} (1 - \mu)^{b + t - 1},
+$$
+
+which is $\operatorname{Beta}(a + h, b + t)$.
+The prior's parameters act as **pseudo-counts**: $a$ imaginary heads and $b$ imaginary tails seen before the real data.
+The posterior predictive probability of heads is the posterior mean, $\frac{a + h}{a + b + h + t}$.
+
+With a uniform prior ($a = b = 1$) and three heads in three flips, the MLE is $\hat{\mu} = 1$: it declares tails impossible.
+The posterior is $\operatorname{Beta}(4, 1)$, whose mean is $4/5$ (Laplace's "rule of succession") and whose central 95% interval is $[0.40, 0.99]$: honest about how little three flips say.
+With 7 heads in 10 flips, the interval is $[0.39, 0.89]$; with 70 in 100, $[0.60, 0.78]$.
+As data accumulate, the posterior concentrates around the MLE and the prior stops mattering.
+
+Unit 11 uses exactly this model for **Thompson sampling** in bandits: sample a $\mu$ from each arm's posterior and pull the arm whose sample is largest, which balances exploration and exploitation automatically.
+
+### Bayesian linear regression
+
+Model $y = X w + \varepsilon$ with $\varepsilon \sim N(0, \frac{1}{\beta} I)$, and prior $w \sim N(0, \frac{1}{\alpha} I)$.
+The log posterior is, up to constants,
+
+$$
+-\frac{\beta}{2} \lVert y - X w \rVert^2 - \frac{\alpha}{2} \lVert w \rVert^2 = -\frac{1}{2} w^\top (\alpha I + \beta X^\top X) w + \beta\, w^\top X^\top y + \text{const}.
+$$
+
+A Gaussian $N(m, S)$ has log density $-\frac{1}{2} w^\top S^{-1} w + w^\top S^{-1} m + \text{const}$.
+Matching the quadratic and linear terms (**completing the square**) gives the posterior $N(m, S)$ with
+
+$$
+S^{-1} = \alpha I + \beta X^\top X, \qquad m = \beta S X^\top y.
+$$
+
+The posterior mean $m$ is the ridge regression solution (section 5), and the posterior adds an uncertainty $S$ around it.
+Precisions add: the posterior precision is the prior precision plus the precision contributed by the data.
+
+For a new input $x_*$, the prediction $y_* = w^\top x_* + \varepsilon$ is a linear function of Gaussians, so
+
+$$
+y_* \mid x_*, D \;\sim\; N\left( m^\top x_*,\;\; \frac{1}{\beta} + x_*^\top S x_* \right).
+$$
+
+The variance has two parts: the irreducible noise $1/\beta$ (**aleatoric** uncertainty) and the uncertainty about $w$, $x_*^\top S x_*$ (**epistemic** uncertainty), which is small near the training data and grows away from it.
+A point prediction from MAP or MLE has no way to say "I have never seen anything like this input"; the posterior predictive does.
+
+### The evidence and model selection
+
+The denominator of Bayes' rule, $p(D) = \int p(D \mid \theta) p(\theta) d\theta$, is the **marginal likelihood** or **evidence**: how probable the data were under the model as a whole, averaging over its parameters.
+For Bayesian linear regression it has a closed form: $y = X w + \varepsilon$ is a sum of independent Gaussians, so $y \sim N(0, \frac{1}{\alpha} X X^\top + \frac{1}{\beta} I)$.
+
+The evidence can compare models with different numbers of parameters, which the maximized likelihood cannot.
+On 30 noisy points from a cubic polynomial, fitting polynomials of increasing degree (with $\alpha = 1$, $\beta = 100$) gives:
+
+| Degree | 1 | 2 | 3 | 4 | 5 | 7 | 9 |
+|---|---|---|---|---|---|---|---|
+| Log evidence | -12.3 | -13.8 | **18.3** | 16.8 | 16.2 | 15.0 | 14.2 |
+| Training MSE | 0.0308 | 0.0299 | 0.0067 | 0.0067 | 0.0066 | 0.0060 | 0.0054 |
+
+The training error keeps falling as the degree grows, but the evidence peaks at the true degree, 3.
+The reason is a kind of automatic Occam's razor: a flexible model can produce many different datasets, so it spreads its probability thinly over all of them, and assigns less probability to the particular dataset observed than a simpler model that fits it equally well.
+The lab reproduces this table.
+
+### Why deep learning is rarely fully Bayesian
+
+For a neural network, the posterior over millions of weights has no closed form, and the integrals above are intractable.
+The approximations are a large research area: the **Laplace approximation** (a Gaussian at the MAP estimate, with covariance from the Hessian), **variational inference** (fit a simple distribution to the posterior by optimization, the idea behind VAEs in Unit 18), **MCMC** (draw samples from the posterior, lesson 01.05), and cheap proxies such as ensembles of independently trained networks.
+Most large-scale practice uses MAP (training with weight decay) and gets uncertainty, if at all, from ensembles or calibration.
+
+## Summary
+
+- For $y = A x + b$: mean $A\mu + b$, covariance $A \Sigma A^\top$. A linear transformation of a Gaussian is Gaussian, so $\mu + L z$ with $L L^\top = \Sigma$ samples $N(\mu, \Sigma)$. Evaluate Gaussian densities with Cholesky solves, never with explicit inverses.
+- Marginals of a Gaussian drop rows and columns. Conditionals are Gaussian with mean $\mu_1 + \Sigma_{12} \Sigma_{22}^{-1} (a - \mu_2)$ and covariance $\Sigma_{11} - \Sigma_{12} \Sigma_{22}^{-1} \Sigma_{21}$.
+- MLE minimizes the average negative log-likelihood. MSE, binary cross-entropy, cross-entropy, and language-model pretraining are all MLE under different noise models.
+- In an exponential family, $\nabla A = \mathbb{E}[T]$ and $\nabla^2 A = \operatorname{Cov}[T]$, so the NLL is convex in the natural parameters, the MLE matches moments, and gradients are "expected minus observed".
+- MAP adds $-\log p(\theta)$ to the NLL: a Gaussian prior is L2 regularization, a Laplace prior is L1.
+- Conjugate updating: Beta$(a, b)$ becomes Beta$(a + h, b + t)$; Bayesian linear regression has posterior precision $\alpha I + \beta X^\top X$ and mean equal to ridge regression. The predictive variance separates noise from parameter uncertainty.
+- The evidence $p(D)$ penalizes unnecessary flexibility and can select model complexity.
+
+## Readings
+
+- **Required:** Murphy, [*Probabilistic Machine Learning: An Introduction*](https://probml.github.io/pml-book/book1.html) (free PDF), sections 3.2 (multivariate Gaussians), 4.2 (MLE), and 4.6 (Bayesian statistics), about 2 hours. Skim what you already know.
+- **Optional:** Murphy, same book, section 3.4 on exponential families, for a fuller treatment of section 4.
+- **Optional:** Rasmussen and Williams, [*Gaussian Processes for Machine Learning*](http://gaussianprocess.org/gpml/chapters/RW.pdf) (free PDF), chapter 2: Bayesian linear regression and its extension to Gaussian processes, using exactly section 2's conditioning formula.
+- **Optional:** MacKay, [*Information Theory, Inference, and Learning Algorithms*](https://www.inference.org.uk/itprnn/book.pdf) (free PDF), chapter 28 on model comparison and Occam's razor: the classic explanation of why the evidence penalizes complexity.
+
+## Tutor checkpoint
+
+<TutorCheckpoint />
+
+## Problem set
+
+Write your answers in `workspace/problems/01.03.md`.
+[Solutions](/units/01-math/03-probability-solutions/) are on a separate page.
+
+**Problem 1 (linear transformations).**
+(a) Use the moment generating function $M_x(t) = \mathbb{E}[e^{t^\top x}] = \exp(t^\top \mu + \frac{1}{2} t^\top \Sigma t)$ of $N(\mu, \Sigma)$ to prove that $A x + b \sim N(A\mu + b, A \Sigma A^\top)$.
+(b) Show that if $z \sim N(0, I_d)$ and $Q$ is orthogonal, then $Q z \sim N(0, I_d)$. What does this say about the shape of the standard Gaussian?
+(c) The Cholesky factor is not the only matrix with $A A^\top = \Sigma$. Describe all of them.
+
+**Problem 2 (conditioning in two dimensions).**
+Heights of fathers and sons (in cm) are jointly Gaussian, each with mean 175 and standard deviation 7, with correlation 0.5.
+(a) What is the distribution of a son's height given that his father is 189 cm tall?
+(b) Explain "regression to the mean" using this answer.
+(c) What is the conditional standard deviation, and how much has observing the father reduced the uncertainty?
+
+**Problem 3 (zeros of the precision matrix).**
+Let $x \sim N(0, \Sigma)$ and $\Lambda = \Sigma^{-1}$.
+(a) Show that the conditional distribution of $(x_i, x_j)$ given all other coordinates has covariance equal to the inverse of the $2 \times 2$ block $\begin{pmatrix} \Lambda_{ii} & \Lambda_{ij} \\ \Lambda_{ji} & \Lambda_{jj} \end{pmatrix}$. (Use the block-inverse identity: the top-left block of $\Sigma^{-1}$ is the inverse of the Schur complement $\Sigma_{11} - \Sigma_{12} \Sigma_{22}^{-1} \Sigma_{21}$.)
+(b) Conclude that $\Lambda_{ij} = 0$ if and only if $x_i$ and $x_j$ are independent given the rest.
+(c) Give a $3 \times 3$ example where $\Sigma_{13} \ne 0$ but $\Lambda_{13} = 0$, and interpret it.
+
+**Problem 4 (bias of the variance MLE).**
+For i.i.d. $x_1, \ldots, x_n$ with variance $\sigma^2$, show that $\mathbb{E}\left[\frac{1}{n} \sum_i (x_i - \bar{x})^2\right] = \frac{n - 1}{n} \sigma^2$. Where does the missing $\sigma^2 / n$ go?
+
+**Problem 5 (exponential families).**
+(a) Write the Poisson distribution $p(x) = \lambda^x e^{-\lambda} / x!$ in exponential-family form, and verify that $A'(\eta)$ and $A''(\eta)$ give its mean and variance.
+(b) Do the same for the Gaussian $N(\mu, \sigma^2)$ with both parameters unknown: show that $T(x) = (x, x^2)$ and find $\eta$ and $A(\eta)$.
+(c) Poisson regression models counts with $\eta = w^\top x$. Write its NLL and its gradient, and check that the gradient is "expected minus observed, times the input".
+
+**Problem 6 (moment matching).**
+(a) Prove that the MLE in an exponential family satisfies $\mathbb{E}_{\hat{\eta}}[T(x)] = \frac{1}{n} \sum_i T(x_i)$.
+(b) Apply it to a categorical distribution: show that the MLE probabilities are the observed frequencies.
+(c) A softmax classifier with a bias term is trained to convergence (zero gradient) without regularization. Show that, averaged over the training set, its predicted probability for each class equals the frequency of that class.
+
+**Problem 7 (separable data).**
+(a) Suppose $w^*$ separates the data strictly: $(2 y_i - 1)\, w^{*\top} x_i > 0$ for every $i$. Show that the logistic NLL of $c\, w^*$ decreases to 0 as $c \to \infty$, so no minimizer exists.
+(b) Show that with an L2 penalty $\frac{\lambda}{2} \lVert w \rVert^2$, $\lambda > 0$, the objective has exactly one minimizer.
+(c) Gradient descent on the unregularized loss still produces some sequence of $w$'s. In which direction does $w_t / \lVert w_t \rVert$ go? (Look up "the implicit bias of gradient descent on separable data", Soudry et al. 2018; lesson 01.10 returns to it.)
+
+**Problem 8 (L1 and sparsity).**
+In one dimension, minimize $\frac{1}{2}(\theta - z)^2 + \lambda |\theta|$.
+(a) Show that the solution is the **soft-thresholding** operator $\operatorname{sign}(z) \max(|z| - \lambda, 0)$.
+(b) Compare with the L2 version $\frac{1}{2}(\theta - z)^2 + \frac{\lambda}{2} \theta^2$, and explain why L1 produces exact zeros while L2 only shrinks.
+
+**Problem 9 (Beta-Bernoulli).**
+(a) Show that the posterior mean $\frac{a + h}{a + b + n}$ (with $n = h + t$) is a weighted average of the prior mean $\frac{a}{a + b}$ and the MLE $\frac{h}{n}$, and find the weights.
+(b) Show that updating on data in two batches, one after the other, gives the same posterior as updating once on all of it.
+(c) A click-through rate is believed to be around 2%, with the confidence of about 100 observations. Choose $a$ and $b$, then compute the posterior mean after 3 clicks in 50 views.
+
+**Problem 10 (Bayesian linear regression).**
+(a) Show that as $\alpha \to 0$, the posterior mean tends to the ordinary least-squares solution (when $X^\top X$ is invertible).
+(b) Show that adding a data point never increases the predictive variance at any input. (Hint: compare $S^{-1}$ before and after in the PSD order, and use that $A \succeq B \succ 0$ implies $B^{-1} \succeq A^{-1}$.)
+(c) Derive the evidence formula $y \sim N(0, \frac{1}{\alpha} X X^\top + \frac{1}{\beta} I)$.
+
+**Problem 11 (MAP depends on the parameterization).**
+After 3 heads in 3 flips with a uniform prior, the posterior over $\mu$ is $\operatorname{Beta}(4, 1)$.
+(a) What is the MAP estimate of $\mu$?
+(b) Let $\theta = \log \frac{\mu}{1 - \mu}$. Find the posterior density of $\theta$ (with the Jacobian $d\mu / d\theta = \mu(1 - \mu)$), and its mode. What value of $\mu$ does it correspond to?
+(c) Why do the posterior mean and the posterior predictive not have this problem?
+
+## Lab
+
+<Lab dir="01.03-probability" compute="Laptop CPU" hours={3} />
+
+You will sample, evaluate, and condition multivariate Gaussians with Cholesky factors, fit logistic regression by Newton's method (and watch its MLE diverge on separable data), and implement Beta-Bernoulli updating, Bayesian linear regression with predictive uncertainty, and the evidence, which picks the right polynomial degree.
+
+## Rabbit holes
+
+- **Gaussian processes.**
+  Bayesian linear regression with infinitely many features becomes a distribution over functions, defined by a kernel.
+  Chapter 2 of Rasmussen and Williams makes the jump, and randomly initialized neural networks become Gaussian processes as their width goes to infinity (the "neural network Gaussian process"; lesson 01.10 covers the related neural tangent kernel).
+- **Calibration.**
+  A classifier is calibrated if, among inputs where it predicts 70%, 70% are positive.
+  Guo et al. (2017), "On Calibration of Modern Neural Networks", found that deep networks are overconfident and that a one-parameter fix (temperature scaling) largely repairs it.
+- **Empirical Bayes.**
+  Choosing prior parameters by maximizing the evidence, as in the lab's stretch goal, is called empirical Bayes or type-II maximum likelihood.
+  When is it a principled shortcut, and when does it overfit?
+
+## External resources
+
+All free:
+
+- [3Blue1Brown, "Bayes theorem, the geometry of changing beliefs"](https://www.youtube.com/watch?v=HZGCoVF3YvM): a quick visual refresher on Bayes' rule.
+- [Murphy, *Probabilistic Machine Learning: An Introduction*](https://probml.github.io/pml-book/book1.html): the free reference text for this lesson and much of Unit 3; chapters 2 to 4 cover probability and statistics for ML.
+- [Distill, "A Visual Exploration of Gaussian Processes"](https://distill.pub/2019/visual-exploration-gaussian-processes/): interactive pictures of Gaussian conditioning and marginalization, the best way to build intuition for section 2.
+- [Bishop and Bishop, *Deep Learning: Foundations and Concepts*](https://www.bishopbook.com/): free to read online; chapters 2 and 3 cover probability and standard distributions in ML notation.
+- [Stanford CS229 lecture notes](https://cs229.stanford.edu/main_notes.pdf): the chapter on generalized linear models derives logistic and softmax regression from exponential families.

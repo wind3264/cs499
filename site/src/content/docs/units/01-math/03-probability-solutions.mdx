@@ -1,0 +1,164 @@
+---
+title: 'Solutions: Probability for machine learning'
+description: Worked solutions to the lesson 01.03 problem set.
+sidebar:
+  hidden: true
+---
+
+Solutions to the [lesson 01.03](/units/01-math/03-probability/) problem set.
+Try each problem seriously before reading its solution; the point is the reasoning, not the answer.
+
+## Problem 1
+
+(a) $M_{Ax + b}(t) = \mathbb{E}[e^{t^\top (A x + b)}] = e^{t^\top b}\, \mathbb{E}[e^{(A^\top t)^\top x}] = e^{t^\top b} M_x(A^\top t)$.
+Substituting the Gaussian MGF:
+$$
+e^{t^\top b} \exp\left( t^\top A \mu + \tfrac{1}{2} t^\top A \Sigma A^\top t \right) = \exp\left( t^\top (A\mu + b) + \tfrac{1}{2} t^\top (A \Sigma A^\top) t \right),
+$$
+which is the MGF of $N(A\mu + b, A \Sigma A^\top)$.
+Since the MGF exists everywhere and determines the distribution, $Ax + b$ has that distribution.
+(If $A \Sigma A^\top$ is singular, this is a degenerate Gaussian concentrated on a subspace, with no density, but the statement still holds.)
+
+(b) $Qz \sim N(0, Q I Q^\top) = N(0, I)$.
+The standard Gaussian is rotationally symmetric: its density depends only on $\lVert z \rVert$, and every direction is alike.
+This is why a normalized Gaussian vector $z / \lVert z \rVert$ is uniformly distributed on the sphere, a fact lesson 01.11 uses.
+
+(c) For square $A$: $A A^\top = \Sigma = L L^\top$ if and only if $(L^{-1} A)(L^{-1} A)^\top = I$, that is, $L^{-1} A = Q$ is orthogonal.
+So the square solutions are exactly $A = L Q$ for orthogonal $Q$.
+One notable choice is the symmetric square root $\Sigma^{1/2} = U \Lambda^{1/2} U^\top$ from the eigendecomposition.
+(Non-square $A$ of shape $d \times k$ with $k > d$ also work, for example $[L \; 0]$, which samples using extra unused noise.)
+
+## Problem 2
+
+(a) With $\mu_1 = \mu_2 = 175$, $\sigma_1 = \sigma_2 = 7$, $\rho = 0.5$: the conditional mean is $175 + 0.5 \cdot \frac{7}{7} (189 - 175) = 182$ cm, and the conditional variance is $49 (1 - 0.25) = 36.75$.
+So the son's height is $N(182, 36.75)$, a standard deviation of about 6.06 cm.
+
+(b) The father is 2 standard deviations above average, but the son's expected height is only 1 standard deviation above.
+Whenever $|\rho| < 1$, the conditional mean is pulled toward the overall mean by the factor $\rho$.
+Nothing causal is happening: part of what made the father unusual is not shared with the son, so extreme values in one variable predict less extreme values in the other.
+The same effect explains why the best performer in one evaluation usually does worse on the next (lesson 00.06's selection bias).
+
+(c) The conditional standard deviation is $7 \sqrt{1 - \rho^2} \approx 6.06$ cm, compared to 7 cm unconditionally: the variance falls by 25% ($\rho^2$), the standard deviation by only about 13%.
+A correlation of 0.5 sounds substantial but explains only a quarter of the variance.
+
+## Problem 3
+
+(a) Let block 1 be $(x_i, x_j)$ and block 2 everything else.
+By section 2, the conditional covariance of block 1 given block 2 is the Schur complement $\Sigma_{11} - \Sigma_{12} \Sigma_{22}^{-1} \Sigma_{21}$.
+The block-inverse identity says that the top-left block of $\Sigma^{-1}$ is the inverse of this Schur complement.
+So the conditional covariance is the inverse of the $2 \times 2$ block $\Lambda_{11}$ of $\Lambda$.
+
+(b) The inverse of $\begin{pmatrix} \Lambda_{ii} & \Lambda_{ij} \\ \Lambda_{ij} & \Lambda_{jj} \end{pmatrix}$ is $\frac{1}{\Lambda_{ii}\Lambda_{jj} - \Lambda_{ij}^2} \begin{pmatrix} \Lambda_{jj} & -\Lambda_{ij} \\ -\Lambda_{ij} & \Lambda_{ii} \end{pmatrix}$, so the conditional covariance of $x_i$ and $x_j$ is zero exactly when $\Lambda_{ij} = 0$.
+For a Gaussian (and the conditional is Gaussian), zero covariance is equivalent to independence.
+
+(c) Let $x_1 \sim N(0, 1)$, $x_2 = x_1 + \varepsilon_2$, $x_3 = x_2 + \varepsilon_3$, with independent standard normal noise.
+Then
+$$
+\Sigma = \begin{pmatrix} 1 & 1 & 1 \\ 1 & 2 & 2 \\ 1 & 2 & 3 \end{pmatrix}, \qquad \Lambda = \Sigma^{-1} = \begin{pmatrix} 2 & -1 & 0 \\ -1 & 2 & -1 \\ 0 & -1 & 1 \end{pmatrix}.
+$$
+$x_1$ and $x_3$ are correlated, since $x_1$ influences $x_3$ through $x_2$, but once $x_2$ is known, $x_1$ tells you nothing more about $x_3$.
+This is a Markov chain, and the precision matrix of a Gaussian Markov chain is tridiagonal.
+Sparse precision matrices describe Gaussian graphical models: an edge between $i$ and $j$ exactly where $\Lambda_{ij} \ne 0$.
+
+## Problem 4
+
+Write $x_i - \bar{x} = (x_i - \mu) - (\bar{x} - \mu)$ and expand:
+$$
+\sum_i (x_i - \bar{x})^2 = \sum_i (x_i - \mu)^2 - 2 (\bar{x} - \mu) \sum_i (x_i - \mu) + n (\bar{x} - \mu)^2 = \sum_i (x_i - \mu)^2 - n (\bar{x} - \mu)^2,
+$$
+since $\sum_i (x_i - \mu) = n(\bar{x} - \mu)$.
+Taking expectations: $n \sigma^2 - n \operatorname{Var}(\bar{x}) = n\sigma^2 - \sigma^2 = (n - 1)\sigma^2$.
+Dividing by $n$ gives $\frac{n-1}{n} \sigma^2$.
+
+The missing $\sigma^2 / n$ is the variance of $\bar{x}$ itself.
+The sample mean is fitted to the same data, and it is always closer to the data than the true mean is (it minimizes the sum of squared deviations), so deviations from it understate the true spread.
+Dividing by $n - 1$ (Bessel's correction) removes the bias.
+
+## Problem 5
+
+(a) $p(x) = \frac{1}{x!} \exp(x \log \lambda - \lambda)$, so $T(x) = x$, $\eta = \log \lambda$, $h(x) = 1/x!$, and $A(\eta) = \lambda = e^\eta$.
+Then $A'(\eta) = e^\eta = \lambda$ (the mean) and $A''(\eta) = e^\eta = \lambda$ (the variance), as expected for a Poisson.
+
+(b) $\log p(x) = -\frac{(x - \mu)^2}{2\sigma^2} - \frac{1}{2} \log(2\pi\sigma^2) = \frac{\mu}{\sigma^2} x - \frac{1}{2\sigma^2} x^2 - \frac{\mu^2}{2\sigma^2} - \frac{1}{2} \log \sigma^2 - \frac{1}{2} \log 2\pi$.
+So $T(x) = (x, x^2)$, $\eta = \left( \frac{\mu}{\sigma^2}, -\frac{1}{2\sigma^2} \right)$, $h(x) = \frac{1}{\sqrt{2\pi}}$, and
+$$
+A(\eta) = \frac{\mu^2}{2\sigma^2} + \frac{1}{2} \log \sigma^2 = -\frac{\eta_1^2}{4 \eta_2} - \frac{1}{2} \log(-2\eta_2).
+$$
+(As a check, $\partial A / \partial \eta_1 = -\frac{\eta_1}{2\eta_2} = \mu$.)
+
+(c) With $\lambda_i = e^{w^\top x_i}$, the NLL is $\sum_i \left( e^{w^\top x_i} - y_i\, w^\top x_i + \log y_i! \right)$, and its gradient is $\sum_i (e^{w^\top x_i} - y_i) x_i$: the expected count minus the observed count, times the input.
+
+## Problem 6
+
+(a) The NLL is $-\sum_i \left( \eta^\top T(x_i) - A(\eta) \right) - \sum_i \log h(x_i)$, with gradient $-\sum_i T(x_i) + n \nabla A(\eta) = n \left( \mathbb{E}_\eta[T] - \frac{1}{n} \sum_i T(x_i) \right)$.
+The NLL is convex, so its minimizer is where this vanishes.
+
+(b) With $T(x)$ the one-hot vector, $\mathbb{E}_\eta[T] = p$, the vector of probabilities, and $\frac{1}{n} \sum_i T(x_i)$ is the vector of observed frequencies. They are equal at the MLE.
+(Strictly, the categorical with logits is over-parameterized, since adding a constant to all logits changes nothing; the argument goes through with any one representative.)
+
+(c) The gradient of the mean cross-entropy with respect to the bias $b_k$ of class $k$ is $\frac{1}{n} \sum_i (p_{ik} - y_{ik})$, the average of the $k$-th entry of $p - e_y$.
+At a zero gradient, $\frac{1}{n} \sum_i p_{ik} = \frac{1}{n} \sum_i y_{ik}$, which is the frequency of class $k$.
+A trained classifier with biases is automatically calibrated "on average" over the training set, though not necessarily on any subset of it.
+
+## Problem 7
+
+(a) Write $s_i = 2y_i - 1 \in \{-1, +1\}$ and $m_i = s_i\, w^{*\top} x_i > 0$.
+The NLL of one example is $\log(1 + e^{-s_i w^\top x_i})$, so for $c\, w^*$ it is $\log(1 + e^{-c m_i})$, which decreases strictly to 0 as $c \to \infty$.
+The total NLL is positive for every finite $w$ and approaches 0 along this ray, so its infimum, 0, is not attained.
+
+(b) The NLL is convex (its Hessian $X^\top \operatorname{diag}(p(1 - p)) X$ is PSD), so adding $\frac{\lambda}{2} \lVert w \rVert^2$ makes the objective $\lambda$-strongly convex.
+A strongly convex function grows at least quadratically, so it has a minimizer, and it cannot have two (the midpoint would be strictly lower).
+
+(c) Soudry et al. showed that $w_t / \lVert w_t \rVert$ converges to the direction of the **hard-margin support vector machine**: the separator that maximizes the minimum margin $\min_i m_i / \lVert w \rVert$.
+The norm grows like $\log t$, so the convergence of the direction is very slow.
+Gradient descent therefore has a preferred solution even when the loss does not: an implicit bias, a central theme of lesson 01.10.
+
+## Problem 8
+
+(a) The objective is convex. For $\theta \ne 0$ it is differentiable, with derivative $\theta - z + \lambda \operatorname{sign}(\theta)$.
+If $z > \lambda$, the derivative vanishes at $\theta = z - \lambda > 0$.
+If $z < -\lambda$, it vanishes at $\theta = z + \lambda < 0$.
+If $|z| \le \lambda$, there is no zero for $\theta \ne 0$: for $\theta > 0$ the derivative is $\theta + (\lambda - z) > 0$, and for $\theta < 0$ it is $\theta - (\lambda + z) < 0$, so the function decreases to $\theta = 0$ and increases after it, and the minimum is at 0.
+Together, $\theta^* = \operatorname{sign}(z) \max(|z| - \lambda, 0)$.
+
+(b) The L2 version gives $\theta^* = z / (1 + \lambda)$, which is zero only if $z = 0$.
+The L2 penalty's slope $\lambda \theta$ vanishes near 0, so near zero it is too weak to pull a nonzero $z$ all the way in.
+The L1 penalty's slope is $\lambda$ no matter how small $|\theta|$ is, so whenever the data's pull $|z|$ is weaker than $\lambda$, it wins and $\theta$ is exactly 0.
+This is why L1 regularization (the lasso) selects features.
+
+## Problem 9
+
+(a) $\frac{a + h}{a + b + n} = \frac{a + b}{a + b + n} \cdot \frac{a}{a + b} + \frac{n}{a + b + n} \cdot \frac{h}{n}$.
+The weights are the prior's pseudo-count $a + b$ and the real count $n$, normalized: the prior acts like $a + b$ extra observations.
+
+(b) After the first batch ($h_1, t_1$), the posterior is Beta$(a + h_1, b + t_1)$. Using it as the prior for the second batch gives Beta$(a + h_1 + h_2, b + t_1 + t_2)$, the same as one update with all the data.
+More generally, $p(\theta \mid D_1, D_2) \propto p(D_2 \mid \theta) p(D_1 \mid \theta) p(\theta) \propto p(D_2 \mid \theta)\, p(\theta \mid D_1)$ for conditionally independent batches, so sequential updating always agrees with batch updating.
+
+(c) Prior mean 0.02 with $a + b = 100$ gives $a = 2$, $b = 98$.
+After 3 clicks in 50 views, the posterior is Beta$(5, 145)$, with mean $5 / 150 \approx 3.3\%$.
+The raw rate, $3 / 50 = 6\%$, is pulled most of the way back toward the prior, because 50 views are only half as informative as the prior.
+
+## Problem 10
+
+(a) $m = \beta (\alpha I + \beta X^\top X)^{-1} X^\top y = (\frac{\alpha}{\beta} I + X^\top X)^{-1} X^\top y$, which tends to $(X^\top X)^{-1} X^\top y$ as $\alpha \to 0$, by continuity of the inverse at the invertible matrix $X^\top X$.
+
+(b) Adding a point $(x, y)$ changes the posterior precision from $S^{-1}$ to $S'^{-1} = S^{-1} + \beta x x^\top \succeq S^{-1}$.
+Inverting reverses the order: $S' \preceq S$.
+So for every $x_*$, $x_*^\top S' x_* \le x_*^\top S x_*$, and the predictive variance $\frac{1}{\beta} + x_*^\top S x_*$ cannot increase.
+(The observed $y$ does not enter: in a Gaussian model, how much you learn depends on where you measure, not on what you see.)
+
+(c) $y = X w + \varepsilon$, where $w \sim N(0, \frac{1}{\alpha} I)$ and $\varepsilon \sim N(0, \frac{1}{\beta} I)$ are independent.
+So $(w, \varepsilon)$ is jointly Gaussian, and $y$ is a linear function of it, hence Gaussian, with mean $X \cdot 0 + 0 = 0$ and covariance $X (\frac{1}{\alpha} I) X^\top + \frac{1}{\beta} I$ (the cross terms vanish by independence).
+
+## Problem 11
+
+(a) The Beta$(4, 1)$ density is proportional to $\mu^3$ on $[0, 1]$, which is maximized at $\mu = 1$, the same as the MLE.
+
+(b) $p_\theta(\theta) = p_\mu(\mu(\theta)) \left| \frac{d\mu}{d\theta} \right| \propto \mu^3 \cdot \mu (1 - \mu) = \mu^4 (1 - \mu)$, with $\mu = \sigma(\theta)$.
+Since $\mu$ is increasing in $\theta$, maximize over $\mu$: the derivative of $\mu^4 (1 - \mu)$ is $\mu^3 (4 - 5\mu)$, which vanishes at $\mu = 4/5$.
+So the MAP estimate in the logit parameterization corresponds to $\mu = 0.8$, while the MAP in the original parameterization was $\mu = 1$.
+Same posterior, same data, different "most probable" value.
+
+(c) The posterior predictive $\int p(x \mid \theta) p(\theta \mid D) d\theta$ is an expectation of a probability, and expectations do not depend on how you parameterize the variable you integrate over (the change of variables formula exactly compensates the Jacobian).
+The posterior mean of $\mu$ is also an expectation, of $\mu$ itself; it is invariant as long as you compute the mean of the same quantity $\mu$.
+Modes of densities are not invariant, because the Jacobian factor moves them.

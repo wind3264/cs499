@@ -27,7 +27,7 @@ There are no grades, exams, or deadlines, and none should ever be added.
 ## Current state
 
 - Phase: building content (owner authorized continuous building on 2026-12-17; keep going until told to stop).
-- Published lessons: all of Unit 0 (00.01-00.06), and 01.01-01.02. Next: 01.03 (probability for ML).
+- Published lessons: all of Unit 0 (00.01-00.06), and 01.01-01.03. Next: 01.04 (statistics and Monte Carlo).
 - Not yet verified end to end: completing GitHub sign-in (needs the owner to click "Authorize" on GitHub once); everything up to that redirect works locally and in production.
 
 ## Infrastructure
