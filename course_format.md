@@ -192,7 +192,7 @@ Friends taking the course need their own Claude access and the `socratic-tutor` 
 
 ## Decision 8: How the course gets built and maintained
 
-Stable foundational units (0-5, plus 2, 3, 11, 12, 13, which change slowly) can be written as far ahead as time allows.
+Stable foundational units (0-5 and 11-13, which change slowly) can be written as far ahead as time allows.
 Fast-moving units (6, 9, 10, 14, 15, 16, 17, 20) are written just in time, about one unit ahead of the learner, so they stay current in a field that moves monthly.
 
 - **Calibrate from evidence:** before writing a unit, read the owner's saved tutor states and recent work to adjust depth.
