@@ -1,0 +1,136 @@
+---
+title: 'Solutions: Information theory'
+description: Worked solutions to the lesson 01.06 problem set.
+sidebar:
+  hidden: true
+---
+
+Solutions to the [lesson 01.06](/units/01-math/06-information-theory/) problem set.
+Try each problem seriously before reading its solution; the point is the reasoning, not the answer.
+
+## Problem 1
+
+Lower bound: every term $-p(x) \log p(x)$ is nonnegative for $p(x) \in [0, 1]$, so $H \ge 0$, with equality exactly when every term is zero, that is, when each $p(x)$ is 0 or 1: a point mass.
+
+Upper bound: with $u$ uniform on the $K$ outcomes, $\mathrm{KL}(p \,\|\, u) = \sum_x p(x) \log \frac{p(x)}{1/K} = \log K - H(p)$.
+By Gibbs' inequality this is nonnegative, so $H(p) \le \log K$, with equality exactly when $p = u$.
+
+## Problem 2
+
+(a) $\mathrm{KL}(p \,\|\, q) = \frac{1}{2} \log_2 \frac{0.5}{0.9} + \frac{1}{2} \log_2 \frac{0.5}{0.1} = \frac{1}{2}(-0.848) + \frac{1}{2}(2.322) \approx 0.737$ bits.
+$\mathrm{KL}(q \,\|\, p) = 0.9 \log_2 1.8 + 0.1 \log_2 0.2 \approx 0.763 - 0.232 = 0.531$ bits.
+The two directions differ.
+
+(b) $\log \frac{p(x)}{q(x)} = \frac{(x - \mu_2)^2 - (x - \mu_1)^2}{2\sigma^2} = \frac{(\mu_1 - \mu_2)(2x - \mu_1 - \mu_2)}{2\sigma^2}$.
+Taking the expectation under $p$, where $\mathbb{E}[x] = \mu_1$, gives $\frac{(\mu_1 - \mu_2)(\mu_1 - \mu_2)}{2\sigma^2} = \frac{(\mu_1 - \mu_2)^2}{2\sigma^2}$.
+
+(c) $\log \frac{p_1(x_1) p_2(x_2)}{q_1(x_1) q_2(x_2)} = \log \frac{p_1(x_1)}{q_1(x_1)} + \log \frac{p_2(x_2)}{q_2(x_2)}$, and the expectation of a sum is the sum of the expectations, each depending on one component only.
+More generally, the **chain rule** for KL says that the KL between two distributions over sequences is the sum over positions of the expected per-position KL between the conditional next-token distributions.
+So a sequence-level KL grows roughly linearly with length, which is why RLHF implementations usually apply the KL penalty per token and why its coefficient must be chosen with the typical response length in mind.
+
+## Problem 3
+
+(a) Place the codewords as nodes in the infinite binary tree (0 = left, 1 = right).
+Let $L$ be the largest length.
+A codeword of length $\ell$ has $2^{L - \ell}$ descendants at depth $L$.
+In a prefix code, no codeword is an ancestor of another, so these sets of descendants are disjoint, and together they contain at most the $2^L$ nodes at depth $L$.
+So $\sum_x 2^{L - \ell(x)} \le 2^L$; divide by $2^L$.
+
+(b) Sort the lengths in increasing order and assign codewords greedily: give each symbol the leftmost node at its depth that is not a descendant of a previously assigned codeword.
+Equivalently, the $i$-th codeword is the first $\ell_i$ bits of the binary expansion of $\sum_{j < i} 2^{-\ell_j}$.
+Kraft's inequality guarantees that the cumulative sums stay below 1, so a free node always exists.
+
+(c) $\ell(x) \ge -\log_2 p(x)$, so $2^{-\ell(x)} \le p(x)$, and summing gives $\sum_x 2^{-\ell(x)} \le 1$.
+And $\ell(x) < -\log_2 p(x) + 1$, so $\mathbb{E}[\ell] < H(p) + 1$.
+
+## Problem 4
+
+(a) Huffman repeatedly merges the two least likely nodes: $0.1 + 0.2 = 0.3$; then $0.3 + 0.3 = 0.6$; then $0.4 + 0.6 = 1$.
+The resulting lengths are 1, 2, 3, 3 for probabilities 0.4, 0.3, 0.2, 0.1 (for example, codewords 0, 10, 110, 111).
+The expected length is $0.4 + 0.6 + 0.6 + 0.3 = 1.9$ bits.
+
+(b) $H = -(0.4 \log_2 0.4 + 0.3 \log_2 0.3 + 0.2 \log_2 0.2 + 0.1 \log_2 0.1) \approx 0.529 + 0.521 + 0.464 + 0.332 = 1.846$ bits.
+The lengths $\lceil -\log_2 p \rceil$ are 2, 2, 3, 4, with expected length $0.8 + 0.6 + 0.6 + 0.4 = 2.4$ bits: valid, but worse than Huffman.
+
+(c) About $1000 \times 1.846 \approx 1846$ bits, plus about 2, compared with 1,900 for Huffman.
+The gap is small here; it is large for skewed distributions, where Huffman must spend at least 1 bit on a symbol that carries much less.
+
+## Problem 5
+
+(a) $H(p, q) - H(p, p) = \mathrm{KL}(p \,\|\, q) \ge 0$, with equality only when $q = p$.
+
+(b) $\hat{p}(x)$ is the fraction of the dataset equal to $x$, so $-\frac{1}{n}\sum_i \log q(x_i) = -\sum_x \hat{p}(x) \log q(x) = H(\hat{p}, q)$, grouping identical terms.
+
+(c) The **training** loss is $H(\hat{p}_\text{train}, q)$, which can go far below the entropy of the true distribution once the model memorizes the training set: the empirical distribution of a finite sample has much lower entropy than the process that generated it.
+The **held-out** loss estimates $H(p_\text{true}, q) \ge H(p_\text{true})$, and cannot go below the true entropy.
+So the model has memorized (overfit), and the honest number is the validation loss.
+
+## Problem 6
+
+(a) $\mathrm{KL}(p \,\|\, q) = -H(p) - \mathbb{E}_p[\log q(x)]$, and $-\mathbb{E}_p[\log q(x)] = \frac{1}{2}\log(2\pi\sigma^2) + \frac{\mathbb{E}_p[(x - \mu)^2]}{2\sigma^2}$.
+Minimizing over $\mu$ gives $\mu = \mathbb{E}_p[x] = 0$, and then over $\sigma^2$ gives $\sigma^2 = \mathbb{E}_p[(x - \mu)^2] = \operatorname{Var}_p(x) = 1 + 25 = 26$.
+So $q = N(0, 26)$: a wide Gaussian centered in the gap between the modes, where $p$ has almost no mass.
+(This is moment matching, as for any exponential family, lesson 01.03.)
+
+(b) Reverse KL heavily penalizes $q$ for putting mass where $p$ is tiny, such as the gap near 0.
+Its minimizers sit on one mode: $q \approx N(5, 1)$ or $q \approx N(-5, 1)$.
+For $q = N(5, 1)$, $p(x) \approx \frac{1}{2} q(x)$ wherever $q$ has mass, so $\mathrm{KL}(q \,\|\, p) \approx \log 2 \approx 0.69$ nats, while a Gaussian straddling both modes pays far more.
+There are two equally good solutions, and which one an optimizer finds depends on the initialization.
+
+(c) The penalty $\mathrm{KL}(\pi_\theta \,\|\, \pi_\text{ref})$ punishes the policy for producing outputs that the reference model considers very unlikely, keeping it within the reference model's support.
+It does **not** punish the policy for ignoring some of the reference model's good answers: concentrating on one mode is cheap under reverse KL.
+This is one reason RL-tuned models often become less diverse than their base models.
+
+## Problem 7
+
+(a) Model A: $\frac{2.20}{4.1 \ln 2} = \frac{2.20}{2.842} \approx 0.774$ bits per byte; perplexity $e^{2.20} \approx 9.0$.
+Model B: $\frac{2.45}{4.8 \ln 2} = \frac{2.45}{3.327} \approx 0.736$ bits per byte; perplexity $e^{2.45} \approx 11.6$.
+B compresses the text better, despite its higher loss per token.
+
+(b) B's tokens are longer, so each token carries more text and is harder to predict; per-token loss and perplexity are measured in different units for the two models.
+Only a per-byte (or per-character, or per-word) normalization puts them on the same scale.
+
+## Problem 8
+
+(a) $H(X) + H(Y) - H(X, Y) = \mathbb{E}\left[-\log p(x) - \log p(y) + \log p(x, y)\right] = \mathbb{E}\left[\log \frac{p(x, y)}{p(x) p(y)}\right] = \mathrm{KL}(p(x, y) \,\|\, p(x) p(y))$.
+Also, $H(X, Y) = H(Y) + H(X \mid Y)$ (the chain rule), so this equals $H(X) - H(X \mid Y)$.
+
+(b) With unit variances (correlation does not depend on scale, and neither does $I$), $h(X) = h(Y) = \frac{1}{2} \log(2\pi e)$ and $h(X, Y) = \frac{1}{2} \log\left((2\pi e)^2 (1 - \rho^2)\right)$, since $\det \begin{pmatrix} 1 & \rho \\ \rho & 1 \end{pmatrix} = 1 - \rho^2$.
+So $I = h(X) + h(Y) - h(X, Y) = -\frac{1}{2} \log(1 - \rho^2)$.
+It goes to infinity as $|\rho| \to 1$, since a continuous variable determined exactly by another carries infinitely many bits about it.
+
+(c) Let $X$ be uniform on $\{-1, 0, 1\}$ and $Y = X^2$.
+$\operatorname{Cov}(X, Y) = \mathbb{E}[X^3] - \mathbb{E}[X]\mathbb{E}[X^2] = 0$, but $Y$ is a function of $X$.
+Since $H(Y \mid X) = 0$, $I(X; Y) = H(Y) = H(\frac{1}{3}, \frac{2}{3}) \approx 0.918$ bits.
+
+## Problem 9
+
+(a) For $\theta \ne 0$: $\mathrm{KL}(p \,\|\, q_\theta) = \infty$, since $q_\theta$ gives probability 0 to the point 0, where $p$ has all its mass.
+$\mathrm{JS}(p, q_\theta) = 1$ bit: the mixture gives each point probability $\frac{1}{2}$, so each KL to the mixture is $\log_2 2 = 1$.
+$W_1(p, q_\theta) = |\theta|$: all the mass moves a distance $|\theta|$.
+At $\theta = 0$, all three are 0.
+
+(b) Only $W_1$.
+KL and JS are constant for every $\theta \ne 0$, so their derivative with respect to $\theta$ is zero, and gradient descent gets no signal about which direction brings $q_\theta$ closer.
+$W_1$ has derivative $\operatorname{sign}(\theta)$, which always points toward the target.
+
+## Problem 10
+
+(a) $\mathbb{E}_q[r] = \sum_x q(x) \frac{p(x)}{q(x)} = \sum_x p(x) = 1$ (assuming $p$ is zero wherever $q$ is, otherwise the sum is at most 1 and the estimator is biased upward slightly).
+So $\mathbb{E}_q[(r - 1) - \log r] = 0 + \mathbb{E}_q\left[\log \frac{q(x)}{p(x)}\right] = \mathrm{KL}(q \,\|\, p)$.
+
+(b) $g(r) = r - 1 - \log r$ has $g(1) = 0$ and $g'(r) = 1 - 1/r$, which is negative for $r < 1$ and positive for $r > 1$, so $g$ has its minimum, 0, at $r = 1$.
+
+(c) With $\log(1 + \delta) = \delta - \frac{\delta^2}{2} + \frac{\delta^3}{3} - \cdots$:
+$k_1 = -\log r = -\delta + \frac{\delta^2}{2} - \cdots$ and $k_3 = \delta - \log(1 + \delta) = \frac{\delta^2}{2} - \frac{\delta^3}{3} + \cdots$.
+The leading term of $k_1$ is $-\delta$, which has mean zero but standard deviation of the order of $|\delta|$; it contributes noise and nothing else.
+$k_3$ subtracts exactly that term, so its fluctuations are of order $\delta^2$, much smaller when $p \approx q$ (that is, when $\delta$ is small), which is the regime of a KL penalty.
+
+## Problem 11
+
+(a) There are $2^n$ strings of length $n$, but only $\sum_{k=0}^{n-1} 2^k = 2^n - 1$ strings of length less than $n$.
+A lossless compressor must be injective, so it cannot map all $2^n$ inputs to shorter outputs.
+
+(b) Strings of length at most $n - k$ number $2^{n - k + 1} - 1 < 2^{n - k + 1}$, so at most that many inputs can be shortened by $k$ or more bits, a fraction below $2^{-k + 1}$.
+For $k = 20$, fewer than one string in 500,000 can be shortened by 20 bits.
+Compression only works on data with structure, which is to say, data a model can predict.

@@ -27,7 +27,7 @@ There are no grades, exams, or deadlines, and none should ever be added.
 ## Current state
 
 - Phase: building content (owner authorized continuous building on 2026-12-17; keep going until told to stop).
-- Published lessons: all of Unit 0 (00.01-00.06), and 01.01-01.05. Next: 01.06 (information theory).
+- Published lessons: all of Unit 0 (00.01-00.06), and 01.01-01.06. Next: 01.07 (optimization I).
 - Not yet verified end to end: completing GitHub sign-in (needs the owner to click "Authorize" on GitHub once); everything up to that redirect works locally and in production.
 
 ## Infrastructure

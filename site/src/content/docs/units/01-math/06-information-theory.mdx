@@ -1,0 +1,351 @@
+---
+title: Information theory
+description: Entropy and optimal codes, cross-entropy and KL divergence, perplexity and bits per byte, why language modeling is compression (with a working arithmetic coder), mutual information, f-divergences and Wasserstein distance, and estimating KL from samples as RLHF does.
+sidebar:
+  label: 01.06 Information theory
+lesson:
+  id: '01.06'
+  hours: 9
+  accurateAsOf: '2026-12-17'
+  prereqs:
+    hard: ['01.03']
+    soft: ['01.04']
+  subskills:
+    - Surprisal and entropy, in bits and nats, and their bounds
+    - Prefix codes, the Kraft inequality, and the source coding theorem
+    - Cross-entropy and KL divergence, Gibbs' inequality, and forward versus reverse KL
+    - Converting between loss, perplexity, and bits per byte
+    - How arithmetic coding turns a predictive model into a compressor
+    - Mutual information and the data processing inequality
+    - f-divergences, Jensen-Shannon, and Wasserstein distance
+    - Monte Carlo KL estimators (k1, k2, k3) and why RLHF uses them
+---
+
+import TutorCheckpoint from '../../../../components/TutorCheckpoint.astro';
+import Lab from '../../../../components/Lab.astro';
+
+## Why this matters
+
+The loss that trains every language model is a cross-entropy, and the number that ranks language models is that loss converted into bits.
+The penalty that keeps an RLHF-tuned model close to its starting point is a KL divergence.
+Contrastive learning maximizes a bound on mutual information.
+GANs minimize a Jensen-Shannon or Wasserstein distance.
+Information theory supplies all of these quantities and, more importantly, explains what they mean: a cross-entropy loss is the length of a compressed file, and a better language model is literally a better compressor.
+
+This lesson develops the core ideas from coding, because that is where they are most concrete, and the lab ends with a working compressor built from a predictive model.
+
+**Buzzword decoder.**
+
+- **Surprisal:** $-\log p(x)$, how surprising an outcome is; measured in **bits** with $\log_2$ and **nats** with $\ln$.
+- **Entropy:** the average surprisal of a distribution; the minimum average code length.
+- **Cross-entropy:** the average code length when you encode data from $p$ using a code designed for $q$.
+- **KL divergence:** the extra cost of using $q$ instead of $p$; a measure of how different two distributions are.
+- **Perplexity:** $e^{\text{loss}}$; the effective number of equally likely choices the model is torn between at each step.
+- **Bits per byte (bpb):** a language model's loss normalized by the length of the raw text, so models with different tokenizers can be compared.
+- **Arithmetic coding:** the algorithm that turns probabilities into a bit string whose length is almost exactly the sum of surprisals.
+- **Mutual information:** how much knowing one variable reduces uncertainty about another.
+
+## 1. Surprisal and entropy
+
+If an event has probability $p$, its **surprisal** (or information content) is $-\log p$.
+Certain events carry no information, and rare events carry a lot.
+Surprisal is additive for independent events, since $-\log(p_1 p_2) = -\log p_1 - \log p_2$, and that additivity is the reason for the logarithm.
+
+The **entropy** of a discrete distribution is its expected surprisal:
+
+$$
+H(p) = -\sum_x p(x) \log p(x) = \mathbb{E}_{x \sim p}\left[-\log p(x)\right],
+$$
+
+with the convention $0 \log 0 = 0$.
+With $\log_2$, entropy is in bits; with $\ln$, in nats ($1 \text{ nat} = 1/\ln 2 \approx 1.443$ bits).
+ML code computes in nats because `log` is natural; papers often report bits.
+
+Examples:
+
+- A fair coin has $H = 1$ bit. A coin with $p = 0.9$ has $H = -0.9 \log_2 0.9 - 0.1 \log_2 0.1 \approx 0.469$ bits: it is more predictable.
+- A uniform distribution over $K$ outcomes has $H = \log_2 K$; this is the maximum for $K$ outcomes (problem 1).
+- A distribution concentrated on one outcome has $H = 0$, the minimum.
+
+Entropy measures uncertainty, or equivalently, how many yes/no questions you need on average to identify the outcome, if you ask good questions.
+(3Blue1Brown's Wordle video, in the resources, builds a whole strategy on this.)
+
+## 2. Codes and the source coding theorem
+
+A **code** assigns each symbol $x$ a binary codeword of length $\ell(x)$.
+A **prefix code** is one in which no codeword is a prefix of another, so a stream of codewords can be decoded unambiguously from left to right.
+
+**Kraft's inequality.**
+The lengths of any prefix code satisfy $\sum_x 2^{-\ell(x)} \le 1$, and conversely any lengths satisfying this inequality can be realized by a prefix code.
+(Think of codewords as nodes in a binary tree: a codeword of length $\ell$ claims the fraction $2^{-\ell}$ of the leaves below it, and prefix-freeness means the claims do not overlap; problem 3.)
+
+**Theorem (source coding).**
+Every prefix code has expected length $\mathbb{E}[\ell(x)] \ge H(p)$ bits, and there is a prefix code with expected length less than $H(p) + 1$.
+
+**Proof of the lower bound.**
+Let $q(x) = 2^{-\ell(x)} / Z$ with $Z = \sum_x 2^{-\ell(x)} \le 1$.
+Then $\ell(x) = -\log_2 q(x) - \log_2 Z \ge -\log_2 q(x)$, so $\mathbb{E}[\ell] \ge -\sum_x p(x) \log_2 q(x) \ge H(p)$, where the last step is Gibbs' inequality (section 3).
+For the upper bound, choose $\ell(x) = \lceil -\log_2 p(x) \rceil$, which satisfies Kraft's inequality and costs less than one extra bit per symbol. $\square$
+
+So entropy is exactly the compressibility of a source, and **the ideal code length of an outcome is its surprisal** $-\log_2 p(x)$.
+Huffman's algorithm finds the optimal prefix code for a given distribution, but any code that spends a whole number of bits on each symbol can waste up to one bit per symbol, which is a lot for predictable sources (a symbol with probability 0.99 ideally costs 0.015 bits, but a prefix code must spend at least 1).
+Arithmetic coding (section 5) removes this waste by coding the whole message at once.
+
+## 3. Cross-entropy and KL divergence
+
+Suppose data come from $p$, but you design your code for a model $q$, giving symbol $x$ a code length of $-\log q(x)$.
+Your average code length is the **cross-entropy**
+
+$$
+H(p, q) = -\sum_x p(x) \log q(x),
+$$
+
+and the excess over the best possible is the **Kullback-Leibler divergence**
+
+$$
+\mathrm{KL}(p \,\|\, q) = H(p, q) - H(p) = \sum_x p(x) \log \frac{p(x)}{q(x)}.
+$$
+
+**Gibbs' inequality.**
+$\mathrm{KL}(p \,\|\, q) \ge 0$, with equality only when $q = p$.
+Proof: $-\mathrm{KL}(p \,\|\, q) = \sum_x p(x) \log \frac{q(x)}{p(x)} \le \log \sum_x p(x) \frac{q(x)}{p(x)} \le \log 1 = 0$ by Jensen's inequality (log is concave), with equality when $q/p$ is constant.
+So you can never beat the true distribution, and every bit of model error costs code length.
+
+**Training is compression.**
+For a dataset with empirical distribution $\hat{p}$, the average negative log-likelihood of a model $q$ is exactly $H(\hat{p}, q)$.
+Minimizing the cross-entropy loss is maximum likelihood (lesson 01.03), and it is also minimizing $\mathrm{KL}(\hat{p} \,\|\, q)$, since $H(\hat{p})$ does not depend on the model.
+The irreducible part of the loss, $H(\hat{p})$ on the true distribution, is the entropy of the data itself: a language model's loss can never go below the inherent unpredictability of text, which is why scaling laws (Unit 6) include a constant "irreducible loss" term.
+
+**KL is not symmetric.**
+$\mathrm{KL}(p \,\|\, q) \ne \mathrm{KL}(q \,\|\, p)$ in general, and the difference matters when you fit an approximation $q$ to a target $p$:
+
+- **Forward KL**, $\mathrm{KL}(p \,\|\, q)$, is infinite if $q(x) = 0$ anywhere $p(x) > 0$. Minimizing it forces $q$ to **cover** all of $p$'s mass; fitting one Gaussian to a bimodal $p$ gives a wide Gaussian spanning both modes (problem 6). Maximum likelihood minimizes forward KL.
+- **Reverse KL**, $\mathrm{KL}(q \,\|\, p)$, is infinite if $q$ puts mass where $p$ has none. Minimizing it makes $q$ **seek a mode**: it picks one mode and fits it tightly. Variational inference (Unit 18) and the KL penalty in RLHF (Unit 14) use reverse KL.
+
+## 4. Perplexity and bits per byte
+
+A language model's training loss is the average cross-entropy per token, in nats.
+Two other units are common.
+
+**Perplexity** is $e^{\text{loss}}$.
+A loss of $\ln 50 \approx 3.91$ nats per token is a perplexity of 50: the model is, on average, as uncertain as if it were choosing uniformly among 50 tokens.
+
+**Bits per byte** normalizes by the raw text instead of by tokens.
+Different tokenizers split the same text into different numbers of tokens, so per-token losses are not comparable across tokenizers.
+If a model has loss $L$ nats per token on a text of $B$ bytes that it tokenized into $T$ tokens, the total code length is $L T$ nats, and
+
+$$
+\text{bpb} = \frac{L \cdot T}{B \cdot \ln 2}.
+$$
+
+Bits per byte is the compression rate the model would achieve as a compressor (section 5), and it is the right metric for comparing models with different vocabularies (problem 7).
+
+## 5. Compression is prediction
+
+**Arithmetic coding** turns any sequence of predictive distributions into a code whose length is within about 2 bits of $\sum_i -\log_2 p(x_i \mid x_{< i})$ for the **whole message**, not per symbol.
+
+**The idea.**
+Represent the message as a subinterval of $[0, 1)$.
+Start with $[0, 1)$.
+Before each symbol, the model gives probabilities $p(\cdot \mid \text{history})$; divide the current interval into consecutive pieces with lengths proportional to these probabilities, and narrow to the piece of the symbol that actually occurred.
+After the whole message, the interval has width $\prod_i p(x_i \mid x_{< i})$, and any binary fraction inside it identifies the message.
+A binary fraction of $k$ bits can be found inside an interval of width $w$ once $2^{-k} \le w / 2$, so about $-\log_2 w + 2 = \sum_i -\log_2 p(x_i \mid x_{< i}) + 2$ bits suffice.
+The decoder runs the **same model** on the symbols it has decoded so far, recomputes the same subdivisions, and reads off which piece the number falls in.
+
+A practical coder uses fixed-width integers instead of exact fractions: whenever the interval falls entirely in the lower or upper half of the range, the next output bit is determined, so it is emitted and the interval is doubled (**renormalization**).
+The lab implements this in about 60 lines.
+
+**What this means.**
+Arithmetic coding makes the code length equal to the model's cross-entropy on the data, almost exactly.
+So **any predictive model is a compressor, and its compression rate is its loss**.
+The better the predictions, the shorter the file.
+
+In the lab, a byte-level model that simply counts which bytes followed each recent context of up to 5 bytes, and blends contexts of different lengths, compresses 100 KB of Python's English documentation as follows:
+
+| Compressor | Bits per byte |
+|---|---|
+| Uniform over 256 byte values | 8.00 |
+| Adaptive counts, no context (order 0) | 4.66 |
+| Blended contexts up to 1 byte | 3.68 |
+| Blended contexts up to 3 bytes | 2.33 |
+| Blended contexts up to 5 bytes | 2.16 |
+| `zlib` (level 9) | 2.41 |
+| `bz2` | 2.12 |
+| `lzma` | 2.21 |
+
+The arithmetic coder's actual output was within 2% of these ideal code lengths.
+A 30-line predictor beats `zlib` and `lzma` and nearly matches `bz2`.
+Large language models go much further: Deletang et al. (2023), "Language Modeling Is Compression", report that Chinchilla 70B, used with arithmetic coding, compresses ImageNet image patches to 43.4% of their raw size and LibriSpeech audio to 16.4%, beating PNG (58.5%) and FLAC (30.3%), although it was trained mostly on text.
+
+The equivalence also bounds what is possible.
+Random bytes have entropy 8 bits per byte and cannot be compressed by any method (problem 11); in the lab, a model that "learns" patterns in random data actually expands it, paying for its overconfidence.
+
+## 6. Mutual information
+
+The **conditional entropy** $H(X \mid Y) = \mathbb{E}_y[H(X \mid Y = y)]$ is the uncertainty left in $X$ after observing $Y$.
+The **mutual information** is the reduction:
+
+$$
+I(X; Y) = H(X) - H(X \mid Y) = H(X) + H(Y) - H(X, Y) = \mathrm{KL}\left(p(x, y) \,\|\, p(x) p(y)\right).
+$$
+
+It is symmetric, nonnegative, and zero exactly when $X$ and $Y$ are independent.
+Unlike correlation, it detects any dependence, not only linear dependence.
+For jointly Gaussian variables with correlation $\rho$, $I = -\frac{1}{2} \log(1 - \rho^2)$ (problem 8).
+
+**Data processing inequality.**
+If $X \to Y \to Z$ is a Markov chain ($Z$ depends on $X$ only through $Y$), then $I(X; Z) \le I(X; Y)$.
+Processing cannot create information about the source.
+Every layer of a network is such a step, so the representations in deeper layers cannot contain more information about the input than earlier ones; they can only discard information, ideally the irrelevant parts.
+That is the starting point of the **information bottleneck** view of deep learning (a rabbit hole below).
+
+Mutual information is hard to estimate in high dimensions, but it can be bounded.
+The **InfoNCE** loss used to train contrastive embedding models such as CLIP (Units 16 and 18) maximizes a lower bound on the mutual information between two views of the same data.
+
+## 7. Other ways to compare distributions
+
+**f-divergences.**
+For a convex $f$ with $f(1) = 0$, $D_f(p \,\|\, q) = \mathbb{E}_q\left[f\left(\frac{p(x)}{q(x)}\right)\right]$.
+Choices of $f$ give forward KL ($f(t) = t \log t$), reverse KL ($f(t) = -\log t$), total variation ($f(t) = \frac{1}{2}|t - 1|$), and $\chi^2$ ($f(t) = (t - 1)^2$), among others.
+All are nonnegative by Jensen's inequality, and all compare $p$ and $q$ point by point, through their ratio.
+
+**Jensen-Shannon divergence.**
+With the mixture $m = \frac{1}{2}(p + q)$, $\mathrm{JS}(p, q) = \frac{1}{2} \mathrm{KL}(p \,\|\, m) + \frac{1}{2} \mathrm{KL}(q \,\|\, m)$.
+It is symmetric, always finite, and at most 1 bit.
+The original GAN objective, at the optimal discriminator, minimizes it (Unit 18).
+
+**The problem with disjoint supports.**
+If $p$ and $q$ live on non-overlapping sets, every f-divergence is at its maximum (KL is infinite, JS is exactly 1 bit) no matter how close the sets are.
+Moving $q$ slightly closer to $p$ does not change the value, so the gradient is zero.
+Distributions of real images lie near low-dimensional surfaces in pixel space, so this is the typical situation early in GAN training.
+
+**Wasserstein distance.**
+The **earth mover's distance** $W_1(p, q)$ is the minimum average distance that mass must travel to turn $p$ into $q$.
+It depends on the geometry of the space, not just on the ratio $p/q$: two point masses at $0$ and $\theta$ have $W_1 = |\theta|$, which shrinks smoothly as they approach, while their JS divergence stays at 1 bit until they coincide (problem 9).
+Arjovsky, Chintala, and Bottou (2017) built the Wasserstein GAN on this.
+In one dimension, $W_1$ has a simple formula: sort both samples and average the absolute differences between matched order statistics, which the lab implements.
+Optimal transport in general is a large field, and returns in flow matching (Unit 18).
+
+## 8. Estimating KL from samples
+
+In RLHF (Unit 14), the policy $\pi_\theta$ is penalized for drifting from a reference model $\pi_\text{ref}$ by $\mathrm{KL}(\pi_\theta \,\|\, \pi_\text{ref})$.
+Over whole generated sequences, this KL cannot be computed exactly, so it is estimated from the samples the policy generates anyway.
+With $x \sim q = \pi_\theta$ and the ratio $r = p(x)/q(x)$ for $p = \pi_\text{ref}$, John Schulman's note "Approximating KL Divergence" compares three per-sample estimators of $\mathrm{KL}(q \,\|\, p)$:
+
+| Estimator | Formula | Unbiased? | Always nonnegative? |
+|---|---|---|---|
+| $k_1$ | $-\log r$ | yes | no |
+| $k_2$ | $\frac{1}{2} (\log r)^2$ | no (small bias when $p \approx q$) | yes |
+| $k_3$ | $(r - 1) - \log r$ | yes | yes |
+
+$k_3$ is unbiased because $\mathbb{E}_q[r] = \sum_x q(x) \frac{p(x)}{q(x)} = 1$, so the added $r - 1$ has mean zero; it is a control variate (lesson 01.04) that cancels much of $k_1$'s noise.
+It is nonnegative because $\log r \le r - 1$.
+For two unit Gaussians whose means differ by 0.5 (true KL 0.125 nats), the lab measured standard deviations of 0.50 for $k_1$ and 0.18 for $k_3$, and a mean of 0.133 for $k_2$ (6% too high).
+GRPO, the RL algorithm behind several reasoning models, uses $k_3$ for its KL penalty.
+
+## Summary
+
+- Surprisal is $-\log p(x)$; entropy is its expectation, between 0 and $\log K$. One nat is 1.443 bits.
+- Prefix code lengths satisfy Kraft's inequality, the average code length is at least $H(p)$, and the ideal length of an outcome is its surprisal.
+- Coding $p$-data with a $q$-code costs $H(p, q) = H(p) + \mathrm{KL}(p \,\|\, q)$, and $\mathrm{KL} \ge 0$. Minimizing cross-entropy loss is maximum likelihood is minimizing forward KL. Forward KL covers modes; reverse KL seeks one.
+- Perplexity is $e^{\text{loss}}$. Bits per byte, $L T / (B \ln 2)$, compares models across tokenizers.
+- Arithmetic coding makes code length equal to the model's total surprisal plus about 2 bits, so prediction and compression are the same problem, and a model's loss is its compression rate.
+- $I(X; Y) = H(X) - H(X \mid Y) = \mathrm{KL}(p(x, y) \,\|\, p(x)p(y))$; processing cannot increase it.
+- f-divergences (KL, JS, TV) saturate for disjoint supports; Wasserstein distance varies smoothly with geometry.
+- The $k_3$ estimator $(r - 1) - \log r$ is an unbiased, nonnegative, low-variance KL estimate from samples.
+
+## Readings
+
+- **Required:** Chris Olah, ["Visual Information Theory"](https://colah.github.io/posts/2015-09-Visual-Information/) (about 45 minutes): entropy, cross-entropy, KL, and mutual information as pictures of code lengths. The best intuition builder for this lesson.
+- **Required:** MacKay, [*Information Theory, Inference, and Learning Algorithms*](https://www.inference.org.uk/itprnn/book.pdf) (free PDF), chapters 4 to 6: the source coding theorem, symbol codes, and arithmetic coding (about 3 hours; chapter 6 is the most important).
+- **Required:** John Schulman, ["Approximating KL Divergence"](http://joschu.net/blog/kl-approx.html) (15 minutes): the estimators of section 8.
+- **Optional:** Deletang et al., ["Language Modeling Is Compression"](https://arxiv.org/abs/2309.10668) (2023), sections 1 to 3.
+- **Optional:** Shannon, ["A Mathematical Theory of Communication"](https://people.math.harvard.edu/~ctm/home/text/others/shannon/entropy/entropy.pdf) (1948), part I: the founding paper, still very readable.
+
+## Tutor checkpoint
+
+<TutorCheckpoint />
+
+## Problem set
+
+Write your answers in `workspace/problems/01.06.md`.
+[Solutions](/units/01-math/06-information-theory-solutions/) are on a separate page.
+
+**Problem 1 (entropy bounds).**
+Prove that $0 \le H(p) \le \log K$ for a distribution on $K$ outcomes, and find when each bound is attained. (For the upper bound, compute $\mathrm{KL}(p \,\|\, u)$ with $u$ uniform.)
+
+**Problem 2 (KL facts).**
+(a) Compute $\mathrm{KL}(p \,\|\, q)$ and $\mathrm{KL}(q \,\|\, p)$ in bits for $p = (\frac{1}{2}, \frac{1}{2})$ and $q = (\frac{9}{10}, \frac{1}{10})$.
+(b) Show that for two Gaussians $\mathrm{KL}(N(\mu_1, \sigma^2) \,\|\, N(\mu_2, \sigma^2)) = \frac{(\mu_1 - \mu_2)^2}{2\sigma^2}$ nats.
+(c) Show that KL is additive for independent components: if $p = p_1 \otimes p_2$ and $q = q_1 \otimes q_2$, then $\mathrm{KL}(p \,\|\, q) = \mathrm{KL}(p_1 \,\|\, q_1) + \mathrm{KL}(p_2 \,\|\, q_2)$. Why does this make the KL between two long text sequences grow with length?
+
+**Problem 3 (Kraft).**
+(a) Prove Kraft's inequality for prefix codes using the binary tree picture.
+(b) Given lengths with $\sum 2^{-\ell(x)} \le 1$, describe how to construct a prefix code with those lengths.
+(c) Show that $\ell(x) = \lceil -\log_2 p(x) \rceil$ satisfies Kraft's inequality and has expected length below $H(p) + 1$.
+
+**Problem 4 (Huffman).**
+For the distribution $(0.4, 0.3, 0.2, 0.1)$:
+(a) Construct a Huffman code and compute its expected length.
+(b) Compute the entropy, and the expected length of the code in problem 3(c).
+(c) How many bits would an ideal arithmetic coder spend on a typical message of 1,000 symbols?
+
+**Problem 5 (cross-entropy and MLE).**
+(a) Show that $q = p$ is the unique minimizer of $H(p, q)$ over distributions $q$.
+(b) For a dataset $x_1, \ldots, x_n$ with empirical distribution $\hat{p}$, show that the average negative log-likelihood $-\frac{1}{n}\sum_i \log q(x_i)$ equals $H(\hat{p}, q)$.
+(c) A language model reaches a training loss below the entropy of the true data distribution. What has happened?
+
+**Problem 6 (forward versus reverse KL).**
+Let $p = \frac{1}{2} N(-5, 1) + \frac{1}{2} N(5, 1)$.
+(a) Find the Gaussian $q = N(\mu, \sigma^2)$ minimizing $\mathrm{KL}(p \,\|\, q)$. (Show that it matches the mean and variance of $p$.)
+(b) Describe the minimizers of $\mathrm{KL}(q \,\|\, p)$ qualitatively, and estimate them.
+(c) A policy is trained with a reverse-KL penalty toward a reference model that spreads probability over several good answers. What does the penalty encourage, and what does it allow?
+
+**Problem 7 (units).**
+(a) Model A has loss 2.20 nats per token with a tokenizer averaging 4.1 bytes per token. Model B has loss 2.45 nats per token with a tokenizer averaging 4.8 bytes per token. Which compresses the text better? Compute both bits per byte and both perplexities.
+(b) Why is a per-token perplexity comparison between A and B misleading?
+
+**Problem 8 (mutual information).**
+(a) Prove that $I(X; Y) = H(X) + H(Y) - H(X, Y) = \mathrm{KL}(p(x, y) \,\|\, p(x)p(y))$.
+(b) For jointly Gaussian $X, Y$ with correlation $\rho$, show $I(X; Y) = -\frac{1}{2}\log(1 - \rho^2)$ nats. (Use the differential entropy of a Gaussian, $\frac{1}{2} \log((2\pi e)^d \det \Sigma)$.)
+(c) Give an example of dependent variables with zero correlation, and compute their mutual information.
+
+**Problem 9 (JS versus Wasserstein).**
+Let $p = \delta_0$ (a point mass at 0) and $q_\theta = \delta_\theta$.
+(a) Compute $\mathrm{KL}(p \,\|\, q_\theta)$, $\mathrm{JS}(p, q_\theta)$, and $W_1(p, q_\theta)$ as functions of $\theta$.
+(b) Which of them gives a useful gradient for moving $q_\theta$ toward $p$?
+
+**Problem 10 (the k3 estimator).**
+(a) Prove that $\mathbb{E}_{x \sim q}[(r - 1) - \log r] = \mathrm{KL}(q \,\|\, p)$, with $r = p(x)/q(x)$.
+(b) Prove that $(r - 1) - \log r \ge 0$ for all $r > 0$.
+(c) Expand $k_1$ and $k_3$ in powers of $\delta = r - 1$ for $r$ near 1, and explain why $k_3$ has much lower variance than $k_1$ when $p \approx q$.
+
+**Problem 11 (random data is incompressible).**
+(a) Show that no lossless compressor can shorten every $n$-bit string. (Count.)
+(b) Show that at most a fraction $2^{-k + 1}$ of $n$-bit strings can be shortened by $k$ or more bits.
+
+## Lab
+
+<Lab dir="01.06-information" compute="Laptop CPU" hours={4} />
+
+You will implement entropy, cross-entropy, KL, JS, mutual information, the three KL estimators, and the 1-D Wasserstein distance, then build an adaptive context model and a working arithmetic coder, and check that its output length matches the model's cross-entropy and beats `zlib`.
+
+## Rabbit holes
+
+- **The Hutter Prize.**
+  A standing [prize](http://prize.hutter1.net/) for compressing 1 GB of Wikipedia, motivated by the idea that compression is a measure of intelligence. The current leaders are context-mixing compressors with neural components.
+- **Minimum description length.**
+  Choose the model that minimizes the length of the model's description plus the data's code length given the model: a principled Occam's razor, closely related to the Bayesian evidence of lesson 01.03.
+- **Rate-distortion theory and the information bottleneck.**
+  How many bits do you need to describe a source if some error is allowed? Tishby, Pereira, and Bialek's [information bottleneck](https://arxiv.org/abs/physics/0004057) asks for a representation that compresses the input while keeping information about a target; whether deep networks actually do this is debated.
+
+## External resources
+
+All free:
+
+- [David MacKay, Information Theory lectures](https://www.youtube.com/watch?v=BCiZc0n6COY): his recorded Cambridge course, which follows the book; lecture 1 is linked.
+- [3Blue1Brown, "Solving Wordle using information theory"](https://www.youtube.com/watch?v=v68zYyaEmEA): entropy as expected information, applied to a game.
+- [Chris Olah, "Visual Information Theory"](https://colah.github.io/posts/2015-09-Visual-Information/): the pictures to keep in mind for sections 1 to 3.
+- [MacKay, *Information Theory, Inference, and Learning Algorithms*](https://www.inference.org.uk/itprnn/book.pdf): the free textbook for this lesson and parts of 01.03 to 01.05.
+- [Schulman, "Approximating KL Divergence"](http://joschu.net/blog/kl-approx.html): short and practical.
+- [Arjovsky, Chintala, and Bottou, "Wasserstein GAN"](https://arxiv.org/abs/1701.07875): section 2 compares the divergences of section 7 with clear examples.
