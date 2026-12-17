@@ -1,0 +1,321 @@
+---
+title: Evaluation and practice
+description: Honest validation (k-fold, stratified, time-series, grouped) and how leakage fakes results, classification metrics and why ROC-AUC hides class imbalance, proper scoring rules and calibration with temperature scaling and isotonic regression, handling class imbalance and prior shift, and feature importance from permutations to Shapley values.
+sidebar:
+  label: 03.07 Evaluation and practice
+lesson:
+  id: '03.07'
+  hours: 5
+  accurateAsOf: '2026-12-17'
+  prereqs:
+    hard: ['01.04', '03.01']
+    soft: ['01.10', '03.04']
+  subskills:
+    - Choosing a validation scheme that matches how the model will be used
+    - Recognizing and preventing data leakage
+    - Precision, recall, F1, ROC-AUC, and average precision, and when each misleads
+    - Proper scoring rules and why accuracy is not one
+    - Measuring calibration and fixing it with temperature scaling, Platt scaling, or isotonic regression
+    - Handling class imbalance with thresholds, weights, and prior-shift correction
+    - Permutation importance and Shapley values, and their failure modes
+---
+
+import TutorCheckpoint from '../../../../components/TutorCheckpoint.astro';
+import Lab from '../../../../components/Lab.astro';
+
+## Why this matters
+
+A model is only as good as the evidence that it works, and that evidence is easy to fake by accident.
+A review of machine-learning-based science by Kapoor and Narayanan found data leakage in hundreds of published papers across many fields, often turning a useless model into an apparently excellent one.
+In industry, the same mistakes ship models that look great offline and fail in production.
+
+This lesson collects the practical knowledge that turns a fitted model into a trustworthy one: how to validate honestly, which metric to report, whether the model's probabilities mean what they say, and which features it relies on.
+Everything here carries over to deep learning unchanged.
+Calibration in particular returns in Unit 6, where language models' token probabilities are used as confidence estimates, and evaluation design is a theme of every later unit.
+
+**Buzzword decoder.**
+
+- **Cross-validation (CV):** estimating test performance by repeatedly training on part of the data and testing on the rest.
+- **Leakage:** information from the test data, or from the future, reaching the model or the modeling choices during training.
+- **Precision and recall:** of the points predicted positive, the fraction that are positive; of the positive points, the fraction predicted positive.
+- **ROC curve:** true positive rate against false positive rate as the decision threshold varies.
+- **Average precision (AP):** a summary of the precision-recall curve; also called PR-AUC.
+- **Proper scoring rule:** a loss on probabilities whose expected value is minimized by reporting the true probability.
+- **Calibration:** agreement between predicted probabilities and observed frequencies; among cases given 70%, about 70% should be positive.
+- **ECE (expected calibration error):** the average gap between confidence and frequency over probability bins.
+- **Temperature scaling:** dividing a model's logits by a single fitted constant to fix its confidence.
+- **Shapley values:** a way to split a prediction among the features, from cooperative game theory.
+
+## 1. Validating honestly
+
+The goal of validation is to estimate how the model will perform on the data it will actually meet.
+Lesson 01.10 showed why training error is optimistic; the fix is to evaluate on data the model has not seen.
+
+**Hold-out and k-fold.**
+With plenty of data, a single train/validation/test split is enough: fit on train, make every modeling choice on validation, and look at test **once**, at the end.
+With less data, **k-fold cross-validation** splits the data into $k$ folds, trains $k$ times with each fold held out once, and averages the $k$ scores; $k = 5$ or 10 is standard.
+**Stratified** folds keep each class's proportion the same in every fold, which matters for rare classes.
+
+**The split must mimic deployment.**
+Random splits assume the data points are independent draws from one distribution.
+When they are not, a random split leaks:
+
+- **Grouped data.** Several scans from the same patient, several sentences from the same document, or several frames from the same video are near-duplicates. If some land in training and others in test, the model is tested on what it has effectively seen. Split by group (patient, document, user).
+- **Time.** A model used to predict the future must be validated on the future. Use **expanding-window** splits: train on everything before a cutoff, test on the block after it, and repeat for several cutoffs.
+
+The lab's time-series example is a random walk of 500 steps, predicted by copying the value at the nearest training time.
+With random 5-fold CV, every test point has training neighbors one step away on both sides, and the mean squared error is 0.98.
+With expanding-window splits, the model must extrapolate forward, and the error is 31.8.
+Only the second number says anything about forecasting.
+
+**Leakage through preprocessing.**
+Any step that looks at the labels, or at test data, must be done inside the cross-validation loop.
+The classic demonstration, from section 7.10.2 of *The Elements of Statistical Learning*, has 50 points, 5,000 features of pure noise, and random balanced labels, so no method can beat 50% accuracy.
+Choose the 20 features most correlated with the labels, then cross-validate a nearest-centroid classifier on them:
+
+| Where the features are chosen | Cross-validated accuracy (mean of 10 datasets) |
+| --- | --- |
+| Once, on all 50 points, before splitting | 97.0% |
+| Inside each training fold | 44.2% |
+
+The first number is entirely fake: the selection step saw the test labels and picked features that happen to separate them.
+(Why the honest number is below 50% rather than at it is problem 2.)
+The same mechanism works more subtly when you standardize, impute missing values, or pick hyperparameters using all the data, and when you try many models and report the best test score.
+Each look at the test set is a little leakage, which is why serious benchmarks keep their test labels hidden.
+
+## 2. Classification metrics
+
+A binary classifier outputs a score $s(x)$, and a threshold $t$ turns it into a decision.
+At a given threshold, the **confusion matrix** counts true positives (TP), false positives (FP), false negatives (FN), and true negatives (TN).
+From it:
+
+- **Precision** $= \text{TP}/(\text{TP} + \text{FP})$: when the model says positive, how often is it right?
+- **Recall** (true positive rate, sensitivity) $= \text{TP}/(\text{TP} + \text{FN})$: what fraction of the positives does it catch?
+- **False positive rate** $= \text{FP}/(\text{FP} + \text{TN})$.
+- **F1** $= 2PR/(P + R)$, the harmonic mean of precision and recall, which is small if either one is.
+
+Accuracy is a poor summary when classes are imbalanced: with 1% positives, predicting "negative" for everything is 99% accurate and useless.
+
+**Threshold-free summaries.**
+The **ROC curve** traces (FPR, TPR) as $t$ sweeps from $+\infty$ to $-\infty$, from $(0, 0)$ to $(1, 1)$.
+Its area, **ROC-AUC**, has a clean meaning: it is the probability that a randomly chosen positive scores higher than a randomly chosen negative, counting ties as half (problem 3).
+So 0.5 is random ranking and 1 is perfect.
+The **precision-recall curve** traces precision against recall, and **average precision** summarizes it as $\sum_k(R_k - R_{k-1})P_k$ over the thresholds.
+
+**ROC-AUC hides imbalance.**
+TPR and FPR are each computed within one class, so they do not depend on how common the classes are.
+Precision mixes the two classes, so it does (problem 4).
+The lab draws scores from $\mathcal{N}(0, 1)$ for negatives and $\mathcal{N}(1.5, 1)$ for positives and varies only the share of positives:
+
+| Prevalence | ROC-AUC | Average precision | Precision at $s > 1$ | Recall at $s > 1$ |
+| --- | --- | --- | --- | --- |
+| 50% | 0.855 | 0.852 | 0.812 | 0.693 |
+| 10% | 0.859 | 0.486 | 0.332 | 0.693 |
+| 1% | 0.854 | 0.125 | 0.045 | 0.692 |
+
+The classifier is equally good at ranking in all three rows, and ROC-AUC says so.
+But at 1% prevalence, 95% of its alarms are false, and only the precision-based numbers reveal it.
+For rare-event problems such as fraud, disease screening, or retrieval, report precision-recall metrics, and report the precision at the operating threshold you will actually use.
+
+## 3. Probabilities, scoring rules, and calibration
+
+Many uses need more than a ranking: a probability that can be acted on, combined with costs, or shown to a person.
+
+**Proper scoring rules.**
+A loss $\ell(p, y)$ on a predicted probability $p$ is **proper** if, when $y \sim \text{Bernoulli}(q)$, the expected loss is minimized by $p = q$, and **strictly proper** if $q$ is the only minimizer.
+Two standard strictly proper rules (problem 5):
+
+- the **log loss** $-y\log p - (1 - y)\log(1 - p)$, which is the negative log-likelihood and punishes confident mistakes without bound;
+- the **Brier score** $(p - y)^2$, which is bounded.
+
+Accuracy at threshold 0.5 is not strictly proper: it only checks which side of 0.5 the probability is on, so it cannot reward a model for getting its probabilities right.
+
+**Calibration.**
+A model is **calibrated** if $\mathbb{P}(y = 1 \mid p(x) = p) = p$ for every $p$.
+To measure it, sort predictions into bins by probability, and compare each bin's average prediction with the fraction of positives in it.
+Plotting one against the other is a **reliability diagram**, and the count-weighted average gap is the **expected calibration error**.
+ECE alone is not enough: always predicting the overall base rate has ECE 0 and is useless, so report it alongside a proper score.
+
+**Overfit models are overconfident.**
+The lab fits an unregularized logistic regression to 500 points with 100 features, of which 10 matter.
+It reaches 82.4% training accuracy but 70.1% test accuracy, and its test probabilities are too extreme:
+
+| Probability bin | Fraction positive |
+| --- | --- |
+| 0-0.1 | 0.16 |
+| 0.1-0.2 | 0.29 |
+| 0.2-0.3 | 0.38 |
+| 0.3-0.4 | 0.49 |
+| 0.4-0.5 | 0.50 |
+| 0.5-0.6 | 0.44 |
+| 0.6-0.7 | 0.61 |
+| 0.7-0.8 | 0.63 |
+| 0.8-0.9 | 0.69 |
+| 0.9-1 | 0.80 |
+
+Points given under 10% are positive 16% of the time, and points given over 90% only 80% of the time.
+Modern neural networks show the same pattern, as Guo et al. (2017) documented (see Readings).
+
+**Fixing calibration after training.**
+Fit a one-dimensional map from the model's score to a probability, on a held-out calibration set (never the training set, where the model's overconfidence is invisible):
+
+- **Temperature scaling:** $p = \sigma(z/T)$ with $z$ the logit and one parameter $T > 0$ fitted by minimizing log loss. $T > 1$ softens overconfident predictions.
+- **Platt scaling:** $p = \sigma(az + b)$, a logistic regression on the logit.
+- **Isotonic regression:** the best non-decreasing step function from scores to probabilities, fitted by the **pool adjacent violators** algorithm: scan the points in score order and merge neighboring groups whenever their averages are out of order.
+
+| Method (fit on 1,000 calibration points) | ECE | Brier | Log loss | ROC-AUC |
+| --- | --- | --- | --- | --- |
+| Raw model | 0.128 | 0.210 | 0.675 | 0.775 |
+| Temperature scaling ($T = 2.24$) | 0.025 | 0.193 | 0.569 | 0.775 |
+| Platt scaling ($a = 0.447$, $b = 0.007$) | 0.026 | 0.193 | 0.569 | 0.775 |
+| Isotonic regression | 0.034 | 0.196 | 0.698 | 0.772 |
+| The true probabilities | 0.032 | 0.169 | 0.510 | 0.829 |
+
+Temperature scaling cut the ECE fivefold, and Platt scaling found almost the same map ($a \approx 1/T$, $b \approx 0$).
+Because the map is monotone, the ranking and hence the ROC-AUC do not change: recalibration fixes the probabilities, not the classifier.
+Isotonic regression is the most flexible, but it can output exact 0s and 1s at the ends of its range, which the log loss punishes heavily; it needs more calibration data.
+Regularizing the model during training also helped: with an L2 penalty of 0.1, the uncalibrated ECE was 0.041 and test accuracy rose to 72.4%.
+The last row is a reminder that a calibrated model is not a good model; the true probabilities still have much better Brier score and AUC.
+
+## 4. Class imbalance
+
+When one class is rare, there are three separate problems, with different fixes.
+
+1. **The metric.** Use precision-recall metrics and cost-aware thresholds, as in section 2.
+2. **The threshold.** A calibrated probability $p$ combined with the costs of the two kinds of error gives the right threshold: predict positive when $p\,c_{\text{FN}} > (1 - p)\,c_{\text{FP}}$, that is, when $p > c_{\text{FP}}/(c_{\text{FP}} + c_{\text{FN}})$. The default of 0.5 is right only when the two errors cost the same.
+3. **Training.** Rebalancing the training data, by oversampling the rare class, undersampling the common one, or weighting the loss, helps some models learn the rare class at all. But it changes the class balance the model believes in, so its probabilities are biased afterwards.
+
+**Prior-shift correction** undoes that bias exactly when only the class balance changed.
+By Bayes' rule, the posterior odds are the likelihood ratio times the prior odds, and the likelihood ratio does not depend on the prior (problem 6).
+So if a model was trained where the positive rate was $\pi_{\text{train}}$ and is deployed where it is $\pi_{\text{test}}$, add
+
+$$
+\log\frac{\pi_{\text{test}}}{1 - \pi_{\text{test}}} - \log\frac{\pi_{\text{train}}}{1 - \pi_{\text{train}}}
+$$
+
+to its logits.
+In the lab, a logistic regression trained on a balanced sample predicted an average probability of 28.1% on a population where 6.7% are positive.
+After the correction, the average prediction was 6.4%, the log loss fell from 0.387 to 0.159, and the ECE fell from 0.213 to 0.004, with the same AUC of 0.903.
+
+## 5. Which features does the model use?
+
+**Permutation importance** measures how much a model's held-out score drops when one feature's column is randomly shuffled, which breaks that feature's relationship with the target while keeping its distribution.
+It works for any model, and it measures what the model uses, not what is true about the world.
+
+It has two well-known failure modes, both caused by correlated features.
+First, shuffling one of two correlated features creates combinations that never occur in real data, so the model is evaluated where it has never been trained.
+Second, correlated features share credit.
+In the lab, the target depends on $x_1$ and $x_3$, and $x_2$ is a near-copy of $x_1$ (correlation 0.999):
+
+| Model | Importance of $x_1$ | of $x_2$ | of $x_3$ | of noise $x_4$ |
+| --- | --- | --- | --- | --- |
+| With the duplicate $x_2$ | 0.178 | 0.091 | 0.123 | −0.001 |
+| Without it | 0.539 | (absent) | 0.117 | −0.002 |
+
+With the duplicate present, the model splits its weight between $x_1$ and $x_2$, and shuffling either one leaves the other to carry the signal.
+Their importances add up to half of what $x_1$ alone gets, and $x_1$ now looks barely more important than $x_3$.
+
+**Shapley values** attribute a single prediction $f(x)$ to the features.
+Treat the features as players in a cooperative game where the value of a coalition $S$ is the prediction when only the features in $S$ are known.
+A common choice, the **interventional** value, averages $f$ over background data with the features in $S$ fixed to $x$'s values:
+$v(S) = \mathbb{E}_{b}\big[f(x_S, b_{\bar S})\big]$.
+The Shapley value of feature $j$ is its marginal contribution averaged over all orders in which features could be added:
+
+$$
+\phi_j = \sum_{S \subseteq N \setminus \{j\}} \frac{|S|!\,(d - |S| - 1)!}{d!}\big(v(S \cup \{j\}) - v(S)\big).
+$$
+
+It is the unique attribution with four natural properties: the $\phi_j$ add up to $f(x) - \mathbb{E}f$ (efficiency), features that contribute identically get equal shares (symmetry), a feature that never changes $v$ gets zero (null player), and attributions add across sums of models (additivity).
+For a linear model with this value function, $\phi_j = w_j(x_j - \mathbb{E}x_j)$ (problem 8).
+
+The exact formula enumerates $2^d$ coalitions, which the lab does for small $d$.
+**SHAP** (Lundberg and Lee, 2017) made the idea practical: Kernel SHAP estimates the values with a weighted regression over sampled coalitions, and TreeSHAP computes them exactly for tree ensembles in polynomial time, which is why SHAP plots accompany nearly every gradient-boosted model in practice.
+Shapley values inherit the correlated-feature problems above, and they explain the model, not the world: a large $\phi_j$ does not mean that changing $x_j$ would change the outcome.
+
+## Summary
+
+- Validate the way the model will be used: grouped splits for grouped data, forward-in-time splits for forecasting, and every data-dependent preprocessing step inside the CV loop. Look at the test set once.
+- Precision, recall, and F1 depend on the threshold and on prevalence; ROC-AUC is a ranking probability and ignores prevalence; under imbalance, report precision-recall metrics.
+- Log loss and Brier score are strictly proper; accuracy is not. Overfit models are overconfident; temperature scaling, Platt scaling, or isotonic regression fit on held-out data fix calibration without changing the ranking.
+- Pick thresholds from costs and calibrated probabilities. If training rebalanced the classes, correct the logits by the change in log prior odds.
+- Permutation importance and Shapley values describe what a model uses; correlated features split and distort both.
+
+## Readings
+
+- **Required:** Hastie, Tibshirani, and Friedman, [*The Elements of Statistical Learning*](https://hastie.su.domains/ElemStatLearn/) (free PDF), sections 7.10-7.11 (about 1 hour): cross-validation, the wrong and right way to do it, and the bootstrap.
+- **Required:** Guo, Pleiss, Sun, and Weinberger, ["On Calibration of Modern Neural Networks"](https://arxiv.org/abs/1706.04599) (2017; about 45 minutes): reliability diagrams, ECE, and temperature scaling.
+- **Required:** Molnar, [*Interpretable Machine Learning*](https://christophm.github.io/interpretable-ml-book/), the chapters on permutation feature importance and Shapley values (about 1 hour): clear treatments with the caveats.
+- **Optional:** Kapoor and Narayanan, ["Leakage and the Reproducibility Crisis in ML-based Science"](https://reproducible.cs.princeton.edu/): a taxonomy of leakage with real examples.
+- **Optional:** Lundberg and Lee, ["A Unified Approach to Interpreting Model Predictions"](https://arxiv.org/abs/1705.07874) (2017): the SHAP paper.
+
+## Tutor checkpoint
+
+<TutorCheckpoint />
+
+## Problem set
+
+Write your answers in `workspace/problems/03.07.md`.
+[Solutions](/units/03-classical-ml/07-evaluation-solutions/) are on a separate page.
+
+**Problem 1 (spot the leak).**
+For each setup, say whether it leaks, and how to fix it:
+(a) standardizing features with the mean and standard deviation of the full dataset, then cross-validating;
+(b) predicting hospital readmission with a random split of visits, where many patients have several visits;
+(c) tuning hyperparameters by 5-fold CV and reporting the best CV score as the final result;
+(d) a stock-return model with random k-fold CV on daily data;
+(e) replacing each category by the average label of that category (target encoding) on the full training set.
+
+**Problem 2 (worse than chance).**
+In the honest leakage experiment, the labels are a random permutation of 25 zeros and 25 ones, and the honest CV accuracy averaged 44%.
+Explain why a nearest-centroid classifier is systematically below 50% here.
+Hint: if a test fold contains more of class 1, which class has more training points, and how does the number of points affect how close a class's centroid is to a fresh point?
+
+**Problem 3 (AUC as a probability).**
+Prove that the area under the ROC curve equals $\mathbb{P}(s(X^+) > s(X^-))$ for independent random positive and negative examples, assuming no ties.
+
+**Problem 4 (precision and prevalence).**
+Write precision in terms of TPR, FPR, and the prevalence $\pi$.
+Using the score model of section 2, compute the precision at threshold 1 for $\pi = 0.5$ and $\pi = 0.01$, and compare with the table.
+
+**Problem 5 (proper scores).**
+Show that the expected log loss and the expected Brier score under $y \sim \text{Bernoulli}(q)$ are uniquely minimized at $p = q$.
+Show that the expected 0-1 loss of thresholding $p$ at 0.5 is minimized by many values of $p$.
+
+**Problem 6 (prior shift).**
+Assume $p(x \mid y)$ is the same in training and deployment and only $\mathbb{P}(y = 1)$ changes.
+Derive the logit correction of section 4 from Bayes' rule.
+
+**Problem 7 (temperature).**
+Show that temperature scaling never changes which class a binary model predicts at threshold 0.5, or its ROC-AUC.
+Why must $T$ be fitted on held-out data rather than on the training data?
+
+**Problem 8 (Shapley for linear models).**
+For $f(x) = w^\top x + b$ and the interventional value function with a background distribution of mean $\mu$, show that $v(S \cup \{j\}) - v(S) = w_j(x_j - \mu_j)$ for every $S$, and conclude that $\phi_j = w_j(x_j - \mu_j)$.
+If $x_2$ is an exact copy of $x_1$ and the model is $f = x_1$, what are the Shapley values of $x_1$ and $x_2$ for the model $f' = (x_1 + x_2)/2$, which makes identical predictions?
+
+## Lab
+
+<Lab dir="03.07-evaluation" compute="Laptop CPU" hours={3} />
+
+You will build validation splits and reproduce the feature-selection leak, implement every metric in this lesson with ties handled correctly, recalibrate an overconfident model three ways, correct for prior shift, and compute permutation importance and exact Shapley values.
+
+## Rabbit holes
+
+- **Nested cross-validation.**
+  To report a fair score for a procedure that includes hyperparameter tuning, put the tuning loop inside each outer fold.
+- **Conformal prediction.**
+  Turns any model into one that outputs prediction sets with guaranteed coverage, using only a held-out calibration set and an exchangeability assumption.
+- **Multiclass calibration.**
+  Top-label, class-wise, and full multiclass calibration are different properties; Unit 6 revisits them for language models.
+- **Causal versus predictive importance.**
+  Feature attributions describe a model; whether intervening on a feature changes the outcome is a causal question that needs causal assumptions.
+
+## External resources
+
+All free:
+
+- [StatQuest, "Machine Learning Fundamentals: Cross Validation"](https://www.youtube.com/watch?v=fSytzGwwBVw): a short visual explanation of k-fold CV.
+- [StatQuest, "ROC and AUC, Clearly Explained!"](https://www.youtube.com/watch?v=4jRBRDbJemM): how the ROC curve is built from thresholds.
+- [scikit-learn, "Common pitfalls and recommended practices"](https://scikit-learn.org/stable/common_pitfalls.html): concrete leakage examples with the pipeline-based fixes.
+- [scikit-learn, "Probability calibration"](https://scikit-learn.org/stable/modules/calibration.html): reliability diagrams and the calibration methods compared on real models.
+- [Saito and Rehmsmeier, "The Precision-Recall Plot Is More Informative than the ROC Plot..."](https://journals.plos.org/plosone/article?id=10.1371/journal.pone.0118432) (2015): the imbalance argument of section 2, with simulations.

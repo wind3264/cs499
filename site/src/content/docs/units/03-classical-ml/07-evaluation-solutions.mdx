@@ -1,0 +1,117 @@
+---
+title: 'Solutions: Evaluation and practice'
+description: Worked solutions to the lesson 03.07 problem set.
+sidebar:
+  hidden: true
+---
+
+Solutions to the [lesson 03.07](/units/03-classical-ml/07-evaluation/) problem set.
+Try each problem seriously before reading its solution; the point is the reasoning, not the answer.
+
+## Problem 1
+
+(a) It leaks, usually only a little: the test fold's values helped set the scaling.
+Fit the scaler on each training fold and apply it to the test fold (a pipeline does this automatically).
+
+(b) It leaks badly: visits of the same patient share most of their features and much of their outcome, so the model is tested on patients it has seen.
+Split by patient.
+
+(c) The best of several noisy CV scores is biased upward, because you selected it partly for its luck.
+Report the chosen configuration's score on an untouched test set, or use nested cross-validation.
+
+(d) It leaks future information: the model trains on days after the test days, and daily returns and features are correlated across nearby days.
+Use forward-in-time splits, ideally with a gap between training and test periods.
+
+(e) It leaks: each row's own label is part of its category's average, which matters most for rare categories (a category seen once encodes its own label exactly).
+Compute each row's encoding from the other folds only.
+
+## Problem 2
+
+For a fresh point $x$ and a class centroid $c_k$ computed from $n_k$ independent noise points,
+
+$$
+\mathbb{E}\lVert x - c_k \rVert^2 = \mathbb{E}\lVert x - \mu \rVert^2 + \mathbb{E}\lVert c_k - \mu \rVert^2 = \text{const} + \frac{m\sigma^2}{n_k},
+$$
+
+where $m$ is the number of features used and the cross term vanishes because $x$ and $c_k$ are independent.
+So the class with more training points has a centroid that is closer, on average, to everything, and the classifier tends to predict that class.
+
+The totals are fixed at 25 and 25.
+If the test fold has more points of class 1, the training folds have more of class 0, so the classifier leans toward class 0, which is the minority in that test fold.
+The bias always points the wrong way, so the accuracy falls below 50%.
+Choosing features inside the fold does not change this, since on noise data the test labels are independent of everything learned.
+
+## Problem 3
+
+Population version: the ROC curve is the set of points $(F_-(t), F_+(t))$, where $F_\pm(t) = \mathbb{P}(s(X^\pm) > t)$.
+As $t$ decreases, FPR increases from 0 to 1, so
+
+$$
+\text{AUC} = \int \text{TPR}\,d\,\text{FPR} = \int \mathbb{P}(s(X^+) > t)\,dP_{s(X^-)}(t) = \mathbb{P}(s(X^+) > s(X^-)),
+$$
+
+the last step by conditioning on the negative's score $t$ and using independence.
+
+Sample version: sort all points by decreasing score.
+Each negative moves the empirical curve right by $1/n_-$, at a height equal to the fraction of positives scored above it.
+The area is $\frac{1}{n_-}\sum_{\text{negatives}}\frac{\#\{\text{positives above it}\}}{n_+}$, the fraction of (positive, negative) pairs ranked correctly.
+
+## Problem 4
+
+TP is $\pi\,n\,\text{TPR}$ in expectation and FP is $(1 - \pi)\,n\,\text{FPR}$, so
+
+$$
+\text{precision} = \frac{\pi\,\text{TPR}}{\pi\,\text{TPR} + (1 - \pi)\,\text{FPR}}.
+$$
+
+At threshold 1, $\text{TPR} = \mathbb{P}(\mathcal{N}(1.5, 1) > 1) = \Phi(0.5) = 0.691$ and $\text{FPR} = 1 - \Phi(1) = 0.159$.
+For $\pi = 0.5$: $0.691/(0.691 + 0.159) = 0.813$.
+For $\pi = 0.01$: $0.00691/(0.00691 + 0.157) = 0.042$.
+The table's 0.812 and 0.045 differ only by sampling noise (the 1% row has about 1,000 positives).
+
+## Problem 5
+
+**Log loss.** $L(p) = -q\log p - (1 - q)\log(1 - p)$ has $L'(p) = -q/p + (1 - q)/(1 - p)$, which vanishes only at $p = q$, and $L''(p) = q/p^2 + (1 - q)/(1 - p)^2 > 0$, so $p = q$ is the unique minimizer.
+
+**Brier score.** $q(1 - p)^2 + (1 - q)p^2 = (p - q)^2 + q(1 - q)$, uniquely minimized at $p = q$.
+The leftover $q(1 - q)$ is the irreducible part of the score.
+
+**0-1 loss.** The expected loss is $1 - q$ if $p > 0.5$ (predicting 1) and $q$ if $p < 0.5$.
+Every $p$ on the correct side of 0.5 achieves the minimum, so the 0-1 loss cannot distinguish $p = 0.51$ from $p = 0.99$ when $q = 0.9$.
+
+## Problem 6
+
+By Bayes' rule,
+
+$$
+\frac{\mathbb{P}(y = 1 \mid x)}{\mathbb{P}(y = 0 \mid x)} = \frac{p(x \mid y = 1)}{p(x \mid y = 0)}\cdot\frac{\pi}{1 - \pi}.
+$$
+
+Taking logs, the logit is $\log\Lambda(x) + \log\frac{\pi}{1 - \pi}$, where the likelihood ratio $\Lambda(x)$ is the same in training and deployment by assumption.
+Subtracting the training logit from the deployment logit leaves $\log\frac{\pi_{\text{test}}}{1 - \pi_{\text{test}}} - \log\frac{\pi_{\text{train}}}{1 - \pi_{\text{train}}}$, the same for every $x$.
+This assumes the trained model's probabilities were calibrated for the training distribution.
+
+## Problem 7
+
+For $T > 0$, $\sigma(z/T) > 0.5$ exactly when $z > 0$, so the predicted class is unchanged.
+The map $z \mapsto \sigma(z/T)$ is strictly increasing, so it preserves the order of the scores; the ROC curve depends only on that order, so the AUC is unchanged.
+
+On the training data, the model's predictions were fit to those very labels, so they look accurate and confident; the overconfidence only appears on new data.
+Fitting $T$ on the training data would find $T \le 1$, or even sharpen the predictions further, instead of softening them.
+
+## Problem 8
+
+With background mean $\mu$,
+
+$$
+v(S) = \mathbb{E}_b\Big[\sum_{i \in S}w_ix_i + \sum_{i \notin S}w_ib_i\Big] + b_0 = \sum_{i \in S}w_ix_i + \sum_{i \notin S}w_i\mu_i + b_0,
+$$
+
+where $b_0$ is the intercept.
+Adding $j$ to $S$ replaces $w_j\mu_j$ by $w_jx_j$, so $v(S \cup \{j\}) - v(S) = w_j(x_j - \mu_j)$ for every $S$.
+The Shapley weights sum to 1 over the subsets $S$, so $\phi_j = w_j(x_j - \mu_j)$.
+
+For $f = x_1$: $\phi_1 = x_1 - \mu_1$ and $\phi_2 = 0$.
+For $f' = (x_1 + x_2)/2$: $\phi_1 = \phi_2 = (x_1 - \mu_1)/2$.
+The two models make identical predictions on every real data point, yet get different attributions, because the interventional value function evaluates them at points where $x_1 \ne x_2$, which never occur in the data.
+Attributions describe the function, including its behavior off the data, not just its predictions.
