@@ -1,0 +1,366 @@
+---
+title: Numerical computing
+description: How floating-point numbers work, rounding error and catastrophic cancellation, conditioning and stability, the low-precision formats used in ML from BF16 to NVFP4, numerically stable primitives such as log-sum-exp and Welford variance, stochastic rounding, and the conjugate gradient method.
+sidebar:
+  label: 01.09 Numerical computing
+lesson:
+  id: '01.09'
+  hours: 8
+  accurateAsOf: '2026-12-17'
+  prereqs:
+    hard: ['01.01']
+    soft: ['01.07', '01.08']
+  subskills:
+    - The IEEE 754 representation - sign, exponent, mantissa, subnormals, ulps, and unit roundoff
+    - Rounding error analysis, non-associativity, and catastrophic cancellation
+    - Conditioning of a problem versus stability of an algorithm
+    - The ML formats (FP32, TF32, BF16, FP16, FP8, FP4) and what each trades
+    - Mixed-precision training, loss scaling, and block-scaled formats (MXFP4, NVFP4)
+    - Stable log-sum-exp, softmax, cross-entropy, and Welford variance
+    - Compensated summation and stochastic rounding
+    - The conjugate gradient method and its dependence on the spectrum
+---
+
+import TutorCheckpoint from '../../../../components/TutorCheckpoint.astro';
+import Lab from '../../../../components/Lab.astro';
+
+## Why this matters
+
+Every number in a neural network is a floating-point approximation, and the industry keeps making the approximations coarser on purpose.
+Models were trained in 32-bit floats until about 2017, in 16-bit floats until about 2023, in 8-bit floats for the largest runs since 2024, and 4-bit training is now being demonstrated at scale.
+Each halving roughly doubles the arithmetic throughput of the hardware and halves memory traffic, so it is worth a great deal, but only if training still works.
+
+Knowing how floating point fails explains a long list of practical facts: why softmax subtracts the maximum, why the optimizer keeps a 32-bit copy of the weights, why fp16 training needs "loss scaling" and bf16 training does not, why the same model gives slightly different outputs on different batch sizes, and why 4-bit formats come with a scale for every 16 or 32 numbers.
+
+**Buzzword decoder.**
+
+- **Mantissa (significand):** the digits of a floating-point number; the **exponent** says where the binary point goes.
+- **ulp:** unit in the last place, the gap between a float and the next one.
+- **Unit roundoff:** the maximum relative error of rounding to nearest, $2^{-(m+1)}$ for $m$ mantissa bits.
+- **BF16, FP16, FP8, FP4:** 16-, 8-, and 4-bit floating-point formats; the letters E and M (as in E4M3) give the number of exponent and mantissa bits.
+- **Mixed precision:** doing most arithmetic in a low-precision format while keeping sensitive quantities (weights, accumulators) in higher precision.
+- **Block scaling (microscaling):** storing one shared scale factor per small block of low-precision numbers.
+- **Catastrophic cancellation:** the loss of relative accuracy when subtracting two nearly equal numbers.
+- **Stochastic rounding:** rounding up or down at random, with probabilities that make the result correct on average.
+
+## 1. How floating-point numbers work
+
+A binary floating-point number is
+
+$$
+x = (-1)^s \times 1.f_1 f_2 \ldots f_m \times 2^{e},
+$$
+
+with a sign bit $s$, $m$ mantissa bits $f_i$, and an exponent $e$ stored with a **bias**.
+This is scientific notation in base 2: the leading digit of a nonzero binary number is always 1, so it is not stored.
+
+**FP32** (IEEE 754 single precision) uses 1 sign bit, 8 exponent bits, and 23 mantissa bits.
+The 8-bit field $E$ stores $e = E - 127$.
+For example, $-6.5 = -1.625 \times 2^2 = -1.101_2 \times 2^2$ has $s = 1$, $E = 129$, and mantissa bits $101000\ldots0$.
+The lab takes numbers apart this way.
+
+**Spacing.**
+Between $2^e$ and $2^{e+1}$, there are exactly $2^m$ equally spaced floats, with spacing $\text{ulp} = 2^{e - m}$.
+So the spacing grows with the magnitude, and the **relative** spacing stays roughly constant: rounding a real number to the nearest float has relative error at most
+
+$$
+u = 2^{-(m+1)},
+$$
+
+the **unit roundoff**.
+For FP32, $u = 2^{-24} \approx 6 \times 10^{-8}$: about 7 significant decimal digits.
+The number $\varepsilon_\text{mach} = 2^{-m}$, the gap between 1 and the next float, is called machine epsilon.
+
+**Special values.**
+The largest exponent field (all ones) encodes $\pm\infty$ and NaN ("not a number", for results like $0/0$).
+The smallest (all zeros) encodes zero and the **subnormal** numbers $0.f \times 2^{e_\text{min}}$, which fill the gap between zero and the smallest normal number with the same spacing as the bottom binade.
+Without them, $x - y$ could be zero for $x \ne y$.
+
+**Rounding.**
+The default rounding mode is **round to nearest, ties to even**: round to the closest float, and in a tie, choose the one whose last mantissa bit is 0.
+Ties to even avoids the systematic upward drift that "round half up" would cause.
+
+## 2. Rounding error
+
+The standard model of floating-point arithmetic says that each basic operation is computed exactly and then rounded:
+
+$$
+\operatorname{fl}(a \circ b) = (a \circ b)(1 + \delta), \qquad |\delta| \le u, \qquad \circ \in \{+, -, \times, /\}.
+$$
+
+One operation is nearly perfect.
+The trouble comes from combining them.
+
+**Floating-point addition is not associative.**
+In FP32, $(10^8 + 1) - 10^8 = 0$, because $10^8 + 1$ rounds to $10^8$ (the spacing there is 8), but $10^8 - 10^8 + 1 = 1$.
+So the result of a sum depends on the order of the terms.
+A GPU reduction splits a sum across thousands of threads, and the split can depend on the batch size or on how work is scheduled, which is why the same model can return slightly different numbers for the same input.
+In RL fine-tuning, this nondeterminism makes the sampling and training computations disagree slightly about token probabilities, and Thinking Machines' 2025 post "Defeating Nondeterminism in LLM Inference" (in the resources) shows how to write batch-invariant kernels to remove it.
+
+**Summation error.**
+Adding $n$ numbers from left to right can accumulate an error of up to about $n u \sum_i |x_i|$, because each partial sum is rounded and the errors add.
+In the lab, summing a million uniform random numbers in FP32 from left to right was off by 4.5 (the exact sum is about 500,000).
+Two simple fixes:
+
+- **Pairwise summation** adds adjacent pairs, then pairs of pairs, in a tree. Each number passes through only $\log_2 n$ additions, so the error bound drops to about $u \log_2 n \sum_i |x_i|$. NumPy's `sum` and GPU reductions are tree-shaped for this reason (and for parallelism).
+- **Kahan (compensated) summation** keeps a second variable holding the low-order bits lost in each addition, and feeds them back in. Its error is about $2u\sum_i |x_i|$, independent of $n$, at the cost of four operations per term instead of one.
+
+In the lab, both got within half an ulp of the exact sum (an error of 0.016).
+
+**Catastrophic cancellation.**
+Subtracting two nearly equal numbers is exact in floating point, but it exposes the errors they already carried.
+If $a$ and $b$ each have relative error $u$ and agree to $k$ digits, then $a - b$ has lost those $k$ digits and has relative error about $u \cdot \frac{|a|}{|a - b|}$.
+
+The textbook variance formula $\operatorname{Var}(X) = \mathbb{E}[X^2] - \mathbb{E}[X]^2$ is the standard trap.
+For data near $10^9$ with variance 1, both terms are about $10^{18}$, where the spacing between float64 numbers is 128, so their difference can only be a multiple of 128: never the true answer of about 1.
+In the lab, this formula returns exactly 0 on such data.
+**Welford's algorithm** updates the mean and the sum of squared deviations one value at a time,
+
+$$
+\delta = x_n - \bar{x}_{n-1}, \qquad \bar{x}_n = \bar{x}_{n-1} + \frac{\delta}{n}, \qquad M_n = M_{n-1} + \delta\,(x_n - \bar{x}_n),
+$$
+
+and only ever subtracts quantities of the size of the deviations, so it returns the correct 1.003 to 8 significant digits.
+Layer normalization kernels compute their statistics this way (or with an equivalent parallel version).
+
+Two other standard fixes are worth knowing: compute $\log(1 + x)$ with `log1p(x)` and $e^x - 1$ with `expm1(x)` when $x$ is small, since forming $1 + x$ first rounds away most of $x$.
+
+**Conditioning and stability.**
+Two different things can make a computed answer inaccurate.
+
+- A **problem** is **ill-conditioned** if small relative changes in the input cause large relative changes in the exact answer. The condition number measures the amplification. For solving $Ax = b$, it is $\kappa(A) = \sigma_{\max} / \sigma_{\min}$ (lesson 01.01), and you should expect to lose about $\log_{10}\kappa(A)$ decimal digits whatever algorithm you use.
+- An **algorithm** is **stable** if its errors are no worse than those that the problem's conditioning makes unavoidable. The naive variance formula is unstable; Welford is stable. Computing $(X^\top X)^{-1}X^\top y$ for least squares squares the condition number, while using a QR factorization does not.
+
+Ill-conditioning is a property of the question, and the only cure is to ask a different question (for example, by regularizing).
+Instability is a property of the method, and the cure is a better method.
+
+## 3. The formats used in ML
+
+| Format | Exponent bits | Mantissa bits | Largest value | Unit roundoff | Typical use |
+|---|---|---|---|---|---|
+| FP32 | 8 | 23 | ${3.4 \times 10^{38}}$ | ${6 \times 10^{-8}}$ | master weights, optimizer states, accumulators |
+| TF32 | 8 | 10 | ${3.4 \times 10^{38}}$ | ${5 \times 10^{-4}}$ | FP32 matrix multiplications on tensor cores |
+| BF16 | 8 | 7 | ${3.4 \times 10^{38}}$ | ${4 \times 10^{-3}}$ | weights, activations, gradients |
+| FP16 | 5 | 10 | 65,504 | ${5 \times 10^{-4}}$ | older mixed-precision training; inference |
+| FP8 E4M3 | 4 | 3 | 448 | ${6 \times 10^{-2}}$ | forward-pass matrix inputs |
+| FP8 E5M2 | 5 | 2 | 57,344 | $0.125$ | gradients (wider range) |
+| FP4 E2M1 | 2 | 1 | 6 | $0.25$ | with block scaling: inference, and increasingly training |
+
+The exponent bits set the **range** and the mantissa bits set the **precision**.
+FP16 has more precision than BF16 but a far smaller range: its smallest subnormal is about $6 \times 10^{-8}$, and small gradients underflow to zero.
+BF16 ("brain float", from Google) keeps FP32's 8 exponent bits, so anything representable in FP32 is in range in BF16, and conversion is just dropping the low 16 bits (with rounding).
+That is why BF16 replaced FP16 for training.
+FP4 E2M1 can represent only $\pm\{0, 0.5, 1, 1.5, 2, 3, 4, 6\}$.
+
+The E4M3 format above is the "fn" variant (finite, NaN only): it gives up infinities to reach 448 instead of 240.
+Conversions to E4M3 usually saturate out-of-range values to the largest finite value (PyTorch's does), while E5M2, like the IEEE formats, overflows to infinity.
+
+**Mixed-precision training.**
+Micikevicius et al. (2017) established the recipe that is still the template:
+
+- Store an **FP32 master copy** of the weights. A typical update is $10^{-3}$ to $10^{-5}$ of a weight's size, below half an ulp of BF16 ($2^{-8} \approx 4 \times 10^{-3}$ relative), so applying it directly to BF16 weights would often change nothing. Section 5 has the details.
+- Do the matrix multiplications with low-precision inputs but **accumulate in FP32**; tensor cores do this in hardware.
+- With FP16, multiply the loss by a large **loss scale** (and divide the gradients by it afterwards) so that small gradients are lifted out of the underflow range; lower the scale when overflow produces infinities. BF16 does not need this.
+- Keep numerically sensitive operations (softmax, normalization statistics, the loss) in FP32.
+
+**FP8 training.**
+Hopper GPUs (2022) added FP8 tensor cores.
+FP8 has so little range that a single scale per tensor loses small values, so practical recipes scale finer.
+DeepSeek-V3 (2024) trained a 671-billion-parameter model in FP8, with one scale per $1 \times 128$ tile of activations and per $128 \times 128$ block of weights, and with periodic promotion of partial sums to FP32 to limit accumulation error.
+
+**Block-scaled formats.**
+NVIDIA's Blackwell GPUs (the generation after Hopper) support 4-bit formats with block scaling in hardware.
+
+- **MXFP4** (the Open Compute Project's "microscaling" standard, 2023): blocks of 32 FP4 values share one 8-bit power-of-two scale.
+- **NVFP4** (NVIDIA): blocks of 16 FP4 values share an FP8 E4M3 scale, which can be any of the E4M3 values rather than only a power of two, plus one FP32 scale per tensor.
+
+A per-block scale is what makes 4 bits usable.
+The distribution of values inside a tensor is uneven: a few channels of the activations of large language models are 100 times larger than the rest.
+With one scale for the whole tensor, the outliers set the scale, and the ordinary values round to zero.
+In the lab, on Gaussian data with 64 values in 65,536 multiplied by 100, per-tensor FP4 had a relative error of 38% (more than 90% of ordinary values became zero), MXFP4 14%, and NVFP4 5.6%.
+On plain Gaussian data, the errors were 13.6%, 11.6%, and 9.5%, and per-tensor FP8 E4M3 was 2.6%.
+
+NVIDIA's "Pretraining Large Language Models with NVFP4" (2025) trained a 12-billion-parameter model on 10 trillion tokens in NVFP4, matching an FP8 baseline's loss and downstream accuracy, using random Hadamard rotations to spread out outliers, stochastic rounding of gradients, and a few layers kept in higher precision.
+As of December 2026, FP8 is standard for large pretraining runs, FP4 training is an active research area with several 2026 papers on stabilizing it, and FP4 inference is in production (Unit 10).
+
+## 4. Numerically stable primitives
+
+**Log-sum-exp.**
+Softmax and cross-entropy need $\log\sum_i e^{x_i}$.
+Computed directly, $e^{1000}$ overflows to infinity, and $e^{-1000}$ underflows to zero (making the logarithm $-\infty$).
+The fix is to factor out the maximum $M = \max_i x_i$:
+
+$$
+\log\sum_i e^{x_i} = M + \log\sum_i e^{x_i - M}.
+$$
+
+Now every exponent is at most 0, so nothing overflows, and the largest term is exactly $e^0 = 1$, so the sum is at least 1 and the logarithm is safe.
+
+**Softmax and cross-entropy.**
+Stable softmax is $\operatorname{softmax}(x)_i = e^{x_i - M} / \sum_j e^{x_j - M}$.
+Cross-entropy should never be computed as $-\log(\operatorname{softmax}(x)_y)$: if the probability underflows to 0, the loss becomes infinite.
+Instead, compute it from the logits:
+
+$$
+-\log\operatorname{softmax}(x)_y = \log\sum_i e^{x_i} - x_y,
+$$
+
+which is why PyTorch's `cross_entropy` takes logits, not probabilities.
+Similarly, $\log(1 + e^x)$ (softplus, and the log-sigmoid in binary cross-entropy and the DPO loss of Unit 14) is computed as $\max(x, 0) + \operatorname{log1p}(e^{-|x|})$.
+
+**Online softmax.**
+The maximum can also be found on the fly.
+If you have processed part of the vector and kept its maximum $M$ and its sum $S = \sum e^{x_i - M}$, then a new block with maximum $M'$ and sum $S'$ merges as
+
+$$
+M_\text{new} = \max(M, M'), \qquad S_\text{new} = S e^{M - M_\text{new}} + S' e^{M' - M_\text{new}}.
+$$
+
+This lets a softmax be computed in one pass over data that never sits in memory all at once, which is the core trick of FlashAttention (Unit 7, problem 7).
+
+## 5. Stochastic rounding and accumulation
+
+Suppose a weight is stored in BF16 and receives many small updates.
+Near 1.0, BF16's spacing is $2^{-7} \approx 0.0078$, so any update smaller than half of that, 0.0039, rounds away completely.
+In the lab, adding 0.001 to a BF16 number 2,000 times leaves it at exactly 1.0, where the true answer is 3.0.
+The errors are not random: round-to-nearest discards the update every single time.
+
+**Stochastic rounding** rounds $x$ up with probability equal to its fractional distance to the lower neighbor, and down otherwise:
+
+$$
+\operatorname{SR}(x) = \begin{cases} \lceil x \rceil & \text{with probability } \frac{x - \lfloor x \rfloor}{\lceil x \rceil - \lfloor x \rfloor}, \\ \lfloor x \rfloor & \text{otherwise,} \end{cases}
+$$
+
+where $\lfloor x \rfloor$ and $\lceil x \rceil$ are the neighboring representable numbers.
+Its expected value is exactly $x$, so errors average out instead of accumulating in one direction.
+In the lab, the same 2,000 additions with stochastic rounding end near 3.0.
+The cost is variance: individual results are noisier, by up to an ulp per operation.
+
+This is why mixed-precision training keeps an FP32 master copy of the weights, and why some low-precision recipes (including the NVFP4 one) use stochastic rounding for gradients.
+The general lesson is that **unbiased noise is acceptable in SGD, but bias is not**: the optimizer already averages noisy gradients, but nothing averages away a systematic error.
+
+## 6. Iterative solvers: conjugate gradient
+
+To solve $Ax = b$ with $A$ symmetric positive definite and very large, you may only be able to compute products $Av$, for example Hessian-vector or Fisher-vector products (lesson 01.02).
+Solving $Ax = b$ is the same as minimizing the quadratic $\frac{1}{2}x^\top Ax - b^\top x$, and gradient descent would take about $\kappa$ steps per digit of accuracy (lesson 01.07).
+
+The **conjugate gradient** (CG) method does much better.
+It chooses search directions $p_0, p_1, \ldots$ that are **$A$-conjugate** ($p_i^\top A p_j = 0$ for $i \ne j$) and minimizes exactly along each one:
+
+$$
+\begin{aligned}
+\alpha_k &= \frac{r_k^\top r_k}{p_k^\top A p_k}, \qquad x_{k+1} = x_k + \alpha_k p_k, \qquad r_{k+1} = r_k - \alpha_k A p_k, \\
+p_{k+1} &= r_{k+1} + \frac{r_{k+1}^\top r_{k+1}}{r_k^\top r_k} p_k,
+\end{aligned}
+$$
+
+starting from $x_0 = 0$, $r_0 = p_0 = b$.
+Each iteration costs one matrix-vector product.
+After $k$ steps, $x_k$ is the best approximation (in the $A$-norm) in the Krylov subspace spanned by $b, Ab, \ldots, A^{k-1}b$.
+This gives two results:
+
+- In exact arithmetic, CG finishes in at most $n$ steps, and in at most as many steps as $A$ has distinct eigenvalues.
+- The error after $k$ steps is at most $2\left(\frac{\sqrt{\kappa} - 1}{\sqrt{\kappa} + 1}\right)^k$ times the initial error in the $A$-norm: the same $\sqrt{\kappa}$ speedup as tuned momentum (lesson 01.08), with no parameters to tune.
+
+In the lab's experiments with 500 unknowns, CG needed 92 iterations for $\kappa = 100$ and 787 for $\kappa = 10^4$ (a ratio of 8.6, close to $\sqrt{100} = 10$), and only 11 for a matrix with 11 distinct eigenvalues.
+TRPO (Unit 12) computes its natural-gradient step with CG and Fisher-vector products, and Hessian-free optimization uses CG with Hessian-vector products.
+
+## Summary
+
+- A float is $\pm 1.f \times 2^e$. With $m$ mantissa bits, the relative spacing is $2^{-m}$ and rounding to nearest has relative error at most $u = 2^{-(m+1)}$. Subnormals fill the gap near zero.
+- Each operation is accurate to $u$, but addition is not associative, so results depend on order (and GPU reductions are nondeterministic). Naive summation errors grow like $n$; pairwise like $\log n$; Kahan's do not grow.
+- Subtracting nearly equal numbers loses relative accuracy: avoid $\mathbb{E}[X^2] - \mathbb{E}[X]^2$ (use Welford), and use `log1p` and `expm1`.
+- Conditioning belongs to the problem and stability to the algorithm; expect to lose $\log_{10}\kappa$ digits.
+- Exponent bits buy range and mantissa bits buy precision. BF16 has FP32's range, which is why it replaced FP16 (and loss scaling). FP8 and FP4 need fine-grained scales; NVFP4 uses an E4M3 scale per 16 values.
+- Mixed precision keeps FP32 master weights and accumulators, because small updates vanish in BF16. Stochastic rounding makes rounding unbiased.
+- Compute log-sum-exp, softmax, and cross-entropy from logits after subtracting the maximum; the online form merges blocks.
+- Conjugate gradient solves SPD systems with matrix-vector products only, in about $\sqrt{\kappa}$ iterations per factor of accuracy, or in as many steps as there are distinct eigenvalues.
+
+## Readings
+
+- **Required:** David Goldberg, ["What Every Computer Scientist Should Know About Floating-Point Arithmetic"](https://docs.oracle.com/cd/E19957-01/806-3568/ncg_goldberg.html) (1991), the sections "Rounding Error" and "IEEE Standard" (about 1.5 hours; skim the proofs).
+- **Required:** Micikevicius et al., ["Mixed Precision Training"](https://arxiv.org/abs/1710.03740) (2017): sections 1 to 3 (30 minutes).
+- **Required:** NVIDIA, ["Introducing NVFP4 for Efficient and Accurate Low-Precision Inference"](https://developer.nvidia.com/blog/introducing-nvfp4-for-efficient-and-accurate-low-precision-inference/) (blog post, 20 minutes): block scaling in a current format.
+- **Required:** Jonathan Shewchuk, ["An Introduction to the Conjugate Gradient Method Without the Agonizing Pain"](https://www.cs.cmu.edu/~quake-papers/painless-conjugate-gradient.pdf), sections 1 to 9 (about 2 hours; the pictures make it fast).
+- **Optional:** Rouhani et al., ["Microscaling Data Formats for Deep Learning"](https://arxiv.org/abs/2310.10537) (2023), and NVIDIA's ["Pretraining Large Language Models with NVFP4"](https://arxiv.org/abs/2509.25149) (2025).
+
+## Tutor checkpoint
+
+<TutorCheckpoint />
+
+## Problem set
+
+Write your answers in `workspace/problems/01.09.md`.
+[Solutions](/units/01-math/09-numerical-computing-solutions/) are on a separate page.
+
+**Problem 1 (representation).**
+(a) Write the FP32 bit fields of $0.1$. In Python, which uses float64, `0.1 + 0.2 == 0.3` is `False`; explain why. (In FP32 the same comparison happens to be true. How can that be?)
+(b) What is the largest integer $N$ such that every integer in $[0, N]$ is exactly representable in FP32? In BF16?
+(c) How many distinct finite values does FP8 E4M3 (the fn variant) have? List the positive subnormals.
+
+**Problem 2 (spacing).**
+(a) In BF16, for which $x > 0$ is $\operatorname{fl}(1 + x) \ne 1$? (Watch the tie.)
+(b) A BF16 weight of size 0.5 receives an update of $\eta g$ with $\eta = 3 \times 10^{-4}$ and $|g| = 1$. Does the weight change? What about an FP32 weight?
+(c) Explain why tokens beyond about 256 cannot be counted correctly by a BF16 counter that adds 1 at a time.
+
+**Problem 3 (summation).**
+(a) Show that left-to-right summation of $n$ nonnegative numbers satisfies $|\hat{S} - S| \le (n - 1)u S + O(u^2)$.
+(b) Explain how Kahan summation recovers the lost low-order bits, by tracing one step with $s = 1$, $x = 2^{-30}$ in FP32.
+(c) Why does the order of summation affect the result of a GPU reduction, and what would it take to make it deterministic?
+
+**Problem 4 (cancellation).**
+(a) Compute the relative error of evaluating $\sqrt{x + 1} - \sqrt{x}$ directly for $x = 10^{12}$ in float64, roughly. Rewrite it in a stable form.
+(b) The quadratic formula $\frac{-b + \sqrt{b^2 - 4ac}}{2a}$ is inaccurate when $b^2 \gg 4ac$ and $b > 0$. Why, and what is the stable alternative?
+(c) Show that Welford's update computes $M_n = \sum_{i \le n}(x_i - \bar{x}_n)^2$ exactly in exact arithmetic.
+
+**Problem 5 (conditioning).**
+(a) Show that the relative condition number of $f(x) = x - 1$ at $x$ is $\frac{|x|}{|x - 1|}$, and explain how this relates to cancellation.
+(b) Show that $\kappa(X^\top X) = \kappa(X)^2$, and explain why solving least squares through the normal equations loses twice as many digits as necessary.
+
+**Problem 6 (formats).**
+(a) For FP16, compute the largest finite value, the smallest positive normal value, and the smallest positive subnormal value.
+(b) A gradient of $10^{-8}$ is computed in FP16. What happens, and how does loss scaling by $2^{16}$ help? Why does the scale need to come down if the loss is large?
+(c) Why does BF16 not need loss scaling?
+
+**Problem 7 (online softmax).**
+(a) Prove the merge rule of section 4: if $S = \sum_{i \in A} e^{x_i - M_A}$ and $S' = \sum_{i \in B} e^{x_i - M_B}$, then $\sum_{i \in A \cup B} e^{x_i - M} = S e^{M_A - M} + S' e^{M_B - M}$ for $M = \max(M_A, M_B)$.
+(b) Extend the rule to compute the softmax-weighted average $\sum_i \operatorname{softmax}(x)_i v_i$ in one pass over blocks of $(x_i, v_i)$ pairs. This is the inner loop of FlashAttention.
+
+**Problem 8 (stochastic rounding).**
+(a) Show that stochastic rounding is unbiased, and compute its variance for a value at fractional distance $p$ between two neighbors spaced $h$ apart.
+(b) In the lab's experiment (2,000 additions of 0.001 to a BF16 number starting at 1), estimate the standard deviation of the final result under stochastic rounding.
+
+**Problem 9 (block scaling).**
+(a) For MXFP4 with scale $2^{\lfloor\log_2 a_{\max}\rfloor - 2}$, show that the largest value in the block always lands in $[4, 8)$ after scaling, so it is never clipped by much. What is the largest relative error that clipping to 6 can cause?
+(b) Why does an E4M3 scale (NVFP4) waste less of the FP4 grid than a power-of-two scale?
+(c) A Hadamard rotation multiplies a vector by an orthogonal matrix whose entries are all $\pm 1/\sqrt{n}$. Explain why rotating a block that contains one large outlier makes it easier to quantize.
+
+**Problem 10 (conjugate gradient).**
+(a) Show that if $A$ has only $k$ distinct eigenvalues, there is a polynomial $q$ of degree $k$ with $q(0) = 1$ and $q(A) = 0$, and use the Krylov-subspace optimality of CG to conclude that it converges in at most $k$ steps.
+(b) The lab's matrix with 11 distinct eigenvalues needed 11 iterations. Explain why, in floating point, CG on a matrix with many distinct eigenvalues can need more than $n$ iterations.
+
+## Lab
+
+<Lab dir="01.09-numerics" compute="Laptop CPU" hours={4} />
+
+You will decode FP32 bit patterns, write a rounding function for any small float format and match PyTorch bit for bit, watch BF16 accumulation stall and stochastic rounding fix it, implement the stable primitives, compare per-tensor, MXFP4, and NVFP4 quantization with and without outliers, and implement conjugate gradient.
+
+## Rabbit holes
+
+- **Nondeterminism and RL.**
+  Thinking Machines' ["Defeating Nondeterminism in LLM Inference"](https://thinkingmachines.ai/blog/defeating-nondeterminism-in-llm-inference/) traces output differences to batch-size-dependent reductions and shows how to make kernels batch-invariant, which matters when an RL trainer and an inference engine must agree on log-probabilities (Unit 14).
+- **Rotations against outliers.**
+  [QuaRot](https://arxiv.org/abs/2404.00456) rotates the hidden states of a language model with Hadamard matrices so that 4-bit quantization of weights, activations, and the KV cache becomes possible; the same idea appears in the NVFP4 training recipe.
+- **Accuracy and Stability of Numerical Algorithms.**
+  Nicholas Higham's book is the reference for everything in sections 1 and 2, including precise summation bounds.
+
+## External resources
+
+All free:
+
+- [jan Misali, "how floating point works"](https://www.youtube.com/watch?v=dQhj5RGtag0): a clear and entertaining video that builds floats up from first principles.
+- [IEEE-754 Floating Point Converter](https://www.h-schmidt.net/FloatConverter/IEEE754.html): flip the bits of an FP32 number and see its value; good for problem 1.
+- [Goldberg, "What Every Computer Scientist Should Know About Floating-Point Arithmetic"](https://docs.oracle.com/cd/E19957-01/806-3568/ncg_goldberg.html): the classic.
+- [Shewchuk, "Conjugate Gradient Without the Agonizing Pain"](https://www.cs.cmu.edu/~quake-papers/painless-conjugate-gradient.pdf): the best introduction to CG.
+- [NVIDIA's NVFP4 blog post](https://developer.nvidia.com/blog/introducing-nvfp4-for-efficient-and-accurate-low-precision-inference/): block-scaled 4-bit formats with diagrams.
+- [Micikevicius et al., "FP8 Formats for Deep Learning"](https://arxiv.org/abs/2209.05433): the E4M3 and E5M2 formats and why each exists.

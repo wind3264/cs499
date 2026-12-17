@@ -27,7 +27,7 @@ There are no grades, exams, or deadlines, and none should ever be added.
 ## Current state
 
 - Phase: building content (owner authorized continuous building on 2026-12-17; keep going until told to stop).
-- Published lessons: all of Unit 0 (00.01-00.06), and 01.01-01.08. Next: 01.09 (numerical computing).
+- Published lessons: all of Unit 0 (00.01-00.06), and 01.01-01.09. Next: 01.10 (learning theory).
 - Not yet verified end to end: completing GitHub sign-in (needs the owner to click "Authorize" on GitHub once); everything up to that redirect works locally and in production.
 
 ## Infrastructure

@@ -89,6 +89,9 @@ $$
 This "look ahead" correction lets it achieve the accelerated rates on all smooth convex functions, not only quadratics: $O(1/t^2)$ for convex problems and $O(\sqrt{\kappa} \log \frac{1}{\varepsilon})$ steps for strongly convex ones, which match the lower bounds for gradient-based methods mentioned in lesson 01.07.
 Heavy ball can fail to converge on some non-quadratic strongly convex functions; Nesterov's method cannot.
 
+In the limit of small steps, heavy ball becomes the ODE $\ddot{x} + \gamma\dot{x} + \nabla f(x) = 0$, a particle with mass and friction in the potential $f$, while gradient descent becomes the friction-only **gradient flow** $\dot{x} = -\nabla f(x)$.
+Analyzing these ODEs, and then how far the discrete steps stray from them, is a productive way to study optimizers.
+
 **Momentum with noise.**
 In deep learning, the main benefit of momentum is often not acceleration but averaging.
 The momentum buffer is an exponential moving average of recent minibatch gradients, so its noise is smaller than a single minibatch's, while its signal is about the same.
@@ -172,6 +175,12 @@ For a quadratic with Hessian $H$, **Newton's method**, $x \leftarrow x - H^{-1}\
 In general, an update $x \leftarrow x - \eta P^{-1} \nabla f(x)$ with a positive definite **preconditioner** $P$ is gradient descent in the coordinates $z = P^{1/2} x$, where the Hessian becomes $P^{-1/2} H P^{-1/2}$; a good $P$ makes this close to the identity.
 
 Neural networks rule out using $H$ directly: with $n$ parameters, $H$ has $n^2$ entries (a 1-billion-parameter model would need $10^{18}$), and it is not positive definite anyway.
+
+**Quasi-Newton methods.**
+BFGS builds an approximation of the inverse Hessian from the changes in the gradient: after each step $s_t = x_{t+1} - x_t$, the gradient change $y_t = \nabla f(x_{t+1}) - \nabla f(x_t)$ satisfies $y_t \approx H s_t$ (the **secant equation**), and BFGS applies a rank-two update so that its approximation satisfies it exactly.
+**L-BFGS** stores only the last $m \approx 10$ pairs $(s_t, y_t)$ and applies the implied inverse-Hessian approximation in $O(mn)$ time.
+It is the method of choice for smooth deterministic problems of moderate size, such as full-batch logistic regression, and `scipy.optimize.minimize` uses BFGS by default for unconstrained problems and L-BFGS-B when the variables have bounds.
+It works poorly with minibatch gradients: the difference of two noisy gradients is mostly noise, so the curvature estimate is garbage.
 
 **The natural gradient.**
 For a model that outputs a probability distribution, a principled alternative is the Fisher information matrix $F = \mathbb{E}[\nabla \log p \, \nabla \log p^\top]$ of lesson 01.04.
@@ -280,7 +289,9 @@ This is the score-function estimator of lesson 01.04 applied to the Gaussian $N(
 ES works on functions where gradient descent cannot move at all; the lab minimizes a staircase function whose gradient is zero almost everywhere.
 The cost is variance that grows with the dimension: for a linear function in $d$ dimensions, a single-sample estimate has variance about $d$ times the squared gradient norm (problem 9), so ES needs many evaluations for high-dimensional problems.
 Salimans et al. (2017) nevertheless trained neural network policies for RL with ES on over a thousand CPUs, because the evaluations are perfectly parallel and the workers only need to exchange random seeds and scalar returns.
-ES and its relatives (CMA-ES, genetic algorithms) return in Unit 13.
+If you have tuned a game engine's evaluation weights with a genetic algorithm, you have used a close relative: a population of perturbed parameter vectors is evaluated, and the better ones determine where the next population is centered.
+ES replaces selection with a weighted average, which makes it an explicit gradient estimate, and CMA-ES additionally adapts the covariance of the perturbations to the shape of the objective.
+These methods return in Unit 13.
 
 ## Summary
 

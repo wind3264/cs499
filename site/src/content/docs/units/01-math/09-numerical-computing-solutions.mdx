@@ -1,0 +1,147 @@
+---
+title: 'Solutions: Numerical computing'
+description: Worked solutions to the lesson 01.09 problem set.
+sidebar:
+  hidden: true
+---
+
+Solutions to the [lesson 01.09](/units/01-math/09-numerical-computing/) problem set.
+Try each problem seriously before reading its solution; the point is the reasoning, not the answer.
+
+## Problem 1
+
+(a) $0.1 = 1.6 \times 2^{-4}$, so $s = 0$ and $E = -4 + 127 = 123$.
+In binary, $1.6 = 1.1001\,1001\,1001\ldots_2$ repeats forever, so the 23 stored bits are $1001\,1001\,1001\,1001\,1001\,101$ (the last bit rounded up), which is `0x4CCCCD`.
+None of $0.1$, $0.2$, $0.3$ is exactly representable, since their binary expansions are infinite.
+In float64, the rounding errors of $0.1$ and $0.2$ add up to a sum that rounds to the float just above the float nearest to $0.3$ (it prints as `0.30000000000000004`).
+In FP32, the errors happen to land the sum on the same float as $0.3$'s nearest representation.
+Neither outcome is guaranteed, which is why floats should be compared with a tolerance.
+
+(b) Integers up to $2^{m+1}$ are exact, because they need at most $m + 1$ significant bits (the implicit leading 1 plus $m$ stored bits).
+The next integer, $2^{m+1} + 1$, needs $m + 2$.
+FP32: $N = 2^{24} = 16{,}777{,}216$. BF16: $N = 2^8 = 256$.
+
+(c) There are 256 bit patterns.
+The two patterns $S.1111.111$ are NaN, which leaves 254 finite patterns; $+0$ and $-0$ are the same value, so there are 253 distinct finite values.
+The bias is 7, so $e_\text{min} = -6$, and the positive subnormals are $\frac{k}{8} \times 2^{-6} = k \times 2^{-9}$ for $k = 1, \ldots, 7$: from about 0.00195 to 0.0137.
+
+## Problem 2
+
+(a) The spacing just above 1 is $2^{-7}$, so $1 + x$ rounds to $1 + 2^{-7}$ when $x > 2^{-8}$ (closer to the upper neighbor).
+At exactly $x = 2^{-8}$, it is a tie, and ties go to the neighbor with an even last bit, which is 1.
+So $\operatorname{fl}(1 + x) \ne 1$ exactly when $x > 2^{-8} \approx 0.0039$.
+
+(b) The BF16 spacing in $[0.5, 1)$ is $2^{-1-7} = 2^{-8} \approx 0.0039$, so any update smaller than half that, $0.00195$, is rounded away.
+The update $3 \times 10^{-4}$ is lost entirely, every step.
+In FP32 the spacing there is $2^{-24} \approx 6 \times 10^{-8}$, and the update is applied almost exactly.
+This is the reason for FP32 master weights.
+
+(c) From (b) of problem 1, BF16 represents integers exactly only up to 256.
+Then $256 + 1 = 257$ lies exactly halfway between the neighbors 256 and 258, and ties to even gives 256.
+The counter is stuck at 256 forever.
+
+## Problem 3
+
+(a) Let $S_k$ be the exact partial sums and $\hat{S}_k$ the computed ones, with $\hat{S}_k = (\hat{S}_{k-1} + x_k)(1 + \delta_k)$, $|\delta_k| \le u$.
+Expanding to first order in $u$, $\hat{S}_n = \sum_{k=1}^{n} x_k\left(1 + \sum_{j=\max(k,2)}^{n}\delta_j\right) + O(u^2)$: the term $x_k$ passes through the roundings $\delta_{\max(k, 2)}, \ldots, \delta_n$, at most $n - 1$ of them.
+So $|\hat{S}_n - S_n| \le (n - 1)u\sum_k |x_k| + O(u^2)$, and for nonnegative terms $\sum_k |x_k| = S$.
+The early terms carry the most rounding errors, which is why adding small numbers first helps.
+
+(b) Start with $s = 1$, $c = 0$, and add $x = 2^{-30}$.
+$y = x - c = 2^{-30}$.
+$t = s + y$ rounds to 1, because $2^{-30}$ is far below half an ulp of 1 ($2^{-24}$).
+$c = (t - s) - y = 0 - 2^{-30} = -2^{-30}$: the compensation remembers exactly what was lost.
+At the next addition, $y = x_\text{next} - c = x_\text{next} + 2^{-30}$, so the lost bits are fed back in; once enough small terms have accumulated in $c$ to exceed half an ulp of $s$, they enter the sum.
+(The subtraction $t - s$ is exact here because $t$ and $s$ are close, by a classical lemma of Sterbenz.)
+
+(c) A GPU reduction assigns parts of the sum to different threads and blocks and then combines the partial sums.
+The partition, and the order of combination, can depend on the input size, the batch size, the number of blocks scheduled, or the use of atomic additions whose order depends on timing.
+Since floating-point addition is not associative, different orders give different roundings.
+To make it deterministic, fix the reduction tree independently of everything except the reduced dimension (for example, the same split for every batch size), and avoid atomics whose order is decided at run time; this is what "batch-invariant" kernels do, usually at some cost in speed.
+
+## Problem 4
+
+(a) Each square root is about $10^6$ with an absolute error up to $u \times 10^6 \approx 10^{-10}$ in float64, while the difference is about $\frac{1}{2\sqrt{x}} = 5 \times 10^{-7}$.
+So the relative error can be up to about $\frac{2 \times 10^{-10}}{5 \times 10^{-7}} \approx 4 \times 10^{-4}$ (in practice it was about $8 \times 10^{-6}$): most of the 16 digits are gone.
+Multiplying and dividing by the conjugate gives the stable form $\frac{1}{\sqrt{x + 1} + \sqrt{x}}$, which involves no subtraction.
+
+(b) When $b^2 \gg 4ac$, $\sqrt{b^2 - 4ac} \approx b$, so $-b + \sqrt{b^2 - 4ac}$ cancels catastrophically.
+Compute the other root first, $x_1 = \frac{-b - \sqrt{b^2 - 4ac}}{2a}$, which adds two numbers of the same sign, and then get the small root from Vieta's formula $x_1 x_2 = c/a$: $x_2 = \frac{c}{a x_1} = \frac{2c}{-b - \sqrt{b^2 - 4ac}}$.
+
+(c) Write $M_n = \sum_{i \le n}(x_i - \bar{x}_n)^2 = \sum_{i \le n}x_i^2 - n\bar{x}_n^2$.
+Then $M_n - M_{n-1} = x_n^2 - n\bar{x}_n^2 + (n - 1)\bar{x}_{n-1}^2$.
+Write $a = \bar{x}_{n-1}$ and $\delta = x_n - a$, so $x_n = a + \delta$ and $\bar{x}_n = a + \delta/n$.
+Substituting, $M_n - M_{n-1} = (a + \delta)^2 - n(a + \delta/n)^2 + (n - 1)a^2 = \delta^2 - \delta^2/n = \frac{n - 1}{n}\delta^2$ (the $a^2$ and $a\delta$ terms cancel).
+Welford's increment is $\delta(x_n - \bar{x}_n) = \delta\left(\delta - \frac{\delta}{n}\right) = \frac{n - 1}{n}\delta^2$, the same, so by induction Welford's $M_n$ is exactly the sum of squared deviations.
+
+## Problem 5
+
+(a) The relative condition number is $\left|\frac{x f'(x)}{f(x)}\right| = \frac{|x|}{|x - 1|}$.
+It is huge when $x \approx 1$: a relative perturbation of $x$ of size $u$ becomes a relative error of $u\frac{|x|}{|x - 1|}$ in $x - 1$.
+This is catastrophic cancellation seen as a conditioning statement: subtraction of nearly equal numbers is an ill-conditioned problem, so errors already present in the inputs are amplified, even though the subtraction itself is exact.
+
+(b) If $X = U\Sigma V^\top$, then $X^\top X = V\Sigma^2V^\top$, whose singular values are the squares $\sigma_i^2$, so $\kappa(X^\top X) = \sigma_{\max}^2 / \sigma_{\min}^2 = \kappa(X)^2$.
+The least-squares problem itself has sensitivity governed by $\kappa(X)$ (for small residuals), but forming $X^\top X$ in floating point creates a problem with condition number $\kappa(X)^2$, so about $2\log_{10}\kappa(X)$ digits are lost instead of $\log_{10}\kappa(X)$.
+A QR factorization $X = QR$ solves $Rw = Q^\top y$ with $\kappa(R) = \kappa(X)$.
+
+## Problem 6
+
+(a) FP16 has bias 15, so $e \in [-14, 15]$ for normal numbers.
+Largest: $(2 - 2^{-10}) \times 2^{15} = 65{,}504$.
+Smallest normal: $2^{-14} \approx 6.1 \times 10^{-5}$.
+Smallest subnormal: $2^{-14} \times 2^{-10} = 2^{-24} \approx 6.0 \times 10^{-8}$.
+
+(b) $10^{-8}$ is below half the smallest subnormal ($3 \times 10^{-8}$), so it rounds to 0: the gradient is lost.
+Multiplying the loss by $2^{16}$ multiplies every gradient by $2^{16}$ (the chain rule is linear), giving $6.6 \times 10^{-4}$, comfortably representable; dividing by $2^{16}$ afterwards, in FP32, recovers the true value.
+If the scaled gradients exceed 65,504, they overflow to infinity, so dynamic loss scaling lowers the scale whenever infinities or NaNs appear (and skips that step), and raises it again after a run of good steps.
+
+(c) BF16 has the same 8-bit exponent as FP32: its smallest normal number is about $10^{-38}$, so gradients do not underflow, and scaling buys nothing.
+
+## Problem 7
+
+(a) $\sum_{i \in A}e^{x_i - M} = e^{M_A - M}\sum_{i \in A}e^{x_i - M_A} = Se^{M_A - M}$, and similarly for $B$; add.
+Both factors $e^{M_A - M}$ and $e^{M_B - M}$ are at most 1, so nothing overflows.
+
+(b) Keep three running quantities for the blocks seen so far: the maximum $M$, the sum $S = \sum_i e^{x_i - M}$, and the unnormalized output $O = \sum_i e^{x_i - M}v_i$.
+For a new block with its own $M'$, $S'$, and $O'$ (computed the same way), set $M_\text{new} = \max(M, M')$ and
+
+$$
+S_\text{new} = Se^{M - M_\text{new}} + S'e^{M' - M_\text{new}}, \qquad O_\text{new} = Oe^{M - M_\text{new}} + O'e^{M' - M_\text{new}}.
+$$
+
+At the end, the answer is $O / S$.
+Every block is read once, and only $M$, $S$, and $O$ are stored; FlashAttention does this for each query, with blocks of keys and values.
+
+## Problem 8
+
+(a) With neighbors $\ell$ and $\ell + h$ and $x = \ell + ph$, $\mathbb{E}[\operatorname{SR}(x)] = (1 - p)\ell + p(\ell + h) = \ell + ph = x$.
+The variance is that of $h$ times a Bernoulli($p$) variable: $p(1 - p)h^2$, at most $h^2/4$.
+
+(b) While the sum is in $[1, 2)$, $h = 2^{-7}$ and an increment of 0.001 is $p = 0.128$ of a gap, so each rounding adds variance $0.128 \times 0.872 \times 2^{-14} \approx 6.8 \times 10^{-6}$; about 1,000 steps are spent there, contributing about $0.0068$.
+In $[2, 3)$, $h = 2^{-6}$ and $p = 0.064$, giving $0.064 \times 0.936 \times 2^{-12} \approx 1.5 \times 10^{-5}$ per step and about $0.015$ over 1,000 steps.
+The total variance is about $0.021$, so the standard deviation is about 0.15: the result is unbiased but visibly noisy.
+
+## Problem 9
+
+(a) Let $k = \lfloor\log_2 a_{\max}\rfloor$, so $2^k \le a_{\max} < 2^{k+1}$.
+Dividing by $2^{k-2}$ puts $a_{\max}$ in $[4, 8)$.
+FP4's largest value is 6, so values in $(6, 8)$ are clipped to 6, with relative error up to $\frac{8 - 6}{8} = 25\%$ in the worst case; values in $[4, 6]$ round normally.
+(This is a known weakness of the power-of-two scale, and some recipes choose the exponent to avoid clipping instead.)
+
+(b) A power-of-two scale can only shift the block's values by factors of 2, so the largest value lands somewhere in $[4, 8)$ and, on average, part of the FP4 range is unused, or values get clipped.
+An E4M3 scale can be chosen as about $a_{\max}/6$ with 3 bits of precision, so the largest value maps to very nearly 6 and the whole grid is used.
+NVFP4's smaller blocks (16 instead of 32) also mean each scale fits its values more closely.
+
+(c) A block quantizer's error is set by the largest value in the block: the scale must accommodate it, and everything else is quantized on a grid sized for it.
+Rotating by a Hadamard matrix replaces each entry with $\pm\frac{1}{\sqrt{n}}$-weighted sums of all entries, so a single outlier of size $A$ becomes $n$ entries of size about $A/\sqrt{n}$, and the block's maximum drops by about $\sqrt{n}$ relative to its typical entries.
+Because the rotation is orthogonal, it can be undone exactly (in a matrix product, $XW = (XH)(H^\top W)$), so only the quantization error changes.
+
+## Problem 10
+
+(a) If the distinct eigenvalues are $\lambda_1, \ldots, \lambda_k$, let $q(t) = \prod_{j=1}^{k}(1 - t/\lambda_j)$: degree $k$, $q(0) = 1$, and $q(\lambda_j) = 0$ for every $j$, so $q(A) = Q\,q(\Lambda)\,Q^\top = 0$.
+After $k$ steps, CG's error $e_k = x_k - x^*$ minimizes $\lVert e_k\rVert_A$ over all errors of the form $p(A)e_0$ with $p$ of degree at most $k$ and $p(0) = 1$ (this is the Krylov optimality of CG, starting from $e_0 = -x^*$).
+Choosing $p = q$ gives $e_k = 0$.
+
+(b) In floating point, the search directions gradually lose their $A$-conjugacy, because each new direction is made conjugate only to the previous one explicitly, and rounding errors break the conjugacy to older ones.
+The method then partially repeats work in directions it has already handled, so convergence is delayed, and on ill-conditioned matrices CG can need noticeably more than $n$ iterations to reach a small residual.
+Its practical value is that it usually reaches the required accuracy in far fewer than $n$ iterations anyway.
