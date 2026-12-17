@@ -1,7 +1,34 @@
 ---
 title: 'CS499: Advanced AI LARPing'
-description: A self-paced, very deep course on modern AI, from math and classical ML to transformers, RL, GPU kernels, inference, post-training, and agents.
+description: A free, self-paced, very deep course on modern AI, from the math up through transformers, RL, GPU kernels, inference, post-training, and agents.
+template: splash
+hero:
+  tagline: A free, self-paced, very deep course on how modern AI actually works, from the math up to frontier systems. No grades, no exams, no deadlines.
+  actions:
+    - text: How this course works
+      link: /start/how-it-works/
+      icon: right-arrow
+    - text: Course map
+      link: /start/course-map/
+      variant: minimal
 ---
 
-The course is under construction.
-Lessons will appear here as they are written.
+import { Card, CardGrid } from '@astrojs/starlight/components';
+
+<CardGrid>
+	<Card title="Learn it from the ground up" icon="open-book">
+		Every lesson starts from first principles and shows every step, from matrix calculus to FlashAttention to GRPO.
+		You will build a GPT, an inference engine, a Tetris-style game AI, RL environments, and a coding agent from scratch.
+	</Card>
+	<Card title="Learn by doing" icon="laptop">
+		Each lesson has written notes, a session with a Socratic tutor, a problem set, and a coding lab with tests.
+		Everything runs on a laptop or on free cloud GPUs, so the whole course costs $0.
+	</Card>
+	<Card title="Covers the whole stack" icon="puzzle">
+		Math, classical AI and ML, deep learning, transformers, pretraining, GPU kernels, ML compilers, distributed training, inference, reinforcement learning, post-training, RL environments and evals, RAG, agents and MCP, generative models, interpretability, and safety.
+	</Card>
+	<Card title="Track your progress" icon="approve-check">
+		Check off each lesson's steps as you go.
+		Progress saves in your browser, and signing in with GitHub backs it up and syncs it across devices.
+	</Card>
+</CardGrid>

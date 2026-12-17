@@ -1,0 +1,57 @@
+---
+title: How this course works
+description: The structure of CS499, how each lesson is meant to be worked through, and what to expect.
+---
+
+CS499 is a self-paced course on modern AI.
+It aims for depth and breadth at the same time: by the end you should understand how a frontier model is built, trained, served, and evaluated, down to the GPU kernels and up to the agents built on top of it.
+
+There are no grades, exams, or deadlines.
+The only measure of progress is what you can actually explain and build.
+
+## Who it is for
+
+The lessons assume you are comfortable with university-level math and CS: proofs, linear algebra, multivariable calculus, probability, algorithms, and basic systems (C, memory, processes).
+They do not assume any prior machine learning.
+Where a lesson relies on something outside that background (statistics, optimization, information theory, compilers, GPUs), it teaches it from scratch.
+
+## Units and lessons
+
+The course has 23 units, numbered 0 to 22, each covering a broad area.
+Each unit is a sequence of lessons, and each lesson takes roughly 6 to 12 hours of total work.
+The [course map](/start/course-map/) shows every unit and the recommended order.
+
+Every lesson page lists its **prerequisites** at the top: "Needs" means you should do those lessons first, and "Helpful" means they will make the lesson easier but are not required.
+
+## How to work through a lesson
+
+Each lesson has four steps, in this order:
+
+1. **Read the notes.**
+   The lecture notes are written text, with math, code, and diagrams.
+   Read them slowly and work through the examples yourself.
+2. **Tutor session.**
+   Paste the lesson's tutor prompt into Claude Code.
+   It runs the Socratic tutor, which asks you questions instead of lecturing, finds the gaps in your understanding, and helps you close them.
+   This comes before the problems so that misunderstandings get caught before you build on them.
+3. **Problem set.**
+   Derivations, proofs, back-of-the-envelope estimates, "predict what this code does" questions, and debugging scenarios.
+   Write your answers in your workspace, then compare with the solutions page or ask Claude to review them.
+4. **Lab.**
+   A coding project with a test suite.
+   The tests are the specification: when they pass, your implementation is correct.
+
+Each lesson page has a checklist for these four steps.
+Check them off as you go and the [progress page](/start/progress/) keeps track.
+
+Lessons end with **rabbit holes** (optional deeper material) and **external resources**: the best free videos, courses, and articles on the topic elsewhere on the internet.
+Every resource the course points to is free.
+
+## What you need
+
+- A laptop.
+  No GPU needed: GPU lessons use free notebook GPUs from Google Colab and Kaggle.
+- A clone of the [course repository](https://github.com/wind3264/cs499), which holds the labs.
+- [Claude Code](https://docs.claude.com/en/docs/claude-code/overview) with the socratic-tutor skill installed, for the tutor sessions.
+
+[Setting up your workspace](/start/setup/) walks through all of it.

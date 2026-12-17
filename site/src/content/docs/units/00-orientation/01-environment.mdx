@@ -1,0 +1,542 @@
+---
+title: Your development environment
+description: The shell, how Python finds and installs packages, virtual environments and lockfiles with uv, git for experiments, free GPUs, and jobs that survive being killed.
+sidebar:
+  label: 00.01 Your development environment
+lesson:
+  id: '00.01'
+  hours: 7
+  accurateAsOf: '2026-12-17'
+  subskills:
+    - How Python finds and imports packages (sys.path, site-packages, virtual environments)
+    - Wheels, platform tags, and why PyTorch has CPU and CUDA builds
+    - Dependency specifiers, resolution, and lockfiles (pyproject.toml versus uv.lock)
+    - Recording exactly what produced a result (commit, config, environment)
+    - Free GPU platforms and their constraints (sessions, quotas, persistence)
+    - Atomic writes and crash consistency
+    - What state a checkpoint must contain for exact resumption
+---
+
+import TutorCheckpoint from '../../../../components/TutorCheckpoint.astro';
+import Lab from '../../../../components/Lab.astro';
+
+## Why this matters
+
+Machine learning code fails in ways ordinary code does not.
+A training script that worked yesterday crashes today because a library upgraded itself.
+A friend cannot reproduce your result because their PyTorch was built for a different GPU.
+A 10-hour run on a free GPU dies at hour 9 and takes all its progress with it.
+
+None of these are deep problems, but each one can eat a day, and together they are the main reason beginners' ML projects stall.
+This lesson makes your environment boring: reproducible, isolated, and resilient.
+
+**Buzzword decoder.** By the end of this lesson you should be able to explain, in plain words:
+
+- **Virtual environment (venv):** a folder holding its own set of installed Python packages, so different projects cannot interfere with each other.
+- **Wheel:** a pre-built package file, built separately for each combination of Python version, operating system, and CPU type.
+- **Lockfile:** a file recording the exact version of every package in an environment, so it can be recreated identically elsewhere.
+- **Preemption:** a job being stopped by the system running it, not by you. Free and cheap GPUs are preemptible.
+- **Checkpoint:** a saved snapshot of a training job's full state, from which it can resume.
+- **Atomic write:** a file update that either happens completely or not at all, never halfway.
+
+## 1. The shell, briefly
+
+You have used a shell in your systems courses, so this section only collects the parts ML work leans on.
+
+A **shell** (bash, zsh, PowerShell) is a program that reads commands and starts other programs.
+When you type `python train.py --lr 3e-4`, the shell finds an executable called `python`, starts it as a new process, and passes it the arguments `train.py`, `--lr`, `3e-4`.
+
+**How the shell finds `python`.**
+The `PATH` environment variable is a list of directories.
+The shell searches them in order and runs the first executable with a matching name.
+That is the entire mechanism behind "which Python am I running?", the most common source of environment confusion.
+To check, run `which python` (macOS, Linux) or `Get-Command python` (PowerShell), and inside Python, `import sys; print(sys.executable)`.
+
+**Environment variables** are key-value strings every process inherits from the process that started it.
+ML tools use them constantly for configuration: `CUDA_VISIBLE_DEVICES` controls which GPUs PyTorch can see, `PYTHONHASHSEED` fixes Python's hash randomization, `HF_HOME` sets where Hugging Face caches models.
+Setting one for a single command looks like `CUDA_VISIBLE_DEVICES=0 python train.py` in bash.
+
+**Exit codes.**
+Every process ends with an integer: 0 means success, anything else means failure.
+Scripts that chain steps (`python prepare.py && python train.py`) rely on this, and so do test runners: `pytest` exits with 0 only when every test passes.
+
+**Linux matters for ML.**
+Almost every GPU machine you will ever use runs Linux, and some tools (Triton, which you meet in Unit 7) only run there.
+On Windows, **WSL** (Windows Subsystem for Linux) runs a real Linux kernel in a lightweight virtual machine, so you can use Linux tools without leaving Windows.
+You do not need it until Unit 7.
+
+## 2. How Python finds packages
+
+Before we can talk about virtual environments, we need the mechanism they manipulate: how `import numpy` actually finds NumPy.
+
+### `sys.path`
+
+When Python executes `import numpy`, it searches a list of directories called `sys.path`, in order, for something named `numpy` (a `numpy/` package directory or a `numpy.py` file).
+The first match wins.
+You can print the list:
+
+```python
+import sys
+for p in sys.path:
+    print(p)
+```
+
+A typical result, on Linux, looks like this:
+
+```text
+/home/you/project                      <- the directory of the script you ran
+/usr/lib/python312.zip
+/usr/lib/python3.12                    <- the standard library
+/usr/lib/python3.12/lib-dynload        <- compiled standard library modules
+/home/you/project/.venv/lib/python3.12/site-packages   <- installed packages
+```
+
+Three kinds of entries matter:
+
+1. **The script's own directory** (or the current directory, for `python -c` and the interactive prompt).
+   This is why a file named `numpy.py` in your project folder breaks `import numpy` everywhere in that project: your file is found first.
+   Never name your files after packages you use.
+2. **The standard library**, which ships with the interpreter.
+3. **`site-packages`**, the directory where installed packages go.
+   `pip install numpy` and `uv add numpy` ultimately do one thing: unpack NumPy's files into a `site-packages` directory.
+
+That third entry is the key.
+"Installing a package" means "putting files in a `site-packages` directory that is on `sys.path`."
+Which `site-packages` directory that is depends on which Python interpreter is running.
+
+### The problem with one global environment
+
+If every project installs into the same global `site-packages`, they share one copy of each package.
+Project A needs `numpy<2` because an old dependency breaks on NumPy 2.
+Project B needs `numpy>=2.1` for a new feature.
+They cannot both be satisfied by one directory.
+Worse, upgrading a package for project B can silently break project A months later.
+
+### Virtual environments
+
+A **virtual environment** solves this by giving each project its own `site-packages`.
+Physically, it is just a folder (conventionally named `.venv`) containing:
+
+- `pyvenv.cfg`, a small text file that says which base Python interpreter it was created from.
+- `bin/python` (or `Scripts\python.exe` on Windows): a link to, or tiny launcher for, that base interpreter.
+- `lib/python3.12/site-packages/` (or `Lib\site-packages\` on Windows): this project's packages.
+
+When the interpreter starts, it looks for a `pyvenv.cfg` next to (or one directory above) its own executable.
+If it finds one, it uses that environment's `site-packages` instead of the global one.
+That is the whole trick: a virtual environment does not copy Python, it only redirects where packages come from.
+
+"Activating" an environment (`source .venv/bin/activate`) does nothing more than put `.venv/bin` at the front of `PATH`, so that typing `python` finds the environment's interpreter first.
+You can skip activation entirely and run `.venv/bin/python train.py` directly; the effect is identical.
+
+:::note[Check your understanding]
+If you delete the `.venv` folder, what breaks, and what does not?
+Answer: only that project's installed packages are gone.
+The base Python, other projects, and your code are untouched, and you can recreate the environment from the project's dependency list.
+That is exactly why virtual environments are treated as disposable.
+:::
+
+## 3. Wheels: why PyTorch has a dozen builds
+
+### Source versus built distributions
+
+Many Python packages contain compiled code.
+NumPy's core is C, PyTorch's is C++ and CUDA.
+Compiling that on every install would take minutes to hours and require a full compiler toolchain, so packages are published as pre-built archives called **wheels** (`.whl` files).
+Installing a wheel is just unzipping it into `site-packages`.
+
+Compiled code only runs on the platform it was compiled for, so a package publishes many wheels.
+The wheel's filename says which platform each one is for:
+
+```text
+numpy-2.2.1-cp312-cp312-win_amd64.whl
+│     │     │     │     └─ platform tag: Windows, x86-64 CPU
+│     │     │     └─ ABI tag: the CPython 3.12 binary interface
+│     │     └─ Python tag: CPython 3.12
+│     └─ version
+└─ package name
+```
+
+When you install NumPy, the installer computes which tags your interpreter supports and downloads the one matching wheel.
+If no wheel matches (for example, a brand-new Python version that the package has not built for yet), it falls back to the source distribution and tries to compile it, which usually fails on machines without a compiler.
+This is why a fresh Python release often "can't install" packages for a few months.
+
+### The GPU dimension
+
+GPU libraries add a dimension wheel tags cannot express: which version of CUDA (NVIDIA's GPU programming platform) the code was compiled against.
+PyTorch's solution is to publish separate builds on separate package indexes and mark them with a **local version label** after a `+`:
+
+```text
+torch-2.16.0+cpu-cp312-cp312-win_amd64.whl                 CPU only, about 200 MB
+torch-2.16.0+cu132-cp312-cp312-manylinux_2_28_x86_64.whl    built for CUDA 13.2, gigabytes with its CUDA libraries
+```
+
+A CUDA build only works if the machine's NVIDIA driver is new enough for that CUDA version.
+A CPU build works everywhere but never uses a GPU.
+Installing the wrong one is the classic ML environment failure: `torch.cuda.is_available()` returns `False` on a machine with a perfectly good GPU, because the CPU build was installed.
+
+This course's labs never need a local GPU, so the repository pins PyTorch to its CPU build.
+GPU work happens on Colab and Kaggle, whose notebooks come with a CUDA build of PyTorch already installed.
+
+## 4. Dependencies, resolution, and lockfiles
+
+### Declaring dependencies
+
+A modern Python project declares what it needs in `pyproject.toml`.
+Here is the core of this course's file:
+
+```toml
+[project]
+name = "cs499"
+requires-python = ">=3.12"
+dependencies = [
+    "numpy>=2.2",
+    "pytest>=8.3",
+    "torch>=2.7",
+    "jax>=0.6",
+]
+```
+
+Each entry is a **specifier**: a name plus a constraint.
+`numpy>=2.2` means "any NumPy from 2.2 upward."
+Other common forms are `==2.2.1` (exactly), `<2` (below 2.0), and `~=2.2` (compatible release: at least 2.2, below 3.0).
+
+### Resolution
+
+Your direct dependencies have dependencies of their own.
+PyTorch needs `sympy`, `networkx`, `jinja2`, and others; JAX needs `ml_dtypes` and `opt_einsum`; and each of those has constraints.
+Finding one version of every package that satisfies all constraints at once is called **dependency resolution**.
+
+It is a genuinely hard problem.
+Each package's possible versions form a choice, constraints rule out combinations, and in general this is a Boolean satisfiability problem, which is NP-complete.
+Real resolvers (uv uses an algorithm called PubGrub) solve it with backtracking search plus clever learning from conflicts, the same family of techniques as the SAT solvers you will meet in Unit 2.
+In practice it is fast, but when constraints are truly incompatible, the resolver can only report the conflict:
+if A requires `numpy<2` and B requires `numpy>=2.1`, no assignment exists, and you must change one of the constraints (usually by upgrading or replacing A).
+
+### Why specifiers are not enough: lockfiles
+
+`numpy>=2.2` is satisfied by 2.2.0, 2.2.6, and 2.5.5.
+If you install today and your friend installs in three months, you get different versions, and sometimes different behavior.
+A **lockfile** records the result of resolution: the exact version (and the exact file hashes) of every package, direct and indirect.
+Installing from the lockfile reproduces the identical environment on any machine.
+
+The division of labor is:
+
+| File | Written by | Contains | Purpose |
+|---|---|---|---|
+| `pyproject.toml` | You | Loose constraints on direct dependencies | What the project needs |
+| `uv.lock` | The resolver | Exact versions of everything | What the project was tested with |
+
+Both are committed to git.
+The `.venv` folder is not: it is a disposable product of the other two.
+
+### uv
+
+[uv](https://docs.astral.sh/uv/) is a Python package and project manager written in Rust.
+It replaces a pile of older tools (`pip`, `venv`, `pip-tools`, `pyenv`) with one fast program.
+The commands you need:
+
+| Command | What it does |
+|---|---|
+| `uv sync` | Makes `.venv` match `uv.lock` exactly, creating both if needed |
+| `uv run <cmd>` | Syncs if needed, then runs `<cmd>` inside the environment |
+| `uv add numpy` | Adds a dependency to `pyproject.toml`, re-resolves, updates the lock, and installs |
+| `uv remove numpy` | The reverse |
+| `uv lock --upgrade` | Re-resolves to the newest allowed versions |
+| `uv python install 3.12` | Downloads a Python interpreter (uv does this automatically when needed) |
+
+`uv run` is the habit to build.
+`uv run pytest` always runs with the locked environment, whether or not anything is activated, so "it works on my machine" and "it works on yours" mean the same thing.
+
+The course's `pyproject.toml` also contains this:
+
+```toml
+[tool.uv.sources]
+torch = { index = "pytorch-cpu" }
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+```
+
+This says: get `torch`, and only `torch`, from PyTorch's CPU-only package index instead of the default index (PyPI).
+`explicit = true` stops uv from looking for any other package there.
+
+## 5. Git for experiments
+
+You know git as version control for code.
+In ML it does a second job: it is the backbone of **provenance**, knowing exactly what produced a result.
+
+A number in a results table is only meaningful if you can answer: what code, what configuration, what data, what environment, what random seed?
+Weeks later you will not remember, and a surprising fraction of "results" in ML turn out to come from a bug that was fixed or a setting that was changed.
+The fix is mechanical: every run records
+
+- the git commit hash (`git rev-parse HEAD`), plus whether there were uncommitted changes (`git status --porcelain` prints nothing when the tree is clean);
+- the full configuration (every hyperparameter, including defaults);
+- the environment (the lockfile pins this, so the commit hash covers it);
+- the random seeds;
+- the data version.
+
+If all of these are logged, any result can be recreated exactly.
+Lesson 00.06 builds this into an experiment runner.
+
+Two git habits specific to ML:
+
+- **Never commit data, checkpoints, or logs.**
+  They are large and change constantly, and git keeps every version of every file forever.
+  List them in `.gitignore` and store them elsewhere.
+- **Commit before you launch a long run.**
+  A run started from uncommitted code has no reproducible provenance.
+
+## 6. Free GPUs
+
+You do not need a GPU for most of this course, and when you do, you can get one for free.
+The trade-off is that free GPUs come with constraints that shape how you write code.
+
+| Platform | GPU | Limits (approximate; they change, and are not guaranteed) | Persistence |
+|---|---|---|---|
+| [Google Colab](https://colab.research.google.com/) (free) | Usually an NVIDIA T4 (16 GB) | Sessions up to about 12 hours; disconnects after idling; availability varies with demand | Nothing survives a session unless you save it to Google Drive or download it |
+| [Kaggle Notebooks](https://www.kaggle.com/code) | Two T4s, or one P100 | About 30 GPU-hours per week; sessions up to 12 hours; requires phone verification | Files in `/kaggle/working` are saved when you "Save Version" |
+| [Modal](https://modal.com/) (Starter plan) | Anything up to recent data-center GPUs | About $30 of free credit per month | Volumes persist |
+
+The T4 is a 2018-era data-center GPU (NVIDIA's Turing generation).
+It has 16 GB of memory and tensor cores for 16-bit math, which is enough to learn CUDA, train small transformers, and fine-tune models up to roughly a billion parameters with the right tricks.
+Later units explain exactly what it can and cannot do.
+
+### The workflow
+
+The pattern that works with free GPUs:
+
+1. **Develop locally on the CPU with a tiny configuration.**
+   A model with 2 layers instead of 12 and a batch of 4 instead of 512 runs in seconds and exercises the same code paths.
+   Most bugs show up here, where they cost nothing.
+2. **Run on the GPU only when the code is correct.**
+   In the notebook, clone your repository and run the script; do not develop inside the notebook.
+3. **Assume the session will die, and checkpoint accordingly.**
+
+The third point is the rest of this lesson.
+
+## 7. Surviving preemption
+
+A free GPU session can end at any moment: the 12-hour cap, an idle timeout, a dropped connection, or the platform reclaiming the machine.
+Paid cloud GPUs have the same issue: "spot" or "preemptible" instances cost much less precisely because they can be taken away at short notice.
+Large-scale training has it too: on clusters of thousands of GPUs, some hardware fails every few hours.
+
+The answer is always the same: **periodically save the job's complete state, and make the job able to resume from its latest save.**
+Doing this correctly is subtler than it looks, and there are two ways to get it wrong.
+
+### Failure 1: a half-written checkpoint
+
+The naive way to save is to open the file and write:
+
+```python
+with open("ckpt.pkl", "wb") as f:
+    pickle.dump(state, f)
+```
+
+Opening a file for writing **truncates it to zero length immediately**, before any new data is written.
+If the process dies during the write (a 1.5 GB checkpoint can take seconds to write), the file on disk holds only part of the new checkpoint, and the old checkpoint is already gone.
+You have lost everything since the job started.
+
+The fix is an **atomic write**: write the new data to a separate temporary file, then replace the old file with it in a single step.
+
+```python
+tmp = path.with_name(path.name + ".tmp")
+with open(tmp, "wb") as f:
+    pickle.dump(state, f)
+    f.flush()             # push Python's buffer to the operating system
+    os.fsync(f.fileno())  # ask the OS to push its buffer to the disk
+os.replace(tmp, path)     # atomically swap the new file into place
+```
+
+`os.replace` asks the operating system to rename `tmp` to `path`.
+On Linux and macOS, POSIX requires a rename within one filesystem to be atomic: any process looking at `path` sees either the old file or the new one, never a mixture, no matter when the rename happens.
+(On Windows with NTFS it behaves the same way in practice for files on the same drive, though Windows does not formally promise it.)
+Now a crash at any point leaves either the old complete checkpoint or the new complete one, plus possibly a stray `.tmp` file that the loader must ignore.
+
+The temporary file must be in the **same directory** as the target, because a rename is only atomic within one filesystem; renaming across filesystems turns into a copy, which is not atomic.
+
+What do `flush` and `fsync` add?
+When your program writes, data first sits in buffers: Python's own buffer, then the operating system's page cache in RAM.
+`flush` moves it from Python to the OS; `fsync` forces the OS to write it to the physical disk.
+If only your process crashes, the OS still holds the data and will write it eventually, so `fsync` is not strictly needed.
+If the whole machine loses power, anything not yet on disk is lost, and without `fsync` the rename could reach the disk before the data does, leaving a renamed but empty file.
+Fully durable code on Linux also calls `fsync` on the directory after the rename, to make the rename itself durable.
+For this course, flush plus fsync of the file is the right default.
+
+### Failure 2: a resume that is not quite the same run
+
+Suppose checkpoints are written safely.
+The job dies at step 37; the last checkpoint is from step 30; you resume.
+The result after 100 steps should be **identical** to a run that was never interrupted.
+Often it is not, because the checkpoint was missing some piece of state.
+
+The question to ask is: **what does the next step depend on?**
+For a typical training job:
+
+| State | Why the next step depends on it |
+|---|---|
+| Model parameters | Obviously |
+| Optimizer state | Adam keeps running averages of the gradient and its square for every parameter; momentum SGD keeps a velocity. Lose them and the optimizer restarts cold. |
+| Step counter | Learning-rate schedules (warmup, decay) are functions of the step. |
+| Random number generator state | Minibatch sampling, dropout, and data augmentation all draw random numbers. Resume with a fresh generator and you train on different batches. |
+| Data loader position | Which examples have already been seen in this epoch. |
+| Metric history | Not needed for training, but needed for honest logging and plots. |
+
+The random number generator is the one people forget.
+A pseudo-random generator is a deterministic machine with a hidden internal state; each draw advances that state.
+Recreating the generator from the original seed restarts the sequence from the beginning, so after resuming at step 30 you would replay the batches of steps 1 to 70 instead of 31 to 100.
+The run still trains and the loss still goes down, which is what makes the bug hard to notice.
+The fix is to save the generator's state in the checkpoint and restore it on resume.
+In NumPy, that state is `rng.bit_generator.state`; in PyTorch, `torch.get_rng_state()` and its CUDA counterpart.
+
+**Bit-for-bit identical resumption** is the standard to aim for: after any pattern of interruptions, the final parameters equal those of an uninterrupted run exactly, not approximately.
+It is achievable on a CPU and is the best possible test that your checkpoint is complete.
+(On GPUs, some operations are nondeterministic, so exactness may need extra settings; lesson 00.06 covers this.)
+
+### Checkpoint hygiene
+
+- **Name checkpoints by step** (`step_00000030.pkl`), and resume from the highest step, not the most recently modified file.
+- **Keep the last few, not just the last one.**
+  A checkpoint can be corrupt in ways atomic writes do not prevent (a bug that saves garbage, a disk that fills up), so keep a fallback.
+- **Watch the size.**
+  A model with $N$ parameters trained with Adam in 32-bit floats needs 4 bytes for each parameter and 8 more for Adam's two running averages: $12N$ bytes.
+  For a 124-million-parameter GPT-2, that is about 1.5 GB per checkpoint.
+- **Never load pickle files you did not create.**
+  Unpickling can execute arbitrary code.
+  This is why `torch.load` has defaulted to `weights_only=True` since PyTorch 2.6, which only loads tensors and basic types.
+
+## 8. Remote development
+
+When you rent or borrow a GPU machine, you work on it over **SSH** (secure shell), which gives you a terminal on the remote machine.
+Two tools make this pleasant: `tmux`, which keeps your terminal session (and the training job inside it) running after you disconnect, and VS Code's Remote-SSH extension, which lets you edit remote files as if they were local.
+This course mostly uses notebooks instead, but the same principle applies: code lives in git, runs remotely, and checkpoints to persistent storage.
+
+## Summary
+
+- Python imports from the directories on `sys.path`; installing a package means placing it in a `site-packages` directory on that path.
+- A virtual environment is a folder with its own `site-packages` and a `pyvenv.cfg` pointing at a base interpreter. It is disposable.
+- Wheels are pre-built per platform; GPU libraries add CUDA variants on top, which is why PyTorch has many builds.
+- `pyproject.toml` says what you need; the lockfile says exactly what you got. Commit both. Use `uv run`.
+- Record commit, config, seeds, and data version for every run.
+- Free GPUs are plentiful but preemptible: develop on CPU with tiny configs, run on GPU, checkpoint everything.
+- Checkpoints must be written atomically (temporary file plus `os.replace`) and must contain everything the next step depends on, including the random number generator's state.
+
+## Readings
+
+- **Required:** [uv: Working on projects](https://docs.astral.sh/uv/guides/projects/), about 15 minutes. Read it with the course's `pyproject.toml` open next to it.
+- **Required:** [Python docs: `venv`, "How venvs work"](https://docs.python.org/3/library/venv.html#how-venvs-work), about 10 minutes. The official version of section 2.
+- **Optional:** [Python Packaging User Guide: platform compatibility tags](https://packaging.python.org/en/latest/specifications/platform-compatibility-tags/), for the full wheel tag rules.
+- **Optional:** [Dan Luu, "Files are hard"](https://danluu.com/file-consistency/), a tour of how difficult crash-consistent file writing really is, even for databases and filesystems.
+
+## Tutor checkpoint
+
+<TutorCheckpoint />
+
+## Problem set
+
+Write your answers in `workspace/problems/00.01.md`.
+[Solutions](/units/00-orientation/01-environment-solutions/) are on a separate page.
+
+**Problem 1 (the shadowing bug).**
+A student's project folder contains `train.py` and a file of helper functions they named `random.py`.
+`train.py` starts with `import numpy as np`, and the program crashes inside NumPy with `AttributeError: module 'random' has no attribute 'random'` (or a similar error).
+Explain exactly what happened, in terms of `sys.path`.
+
+**Problem 2 (which wheel?).**
+A package publishes these wheels:
+
+```text
+fastops-1.4.0-cp311-cp311-win_amd64.whl
+fastops-1.4.0-cp312-cp312-manylinux_2_28_x86_64.whl
+fastops-1.4.0-cp312-cp312-macosx_14_0_arm64.whl
+fastops-1.4.0-cp312-cp312-win_amd64.whl
+fastops-1.4.0.tar.gz
+```
+
+For each of these machines, which file does the installer pick, and what happens?
+(a) Windows laptop, x86-64, Python 3.12.
+(b) Windows laptop, x86-64, Python 3.13.
+(c) A Mac with an Apple M-series chip, Python 3.12.
+(d) A Linux server with an ARM CPU (aarch64), Python 3.12.
+
+**Problem 3 (the missing GPU).**
+On a Linux machine with an NVIDIA GPU, `torch.cuda.is_available()` returns `False`.
+Give two different causes that are about how PyTorch was installed or about the driver, and for each one, a command or Python expression that would confirm it.
+
+**Problem 4 (conflicts).**
+Your project depends on `alpha` and `beta`.
+`alpha` 3.x requires `numpy>=2.0`.
+`beta` 1.x requires `numpy<2.0`, and `beta` 2.x requires `numpy>=2.1` but also `scipy>=1.15`, which requires Python 3.11 or newer.
+Your project requires Python 3.10 or newer.
+Can the resolver find a solution? If so, what must be true of the chosen versions? If not, what single change to your `pyproject.toml` fixes it?
+
+**Problem 5 (lockfiles).**
+You and a friend both run `uv sync` on the same commit of a repository, three months apart.
+(a) If `uv.lock` is committed, do you get the same NumPy version? Why?
+(b) If it is not committed, what happens instead?
+(c) Give one situation where it is reasonable for a library (as opposed to an application or a research project) not to commit its lockfile.
+
+**Problem 6 (provenance).**
+You ran 40 training runs last month.
+Your notes say the best one reached 71.3% accuracy and used "lr 3e-4, warmup on."
+List everything else you would need to know to reproduce that number exactly, and for each item, how the run should have recorded it automatically.
+
+**Problem 7 (checkpoint size).**
+(a) A model has 350 million parameters and is trained with AdamW, with parameters and optimizer state in 32-bit floats.
+How large is one checkpoint holding parameters and optimizer state?
+(b) You keep the last 3 checkpoints on Kaggle, whose working directory allows about 20 GB.
+Does it fit?
+(c) Gradients are also 32-bit and the same size as the parameters. Why do checkpoints normally not include them?
+
+**Problem 8 (the cost of preemption).**
+A job needs 40 hours of GPU time.
+You run it on Kaggle with 12-hour sessions and about 30 GPU-hours per week, checkpointing every 30 minutes, and each restart costs 10 minutes of setup (installing packages, loading data).
+Assume each session runs to the 12-hour limit, except the last, which ends when the job finishes.
+(a) In the worst case, how much computation is lost each time a session ends?
+(b) Roughly how many sessions and how many weeks does the job take?
+(c) How would your answer to (a) change if checkpoints took 2 minutes to write and you checkpointed every 5 minutes instead?
+What is the trade-off?
+
+**Problem 9 (atomicity).**
+(a) Explain what can be left on disk if a process is killed in the middle of `pickle.dump(state, open("ckpt.pkl", "wb"))`.
+(b) Why must the temporary file be in the same directory as the final file, rather than in `/tmp`?
+(c) Your process is killed (not the machine). Without `fsync`, can the atomic-write recipe lose the new checkpoint? What if the machine loses power instead?
+
+**Problem 10 (silent resume bugs).**
+Each of these resume bugs lets training continue with a decreasing loss.
+For each, describe what actually goes wrong and how you would detect it.
+(a) The optimizer state is not saved; only the parameters are.
+(b) The learning-rate scheduler's step counter restarts at 0.
+(c) The random number generator is re-seeded with the original seed on resume.
+(d) The checkpoint is saved before the optimizer step instead of after it, but labeled with the step number after it.
+
+## Lab
+
+<Lab dir="00.01-resumable" compute="Laptop CPU" hours={2} />
+
+You will write `atomic_save`, numbered checkpoints with a keep-last policy, and a training loop that resumes bit-for-bit identically after any pattern of interruptions.
+The tests simulate a crash in the middle of a write and interrupt training at awkward steps.
+
+## Rabbit holes
+
+- **How PubGrub works.**
+  uv's resolver is based on PubGrub, which learns a new "incompatibility" each time it hits a conflict, in the same way modern SAT solvers learn clauses.
+  Natalie Weizenbaum's [PubGrub write-up](https://nex3.medium.com/pubgrub-2fb6470504f) explains the algorithm and why its error messages are readable.
+- **manylinux.**
+  Linux wheels must run on many distributions with different system libraries.
+  The `manylinux` tags (like `manylinux_2_28`) promise the wheel only uses system library versions at least as old as a given glibc version; read [PEP 600](https://peps.python.org/pep-0600/) for the details.
+- **Crash consistency research.**
+  The paper "All File Systems Are Not Created Equal" (Pillai et al., OSDI 2014) found crash-consistency bugs in widely used software including Git, SQLite, and LevelDB.
+  It is [free on the USENIX site](https://www.usenix.org/conference/osdi14/technical-sessions/presentation/pillai) and connects directly to the file-system material from an operating systems course.
+
+## External resources
+
+All free:
+
+- [MIT, The Missing Semester of Your CS Education](https://missing.csail.mit.edu/): lecture videos and notes on the shell, shell tools, scripting, version control, and debugging. The best single resource for the practical skills in this lesson.
+- [Pro Git](https://git-scm.com/book/en/v2): the full git book. Chapters 2 and 3 cover everything you need daily.
+- [uv documentation](https://docs.astral.sh/uv/): concise and well organized; the "Concepts" section explains projects, lockfiles, and indexes.
+- [Python Packaging User Guide](https://packaging.python.org/): the official reference for how packages are built, published, and installed.
+- [PyTorch "Get Started" selector](https://pytorch.org/get-started/locally/): shows the exact install command for each OS and CUDA version, which makes the build variants from section 3 concrete.
+- [Kaggle Notebooks documentation](https://www.kaggle.com/docs/notebooks) and [Colab FAQ](https://research.google.com/colaboratory/faq.html): the authoritative (and changing) rules on free GPU usage.

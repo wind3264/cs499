@@ -1,0 +1,30 @@
+---
+title: 'Unit 0: Orientation and Toolchain'
+description: The tools every later unit assumes - Python environments, NumPy, einsum, PyTorch, JAX, free GPUs, and experiment hygiene.
+sidebar:
+  label: Overview
+  order: 0
+---
+
+Every later unit assumes you can do four things without friction: set up a reproducible Python environment, think fluently in arrays and their shapes, write and train models in PyTorch and JAX, and run experiments whose results you can trust.
+This unit builds those skills.
+
+Some of it will feel familiar.
+You have written plenty of Python, and you know what a shell and git are.
+The unit still goes deep on the parts that trip people up in ML specifically: how Python actually finds packages (and why PyTorch has a dozen different builds), how NumPy lays arrays out in memory, how broadcasting and `einsum` let you write whole algorithms without loops, how autograd works at the level of the user, and why "I ran it once and it worked" is not a result.
+
+## Lessons
+
+1. **[00.01 Your development environment](/units/00-orientation/01-environment/)**: the shell, how Python packaging works, virtual environments and lockfiles with `uv`, git for experiments, free GPUs, and making jobs survive being killed.
+2. **00.02 NumPy and the array programming model**: memory layout, strides, views versus copies, broadcasting, indexing, and vectorization.
+3. **00.03 Einsum and einops**: index notation as a language for tensor operations, and implementing `einsum` yourself.
+4. **00.04 PyTorch fundamentals**: tensors, autograd from the user's side, modules, optimizers, data loading, and the training loop.
+5. **00.05 JAX fundamentals**: pure functions, `jit`, `grad`, `vmap`, pytrees, and explicit randomness.
+6. **00.06 Experiment hygiene**: seeds and determinism, configs, tracking, error bars, and reading ML papers.
+
+Lessons appear here as they are published.
+
+## How long it takes
+
+About 40 to 55 hours in total.
+If NumPy is already second nature to you, the problem sets will tell you quickly, and you can move faster.

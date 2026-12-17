@@ -1,0 +1,94 @@
+---
+// Starlight override: the normal title, plus the lesson header for lesson pages
+// (ID, time estimate, prerequisites, freshness date, and the progress checklist).
+import Default from '@astrojs/starlight/components/PageTitle.astro';
+import LessonProgress from './LessonProgress.astro';
+import { getLessons } from '../lib/lessons';
+
+const lesson = Astro.locals.starlightRoute.entry.data.lesson;
+const all = lesson ? await getLessons() : [];
+const link = (id: string) => {
+	const l = all.find((x) => x.id === id);
+	if (!l) throw new Error(`Lesson ${lesson?.id} lists unknown prerequisite ${id}`);
+	return l;
+};
+const hard = lesson?.prereqs.hard.map(link) ?? [];
+const soft = lesson?.prereqs.soft.map(link) ?? [];
+---
+
+<Default />
+{
+	lesson && (
+		<div class="lesson-meta">
+			<p class="facts">
+				<span>Lesson {lesson.id}</span>
+				<span>About {lesson.hours} hours</span>
+				<span>Accurate as of {lesson.accurateAsOf}</span>
+			</p>
+			{(hard.length > 0 || soft.length > 0) && (
+				<dl class="prereqs">
+					{hard.length > 0 && (
+						<>
+							<dt>Needs</dt>
+							<dd>
+								{hard.map((p, i) => (
+									<>
+										{i > 0 && ', '}
+										<a href={p.href}>
+											{p.id} {p.title}
+										</a>
+									</>
+								))}
+							</dd>
+						</>
+					)}
+					{soft.length > 0 && (
+						<>
+							<dt>Helpful</dt>
+							<dd>
+								{soft.map((p, i) => (
+									<>
+										{i > 0 && ', '}
+										<a href={p.href}>
+											{p.id} {p.title}
+										</a>
+									</>
+								))}
+							</dd>
+						</>
+					)}
+				</dl>
+			)}
+			<LessonProgress id={lesson.id} steps={lesson.steps} />
+		</div>
+	)
+}
+
+<style>
+	.lesson-meta {
+		margin-top: 0.75rem;
+		display: grid;
+		gap: 0.75rem;
+	}
+	.facts {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.25rem 1.25rem;
+		margin: 0;
+		font-size: var(--sl-text-sm);
+		color: var(--sl-color-gray-3);
+	}
+	.prereqs {
+		display: grid;
+		grid-template-columns: auto 1fr;
+		gap: 0.25rem 0.75rem;
+		margin: 0;
+		font-size: var(--sl-text-sm);
+	}
+	.prereqs dt {
+		color: var(--sl-color-gray-3);
+	}
+	.prereqs dd {
+		margin: 0;
+	}
+</style>

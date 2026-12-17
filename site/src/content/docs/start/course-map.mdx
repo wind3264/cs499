@@ -1,0 +1,73 @@
+---
+title: Course map
+description: Every unit in CS499 and the recommended order for working through them.
+---
+
+The units are not meant to be done strictly in numerical order.
+The recommended path below gets you to a working GPT early, then alternates between a systems track and a reinforcement learning track, then brings both together for the modern LLM stack.
+Each step only depends on steps before it.
+
+Lessons are published progressively, so later units may not be available yet.
+
+## Recommended path
+
+### 1. Foundations
+
+- **Unit 0: Orientation and Toolchain.** Python environments, NumPy, einsum, PyTorch, JAX, free GPUs, and experiment hygiene.
+- **Unit 1: Mathematics for Machine Learning, core lessons.** Matrix calculus, probability and statistics, information theory, optimization, and floating point.
+  The rest of Unit 1 is done just in time: later lessons link to the specific math lesson they need.
+- **Unit 3: Classical Machine Learning.** Regression, classification, kernels, trees, clustering, and evaluation.
+- **Unit 4: Deep Learning Foundations.** Backpropagation, building an autograd engine, training neural networks, CNNs, and RNNs.
+
+### 2. Your first language model
+
+- **Unit 5: Transformers and Modern Architectures.** Tokenization, attention, positional encodings, modern LLM blocks, mixture of experts, and state space models, ending in a GPT you write from an empty file.
+- **Unit 6: Pretraining, small-scale parts.** Data pipelines, scaling laws, and training recipes at a scale that fits a free GPU.
+
+### 3. Two parallel tracks
+
+Alternate between these, for example a week on each.
+
+**Systems track:**
+
+- **Unit 7: GPU Architecture and Kernel Programming.** How GPUs work, CUDA, Triton, and FlashAttention.
+- **Unit 8: Compilers, ML Compilers, and Framework Internals.** A compilers primer, PyTorch internals, `torch.compile`, XLA, and MLIR.
+- **Unit 9: Distributed Training and Scale.** Collectives, data, tensor, pipeline, and expert parallelism, and ZeRO/FSDP.
+- **Unit 10: Inference and Serving.** KV caches, batching, quantization, speculative decoding, and serving engines.
+- **Unit 6: Pretraining, large-scale parts.**
+
+**Reinforcement learning track:**
+
+- **Unit 2: Classical AI.** Search, constraint satisfaction, planning, and probabilistic reasoning.
+- **Unit 11: Reinforcement Learning Foundations.** Bandits, MDPs, dynamic programming, TD learning, and policy gradients.
+- **Unit 15, section 1: Classic environment design.** How to build a good RL environment.
+- **Unit 12: Deep Reinforcement Learning.** DQN, PPO, SAC, model-based RL, and offline RL, with a Tetris-style game AI as the running project.
+- **Unit 13: Search, Self-Play, and Multi-Agent Learning.** AlphaZero, MuZero, counterfactual regret minimization, and multi-agent RL.
+
+### 4. The modern LLM stack
+
+- **Unit 16: LLM Application Engineering and RAG.**
+- **Unit 17: Agents, Tool Use, and MCP.**
+- **Unit 14: Post-Training.** SFT, preference optimization, RL with verifiable rewards, reasoning models, and distillation.
+- **Unit 15: RL Environments, Verifiers, and Evaluation.** LLM environments, verifiers, reward hacking, and evaluation science.
+
+### 5. Breadth
+
+In any order:
+
+- **Unit 18: Generative Models and Multimodality.** VAEs, diffusion, flow matching, vision-language models, and world models.
+- **Unit 19: Interpretability.** Circuits, superposition, and sparse autoencoders.
+  This only needs Unit 5, so it can be pulled earlier as a side track.
+- **Unit 20: Alignment, Safety, and Security.**
+- **Unit 21: Other Domains of Deep Learning.** GNNs, recommender systems, time series, AI for science, and AI for mathematics with Lean.
+- **Unit 22: MLOps and Production ML Systems.**
+
+## Capstone projects
+
+These span several units and make good portfolio pieces:
+
+1. **MiniGPT end to end:** tokenizer, pretraining, fine-tuning, RL, evaluation, and serving through your own inference engine.
+2. **Falling-block puzzle AI:** a fast Tetris-style environment and a lineage of agents from heuristic search to deep RL to AlphaZero-style search.
+3. **RL environment and training run:** a hardened multi-turn environment, a GRPO training run on it, and a reward-hacking audit.
+4. **Performance engineering:** FlashAttention-style kernels and a mini tensor compiler, plugged into your MiniGPT.
+5. **Coding agent:** an agent harness built from scratch with MCP support, evaluated on your own task suite.

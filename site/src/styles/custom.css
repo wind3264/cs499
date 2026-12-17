@@ -1,0 +1,17 @@
+/* Long display equations scroll horizontally instead of overflowing the page. */
+.sl-markdown-content .katex-display {
+	overflow-x: auto;
+	overflow-y: hidden;
+	padding: 0.25rem 0;
+}
+
+/* KaTeX inherits the body color; keep it readable in both themes. */
+.sl-markdown-content .katex {
+	font-size: 1.08em;
+}
+
+/* Problem statements and worked examples. */
+.sl-markdown-content .problem {
+	border-left: 3px solid var(--sl-color-gray-4);
+	padding-left: 1rem;
+}

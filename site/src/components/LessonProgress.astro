@@ -1,0 +1,73 @@
+---
+// The four-step checklist for a lesson: read, tutor, problems, lab.
+interface Props {
+	id: string;
+	steps: string[];
+}
+const { id, steps } = Astro.props;
+const labels: Record<string, string> = {
+	read: 'Read the notes',
+	tutor: 'Tutor session',
+	problems: 'Problem set',
+	lab: 'Lab',
+};
+---
+
+<fieldset class="lesson-progress" data-lesson-progress={id}>
+	<legend>Your progress</legend>
+	{
+		steps.map((step) => (
+			<label>
+				<input type="checkbox" data-step={step} />
+				{labels[step]}
+			</label>
+		))
+	}
+</fieldset>
+
+<script>
+	import { isDone, loadLocal, onChange, setStep, type Step } from '../scripts/progress';
+
+	for (const box of document.querySelectorAll<HTMLElement>('[data-lesson-progress]')) {
+		const id = box.dataset.lessonProgress!;
+		const inputs = [...box.querySelectorAll<HTMLInputElement>('input[data-step]')];
+		const render = () => {
+			const doc = loadLocal();
+			for (const input of inputs) input.checked = isDone(doc, id, input.dataset.step as Step);
+		};
+		for (const input of inputs) {
+			input.addEventListener('change', () => setStep(id, input.dataset.step as Step, input.checked));
+		}
+		onChange(render);
+		render();
+	}
+</script>
+
+<style>
+	.lesson-progress {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.25rem 1.25rem;
+		border: 1px solid var(--sl-color-gray-5);
+		border-radius: 0.5rem;
+		padding: 0.5rem 1rem 0.75rem;
+		margin: 0;
+	}
+	legend {
+		font-size: var(--sl-text-sm);
+		color: var(--sl-color-gray-3);
+		padding: 0 0.25rem;
+	}
+	label {
+		display: flex;
+		align-items: center;
+		gap: 0.4rem;
+		font-size: var(--sl-text-sm);
+		cursor: pointer;
+	}
+	input {
+		accent-color: var(--sl-color-accent);
+		width: 1rem;
+		height: 1rem;
+	}
+</style>

@@ -1,0 +1,171 @@
+---
+title: 'Solutions: Your development environment'
+description: Worked solutions to the lesson 00.01 problem set.
+sidebar:
+  hidden: true
+---
+
+Solutions to the [lesson 00.01](/units/00-orientation/01-environment/) problem set.
+Try each problem seriously before reading its solution; the point is the reasoning, not the answer.
+
+## Problem 1
+
+When you run `python train.py`, Python puts the script's directory at the front of `sys.path`.
+Somewhere in the chain of imports that `import numpy` triggers (NumPy itself, or a standard-library module it uses, such as `tempfile` or `secrets`), some code runs `import random`, expecting the standard library's `random` module.
+Python searches `sys.path` in order, finds the student's `random.py` in the script directory first, and imports that instead.
+The code that wanted the real module then calls something like `random.random()` or `random.Random`, which the student's file does not define, so it fails with an `AttributeError` deep inside a library.
+
+It gets worse: imported modules are cached in `sys.modules`, so for the rest of the process every `import random` anywhere returns the wrong module.
+The fix is to rename the file (to `rand_utils.py`, say).
+The general rule is to never give your own files the names of standard-library modules or installed packages.
+
+## Problem 2
+
+(a) `fastops-1.4.0-cp312-cp312-win_amd64.whl`: the Python tag, ABI tag, and platform tag all match.
+
+(b) There is no `cp313` wheel, and wheels compiled for one CPython minor version's ABI do not work on another, so no wheel matches.
+The installer falls back to the source distribution, `fastops-1.4.0.tar.gz`, and tries to compile it.
+On a typical Windows laptop without Microsoft's C++ build tools this fails with a compiler error; with the tools installed, it may succeed after a slow build.
+This is the "new Python version can't install packages" problem from section 3.
+
+(c) The `macosx_14_0_arm64` wheel, **if** the Mac runs macOS 14 or newer.
+That tag means "built for ARM64, requires at least macOS 14."
+On an older macOS, no wheel matches and the installer falls back to the source distribution.
+
+(d) No wheel matches: the only Linux wheel is for `x86_64`, and this machine is `aarch64`.
+The installer falls back to compiling from source.
+
+## Problem 3
+
+Any two of:
+
+1. **A CPU-only build is installed.**
+   Check `torch.__version__` (it ends in `+cpu`) or `torch.version.cuda` (it is `None`).
+   Fix by installing a CUDA build from PyTorch's index.
+2. **The NVIDIA driver is too old for the CUDA version PyTorch was built with.**
+   `nvidia-smi` prints the driver version and the newest CUDA version that driver supports; compare it with `torch.version.cuda`.
+   Fix by updating the driver or installing a PyTorch build for an older CUDA version.
+3. **No working driver at all.**
+   `nvidia-smi` fails or is not found.
+4. **The GPU is hidden by configuration.**
+   `CUDA_VISIBLE_DEVICES` is set to an empty string or a nonexistent index; check with `echo $CUDA_VISIBLE_DEVICES`.
+   (This one is not about installation, but it is a common cause in practice.)
+
+## Problem 4
+
+Work through it as a resolver would.
+
+- `alpha` 3.x needs `numpy>=2.0`, which rules out `beta` 1.x (`numpy<2.0`).
+- So `beta` must be 2.x, which needs `numpy>=2.1` and `scipy>=1.15`.
+- `scipy>=1.15` requires Python 3.11 or newer.
+
+So the only consistent choice is `alpha` 3.x, `beta` 2.x, `numpy>=2.1`, and `scipy>=1.15`, and that combination cannot run on Python 3.10.
+
+Here is the subtle part.
+Your project says `requires-python = ">=3.10"`, a promise that it works on Python 3.10.
+uv resolves for **every** Python version your project claims to support, not just the one on your machine, because the lockfile must work for anyone who installs it.
+No solution exists for Python 3.10, so resolution fails, even if you personally use Python 3.12.
+
+The single fix is to raise `requires-python` to `">=3.11"`.
+Then the resolver can pick the versions above.
+
+## Problem 5
+
+(a) Yes.
+`uv sync` installs exactly what `uv.lock` records, down to file hashes, so you both get the same NumPy no matter when you run it.
+
+(b) Without a lockfile, `uv sync` first resolves from `pyproject.toml`, which picks the newest versions that satisfy the constraints on that day.
+Your friend gets whatever NumPy is newest three months later, which may behave differently.
+
+(c) A **library** (a package other people install into their own projects) is never installed from its own lockfile: users' resolvers pick its dependencies' versions to fit with everything else in their environments.
+So the library must work across its whole declared range, and some maintainers deliberately do not commit a lockfile, so that their test suite always runs against the newest dependency versions and catches breakage early.
+(Many libraries do commit one for a stable development environment and add a separate CI job that tests against the newest versions; both approaches are reasonable.)
+Applications and research projects, which are run rather than installed, should always commit the lockfile.
+
+## Problem 6
+
+| What you need | How to record it automatically |
+|---|---|
+| The exact code | The git commit hash, plus a flag (or the full diff) if there were uncommitted changes |
+| Every hyperparameter, including defaults you never typed | Dump the fully resolved config to a file at the start of the run |
+| Random seeds | Part of the config; log them explicitly |
+| Library versions | The lockfile, which the commit hash pins; also log `torch.__version__` |
+| Hardware and low-level software | GPU model, number of GPUs, driver and CUDA versions (save the output of `nvidia-smi`); GPU kernels differ across these, and results can too |
+| The data | Dataset name, version or content hash, and the exact train/validation/test split |
+| The exact command | Save `sys.argv` |
+| How 71.3% was measured | Which checkpoint (final or best-on-validation?), which evaluation set, which metric code |
+
+The last row is easy to miss.
+"Best of 40 runs, picked by test accuracy" is itself a source of optimistic bias, which lesson 00.06 returns to.
+
+## Problem 7
+
+(a) Each parameter needs 4 bytes for its value and 4 bytes each for Adam's two moment estimates: 12 bytes.
+$350 \times 10^6 \times 12 = 4.2 \times 10^9$ bytes, about 4.2 GB (3.9 GiB).
+
+(b) Three checkpoints take about 12.6 GB, which fits in 20 GB.
+Remember that an atomic save briefly needs room for one extra file (the temporary copy), so the peak is about 16.8 GB, which still fits, but not with much to spare.
+
+(c) Gradients are recomputed from scratch at every step and then discarded; nothing about them carries over to the next step.
+Saving them adds a third to the checkpoint size for no benefit.
+The exception is gradient accumulation (summing gradients over several small batches before one optimizer step); checkpoint only at accumulation boundaries so there is never a half-accumulated gradient to save.
+
+## Problem 8
+
+(a) In the worst case, the session ends just before the next checkpoint, so up to 30 minutes of computation since the last checkpoint is lost.
+The restart then costs another 10 minutes of setup.
+So each session boundary wastes up to about 40 minutes of GPU time.
+
+(b) A full 12-hour session spends 10 minutes on setup and, in the worst case, loses its last 30 minutes, leaving about 11 hours 20 minutes of progress.
+Forty hours needs three full sessions (about 34 hours of progress) plus a fourth of roughly 6 hours 10 minutes (10 minutes of setup plus the remaining 6 hours).
+That is about 42 GPU-hours.
+With about 30 GPU-hours per week, it takes two weeks: two full sessions in the first week (24 hours), the rest in the second.
+
+(c) Checkpointing every 5 minutes cuts the worst-case loss per session end to 5 minutes, but if each write blocks training for 2 minutes, you spend $2/(5+2) \approx 29\%$ of all GPU time writing checkpoints.
+At 30-minute intervals the overhead is $2/32 \approx 6\%$.
+Frequent checkpoints waste time continuously, while rare checkpoints waste time at each failure.
+For random failures, the classic rule of thumb (Young's formula) puts the best interval near $\sqrt{2 C M}$, where $C$ is the cost of one checkpoint and $M$ the mean time between failures.
+
+Two practical refinements: the 12-hour limit is predictable, so the job can simply checkpoint right before it.
+And checkpoints can be written **asynchronously**: copy the state to CPU memory (fast), then let a background thread write it to disk while training continues, which shrinks $C$ to almost nothing.
+
+## Problem 9
+
+(a) `open(..., "wb")` truncates the file to zero bytes immediately, then `pickle.dump` writes the new contents piece by piece.
+A kill partway through leaves a file holding only a prefix of the new pickle (possibly empty).
+The old checkpoint is already gone, and loading the file fails with an `UnpicklingError` or `EOFError`.
+
+(b) A rename is only atomic within a single filesystem, and `/tmp` is often a separate filesystem (frequently `tmpfs`, which lives in RAM).
+`os.replace` across filesystems simply fails with an error (`EXDEV`, "invalid cross-device link").
+Tools that fall back to copy-then-delete (like `shutil.move`) are not atomic: a crash during the copy leaves a partial file at the destination.
+
+(c) If only the process is killed, the operating system already holds every byte the process wrote before dying, and it will finish writing them to disk.
+Since `os.replace` runs only after the write completes, the rename always refers to a complete file, so you cannot lose the new checkpoint (at worst, a kill before the rename leaves the old checkpoint in place, plus a `.tmp` file).
+
+Power loss is different: data still in the OS's memory is lost.
+Without `fsync`, the filesystem may persist the rename before the file's contents, so after reboot `ckpt.pkl` could be empty or garbage, with the old checkpoint gone too.
+`fsync` before the rename prevents this, and an `fsync` of the directory afterwards makes the rename itself durable.
+
+## Problem 10
+
+(a) **Optimizer state lost.**
+Adam's running averages restart at zero.
+In the first steps after resuming, the second-moment estimate is tiny and noisy, so updates can be far larger than intended, often causing a loss spike right at each resume point.
+Detect it by plotting the loss and looking for spikes at resume steps, or by testing that a resumed run matches an uninterrupted one exactly.
+
+(b) **Scheduler restarts.**
+The learning rate jumps back to the beginning of the schedule: warmup repeats, or a decayed learning rate jumps back up to its peak.
+Detect it by logging the learning rate at every step; the plot becomes a sawtooth.
+
+(c) **RNG re-seeded.**
+The run replays the same sequence of minibatches it saw at the start, so some examples get seen extra times and others never.
+Loss still decreases, so nothing looks wrong.
+Detect it by logging which examples are in each batch (indices or hashes) and checking for repeats, or with the exact-resume test from the lab.
+
+(d) **Off-by-one checkpoint.**
+The parameters saved under the label "step $k+1$" are really from before update $k+1$.
+On resume, the job starts at step $k+2$, so update $k+1$ (and its batch) is silently skipped, once per resume.
+The effect on the loss is tiny, which is exactly why only an exact comparison against an uninterrupted run catches it.
+
+The common lesson: **"the loss went down" is not evidence that resuming works.**
+The bit-identical resume test is.

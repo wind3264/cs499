@@ -1,0 +1,105 @@
+---
+title: Setting up your workspace
+description: Clone the course, install the Python environment, set up the socratic tutor, and learn where your own work lives.
+---
+
+This takes about 20 minutes and is the same on Windows, macOS, and Linux.
+[Lesson 00.01](/units/00-orientation/01-environment/) explains every tool here in depth; this page is just the checklist.
+
+## 1. Clone the course repository
+
+You need [Git](https://git-scm.com/downloads).
+
+```sh
+git clone https://github.com/wind3264/cs499.git
+cd cs499
+```
+
+All commands below run from this `cs499` folder.
+
+## 2. Install uv and the Python environment
+
+[uv](https://docs.astral.sh/uv/) is the Python package manager the labs use.
+Install it with the one-line installer from its [installation page](https://docs.astral.sh/uv/getting-started/installation/), then run:
+
+```sh
+uv sync
+```
+
+This downloads the right Python version and every library the labs need (NumPy, PyTorch, JAX, and others) into a private `.venv` folder inside the repo, so it cannot conflict with anything else on your computer.
+PyTorch is installed in its CPU-only build: the labs never need a local GPU.
+
+Check that it worked:
+
+```sh
+uv run cs499 list
+```
+
+## 3. Learn where your work goes
+
+The course repository holds the lessons' starter code, tests, and reference solutions.
+**Your own work lives in the `workspace/` folder**, which git ignores.
+That means `git pull` can always bring in new lessons without touching anything you wrote.
+
+```text
+workspace/
+  profile.md      your background, so the tutor pitches explanations at the right level
+  labs/           your copies of the labs, created by `cs499 start`
+  problems/       your problem-set answers (Markdown or LaTeX)
+  tutor/          saved tutor sessions, one file per lesson
+```
+
+To start a lab:
+
+```sh
+uv run cs499 start 00.02          # copies labs/00.02-.../ into workspace/labs/
+uv run pytest workspace/labs/00.02-numpy
+```
+
+Fill in `workspace/profile.md` once; the first `cs499 start` creates it from a template.
+
+:::caution[Back up your workspace]
+Because git ignores `workspace/`, nothing in it is backed up automatically.
+The simplest backup is to make it its own private git repository:
+
+```sh
+cd workspace
+git init
+git add -A && git commit -m "My CS499 work"
+```
+
+Then create an empty private repository on GitHub and push to it.
+:::
+
+## 4. Set up the socratic tutor
+
+Each lesson has a tutor session run by [Claude Code](https://docs.claude.com/en/docs/claude-code/overview) with Jane Street's open-source [socratic-tutor skill](https://github.com/janestreet/agent_skills).
+Install Claude Code, then install the skill by following the instructions in that repository.
+
+Always start Claude Code from the root of your `cs499` folder.
+That way the tutor can read the lesson file, your lab code, and your profile.
+Each lesson's tutor prompt starts with the phrase `tutor me`, which is what activates the skill.
+
+## 5. Optional: track your progress online
+
+Every lesson page has a checklist for its four steps, and [Your progress](/start/progress/) summarizes it.
+By default this is saved only in your browser.
+**Sign in with GitHub** (top right of every page) to back it up to your account and sync it across devices.
+Signing in stores only your GitHub name, email, avatar, and which steps you have checked off.
+
+## Staying up to date
+
+New lessons are added over time.
+To get them:
+
+```sh
+git pull
+uv sync
+```
+
+## Later: free GPUs and Linux tools
+
+You do not need either of these yet.
+Later units use free GPUs from [Google Colab](https://colab.research.google.com/) and [Kaggle](https://www.kaggle.com/) (Kaggle requires verifying a phone number to unlock GPUs).
+On Windows, the GPU programming units also use [WSL](https://learn.microsoft.com/en-us/windows/wsl/install), which runs Linux inside Windows.
+The lessons that need these walk through setting them up.

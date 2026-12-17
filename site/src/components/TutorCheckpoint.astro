@@ -1,0 +1,85 @@
+---
+// The socratic-tutor checkpoint: this lesson's skill map and a ready-to-copy prompt.
+const { entry } = Astro.locals.starlightRoute;
+const lesson = entry.data.lesson;
+if (!lesson) throw new Error('<TutorCheckpoint /> can only be used on lesson pages');
+const prompt =
+	`tutor me on CS499 lesson ${lesson.id} (${entry.data.title}). ` +
+	`Read site/${entry.filePath} and use its tutor subskills as the skill map. Target level 4/5. ` +
+	`When we finish, save the state block to workspace/tutor/${lesson.id}.md.`;
+---
+
+<div class="tutor not-content">
+	<p>
+		Before the problem set, check your understanding with the socratic tutor.{' '}
+		Open Claude Code in your clone of the course repo and paste this prompt:
+	</p>
+	<div class="prompt">
+		<code data-prompt>{prompt}</code>
+		<button type="button" data-copy>Copy</button>
+	</div>
+	<p>The tutor will build its skill map from these subskills:</p>
+	<ol>{lesson.subskills.map((s) => <li>{s}</li>)}</ol>
+	<p class="hint">
+		Say <code>save state</code> at the end so the next session can pick up where you left off with <code>resume from:</code>.
+	</p>
+</div>
+
+<script>
+	for (const btn of document.querySelectorAll<HTMLButtonElement>('.tutor [data-copy]')) {
+		btn.addEventListener('click', async () => {
+			const text = btn.parentElement!.querySelector('[data-prompt]')!.textContent!;
+			await navigator.clipboard.writeText(text);
+			btn.textContent = 'Copied';
+			setTimeout(() => (btn.textContent = 'Copy'), 1500);
+		});
+	}
+</script>
+
+<style>
+	.tutor {
+		border: 1px solid var(--sl-color-gray-5);
+		border-left: 4px solid var(--sl-color-accent);
+		border-radius: 0.5rem;
+		padding: 1rem 1.25rem;
+		margin-top: 1rem;
+	}
+	.tutor p,
+	.tutor ol {
+		margin: 0 0 0.75rem;
+	}
+	.tutor ol {
+		padding-left: 1.5rem;
+	}
+	.prompt {
+		display: flex;
+		gap: 0.75rem;
+		align-items: flex-start;
+		background: var(--sl-color-gray-6);
+		border-radius: 0.375rem;
+		padding: 0.75rem;
+		margin-bottom: 0.75rem;
+	}
+	.prompt code {
+		flex: 1;
+		font-size: var(--sl-text-sm);
+		white-space: pre-wrap;
+		word-break: break-word;
+		background: none;
+	}
+	.prompt button {
+		font: inherit;
+		font-size: var(--sl-text-sm);
+		background: var(--sl-color-accent);
+		color: var(--sl-color-black);
+		border: none;
+		border-radius: 0.25rem;
+		padding: 0.25rem 0.75rem;
+		cursor: pointer;
+	}
+	.hint {
+		font-size: var(--sl-text-sm);
+		color: var(--sl-color-gray-3);
+		margin-bottom: 0 !important;
+	}
+</style>

@@ -1,0 +1,77 @@
+---
+// Starlight override: the default social links plus the sign-in control.
+// Rendered on every page, so it also kicks off the once-per-page progress sync.
+import Default from '@astrojs/starlight/components/SocialIcons.astro';
+---
+
+<Default />
+<div class="auth" data-auth>
+	<button type="button" class="auth-btn" data-auth-signin hidden>Sign in with GitHub</button>
+	<span class="auth-user" data-auth-user hidden>
+		<img data-auth-avatar alt="" width="24" height="24" />
+		<button type="button" class="auth-btn" data-auth-signout>Sign out</button>
+	</span>
+</div>
+
+<script>
+	import { currentUser, signIn, signOut, syncOnLoad } from '../scripts/progress';
+
+	syncOnLoad();
+
+	for (const root of document.querySelectorAll<HTMLElement>('[data-auth]')) {
+		const signInBtn = root.querySelector<HTMLButtonElement>('[data-auth-signin]')!;
+		const userBox = root.querySelector<HTMLElement>('[data-auth-user]')!;
+		const avatar = root.querySelector<HTMLImageElement>('[data-auth-avatar]')!;
+		currentUser().then((user) => {
+			if (user) {
+				userBox.hidden = false;
+				userBox.title = `Signed in as ${user.name}; progress syncs to your account`;
+				if (user.image) avatar.src = user.image;
+				else avatar.hidden = true;
+			} else {
+				signInBtn.hidden = false;
+			}
+		});
+		signInBtn.addEventListener('click', () =>
+			signIn().catch((e) => {
+				signInBtn.textContent = e.message;
+				signInBtn.disabled = true;
+			}),
+		);
+		root.querySelector('[data-auth-signout]')!.addEventListener('click', signOut);
+	}
+</script>
+
+<style>
+	.auth {
+		display: flex;
+		align-items: center;
+	}
+	.auth-user {
+		display: flex;
+		align-items: center;
+		gap: 0.5rem;
+	}
+	.auth-user[hidden],
+	.auth-btn[hidden] {
+		display: none;
+	}
+	.auth-user img {
+		border-radius: 50%;
+	}
+	.auth-btn {
+		font: inherit;
+		font-size: var(--sl-text-sm);
+		color: var(--sl-color-text-accent);
+		background: none;
+		border: 1px solid var(--sl-color-gray-5);
+		border-radius: 0.375rem;
+		padding: 0.2rem 0.6rem;
+		cursor: pointer;
+		white-space: nowrap;
+	}
+	.auth-btn:hover {
+		color: var(--sl-color-white);
+		border-color: var(--sl-color-gray-3);
+	}
+</style>
