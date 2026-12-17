@@ -1,0 +1,545 @@
+---
+title: PyTorch fundamentals
+description: Tensors and devices, autograd from the user's side, custom backward passes, nn.Module, losses and optimizers, data loading, and a training loop you can trust.
+sidebar:
+  label: 00.04 PyTorch fundamentals
+lesson:
+  id: '00.04'
+  hours: 8
+  accurateAsOf: '2026-12-17'
+  prereqs:
+    hard: ['00.02']
+    soft: ['00.03']
+  subskills:
+    - Tensors versus NumPy arrays (dtype defaults, memory sharing, view versus reshape)
+    - Devices, asynchronous GPU execution, and host-device transfers
+    - What autograd records, what backward computes, and gradient accumulation
+    - Vector-Jacobian products and custom autograd Functions
+    - Gradient checking with finite differences
+    - nn.Module mechanics (parameters, submodules, buffers, state_dict, train and eval modes)
+    - Losses on logits and what an optimizer step does
+    - Dataset, DataLoader, and reproducible shuffling
+    - Writing and debugging a correct training and evaluation loop
+---
+
+import TutorCheckpoint from '../../../../components/TutorCheckpoint.astro';
+import Lab from '../../../../components/Lab.astro';
+
+## Why this matters
+
+PyTorch is the framework most research code and most open models are written in, and almost every lab from Unit 4 onward uses it.
+This lesson covers it from the user's side: what a tensor is, what happens when you call `.backward()`, what `nn.Module` does for you, and how the five lines of a training loop fit together.
+Unit 4 then opens the box and builds autograd from scratch, and Unit 8 looks at how PyTorch dispatches and compiles operations.
+
+The goal is not to memorize the API, which you can always look up.
+It is to have a correct mental model, so that when training silently does the wrong thing (it will), you can reason about why.
+Most of the bugs in this lesson produce no error message: the model trains, just worse than it should.
+
+**Buzzword decoder.**
+
+- **Tensor:** PyTorch's n-dimensional array, NumPy's ndarray plus a device and autograd support.
+- **Device:** where a tensor's memory lives and where operations on it run: `cpu`, `cuda` (an NVIDIA GPU), or `mps` (an Apple GPU).
+- **Autograd:** PyTorch's automatic differentiation system, which records operations as they run and computes gradients backwards through them.
+- **Computational graph:** the record of which operations produced which tensors, used to compute gradients.
+- **Leaf tensor:** a tensor you created directly (such as a weight), not as the result of a recorded operation; gradients are stored on leaves.
+- **Module:** a reusable piece of a model (a layer, or a whole network) that owns its parameters.
+- **Parameter:** a tensor that the optimizer should update.
+- **Logits:** a classifier's raw output scores, before any softmax.
+- **Epoch:** one full pass over the training data. A **batch** is the subset of examples used for one optimizer step.
+
+## 1. Tensors
+
+A PyTorch tensor is the same idea as a NumPy array: a block of memory plus a dtype, a shape, and strides.
+Nearly everything from lessons 00.02 and 00.03 carries over, including broadcasting, indexing, views, and `torch.einsum`.
+The differences that matter:
+
+**Default dtype.**
+`torch.tensor([1.0, 2.0])` is `float32`, PyTorch's default, while NumPy defaults to `float64`.
+Deep learning uses 32-bit (and lower) precision almost everywhere, because it halves memory traffic and GPUs are much faster at it.
+
+**Sharing memory with NumPy.**
+`torch.from_numpy(a)` makes a tensor that **shares** `a`'s memory (and keeps its dtype), and `t.numpy()` does the reverse for CPU tensors.
+`torch.tensor(a)` always copies.
+A common accident: build data with NumPy (`float64`), wrap it with `from_numpy`, and feed it to a model whose weights are `float32`.
+The result is an error such as `mat1 and mat2 must have the same dtype, but got Double and Float`; convert with `.float()`.
+
+**view versus reshape.**
+`t.view(shape)` is a reshape that is **only** allowed when no copy is needed; otherwise it raises an error.
+`t.reshape(shape)` returns a view when it can and copies when it must, exactly like NumPy's `reshape`.
+For example, `torch.arange(6).reshape(2, 3).t().view(6)` fails, because flattening the transpose cannot be done with strides (lesson 00.02, section 3), while `.reshape(6)` silently copies.
+`t.is_contiguous()` and `t.contiguous()` check for and produce C-order layout.
+
+**In-place operations** end in an underscore: `t.add_(1)`, `t.zero_()`, `t.uniform_(-1, 1)`.
+They modify `t` without allocating, which saves memory, but they can interfere with autograd (section 3).
+
+## 2. Devices
+
+Every tensor lives on a device, and an operation runs on the device of its inputs.
+All inputs to one operation must be on the same device.
+
+```python
+device = "cuda" if torch.cuda.is_available() else "cpu"
+x = torch.randn(1000, 1000, device=device)     # create directly on the device
+model = model.to(device)                         # moves all parameters
+xb = xb.to(device)                               # moves a batch (a copy, if the device differs)
+```
+
+Two facts about GPUs explain most performance surprises.
+
+**GPU execution is asynchronous.**
+When Python calls `y = x @ w` on a CUDA tensor, PyTorch puts a **kernel** (a function that runs on the GPU) into a queue and returns immediately, before the GPU has done anything.
+The Python program races ahead, queuing more work.
+It only waits when it needs a result on the CPU: `y.item()`, `y.cpu()`, `print(y)`, or an explicit `torch.cuda.synchronize()`.
+So timing GPU code with `time.time()` around an operation measures how long it took to queue it, not to run it; synchronize first.
+It also means that an innocent-looking `loss.item()` inside a training loop forces the CPU to wait for the GPU every step.
+
+**Moving data between CPU and GPU is slow** compared to computing on the GPU.
+The link between them (PCIe) moves tens of gigabytes per second, while the GPU's own memory moves one to several terabytes per second.
+Move data to the GPU once, keep it there, and avoid bouncing tensors back and forth inside a loop.
+
+Your laptop has no CUDA GPU, so labs in this unit run on the CPU.
+The GPU labs in later units run on Colab or Kaggle (lesson 00.01), with exactly the same code plus `.to(device)`.
+
+## 3. Autograd from the user's side
+
+### Recording the graph
+
+Training a model means adjusting its parameters to reduce a loss, which requires the gradient of the loss with respect to every parameter.
+PyTorch computes these automatically.
+Mark a tensor with `requires_grad=True`, and every operation on it is recorded:
+
+```python
+w = torch.tensor(2.0, requires_grad=True)
+b = torch.tensor(1.0, requires_grad=True)
+x = torch.tensor(3.0)
+
+y = w * x + b          # y = 7, and y.grad_fn records "add of (mul of w and x) and b"
+loss = (y - 10) ** 2   # loss = 9
+loss.backward()        # computes d loss / d w and d loss / d b
+
+print(w.grad, b.grad)  # tensor(-18.) tensor(-6.)
+```
+
+Check by hand: $\text{loss} = (wx + b - 10)^2$, so $\partial \text{loss} / \partial w = 2(wx + b - 10) \cdot x = 2 \cdot (-3) \cdot 3 = -18$ and $\partial \text{loss} / \partial b = 2 \cdot (-3) = -6$.
+
+During the forward pass, each operation on a tensor that requires gradients creates a node in a graph, pointing back to the nodes of its inputs, and saves whatever it will need to compute its derivative later (here, the multiplication saves `x`, since $\partial (wx) / \partial w = x$).
+`loss.backward()` walks this graph from the loss back to the **leaves** (`w` and `b`, the tensors you created with `requires_grad=True`), applying the chain rule at each node, and stores the results in the leaves' `.grad` fields.
+
+This approach is called **reverse-mode automatic differentiation**.
+Its key property is cost: one backward pass gives the derivative of a scalar loss with respect to **every** parameter, at a cost of roughly two forward passes, whether the model has ten parameters or ten billion.
+Unit 4 derives why, and you will build a small autograd engine there.
+
+After `backward()`, PyTorch frees the graph and its saved tensors to save memory.
+Calling `backward()` a second time on the same graph raises an error unless the first call used `retain_graph=True`.
+
+### Gradients accumulate
+
+`backward()` **adds** to `.grad`; it does not overwrite it:
+
+```python
+w = torch.tensor(2.0, requires_grad=True)
+(w * 3).backward()
+(w * 3).backward()
+print(w.grad)          # tensor(6.), not tensor(3.)
+```
+
+This is deliberate.
+It is what makes it possible to sum gradients over several batches before taking a step (**gradient accumulation**, used to simulate a large batch with little memory).
+It also means that every training loop must clear the gradients before each backward pass, which is what `optimizer.zero_grad()` does.
+Forgetting it makes every step use the sum of all gradients so far, and training usually diverges.
+
+### Turning recording off
+
+Recording costs memory, because every operation saves its inputs for the backward pass.
+When you do not need gradients (evaluation, inference, updating weights by hand), turn recording off:
+
+```python
+with torch.no_grad():
+    preds = model(x_val)           # no graph is built
+```
+
+`torch.inference_mode()` is a stricter, slightly faster version for pure inference.
+`t.detach()` returns a tensor that shares `t`'s data but is cut off from the graph: gradients will not flow back through it.
+
+### Gradients of non-scalars: vector-Jacobian products
+
+What does `y.backward()` mean when `y` is a vector?
+If $y = f(x)$ with $x \in \mathbb{R}^n$ and $y \in \mathbb{R}^m$, the full derivative is the $m \times n$ **Jacobian** matrix $J$ with $J_{ij} = \partial y_i / \partial x_j$.
+Reverse mode never builds $J$.
+Instead, given a vector $v \in \mathbb{R}^m$, it computes the **vector-Jacobian product** $v^\top J$, a vector in $\mathbb{R}^n$.
+
+When $y$ is part of a larger computation that ends in a scalar loss $L$, the right choice is $v = \partial L / \partial y$, and then the chain rule says $v^\top J = \partial L / \partial x$.
+That is exactly what each node does during the backward pass: it receives the gradient of the loss with respect to its output and returns the gradient with respect to its inputs.
+
+So `y.backward(v)` computes $v^\top J$ and stores it in `x.grad`.
+For a scalar $y$, $v = 1$ is the obvious choice, which is why `loss.backward()` needs no argument and why calling `backward()` on a non-scalar without one raises `grad can be implicitly created only for scalar outputs`.
+
+### Custom backward passes
+
+You can define an operation's backward pass yourself by subclassing `torch.autograd.Function`.
+Here is $f(x) = x^3$:
+
+```python
+class Cube(torch.autograd.Function):
+    @staticmethod
+    def forward(x):
+        return x ** 3
+
+    @staticmethod
+    def setup_context(ctx, inputs, output):
+        (x,) = inputs
+        ctx.save_for_backward(x)            # keep what backward needs
+
+    @staticmethod
+    def backward(ctx, grad_out):            # grad_out = dL/d(output)
+        (x,) = ctx.saved_tensors
+        return grad_out * 3 * x ** 2        # dL/dx = dL/d(output) * d(output)/dx
+
+y = Cube.apply(x)
+```
+
+Custom Functions are used for numerical stability (a backward pass that avoids overflow), for speed (fusing operations), and for deliberately "wrong" gradients such as the **straight-through estimator**, which passes gradients through a rounding step as if it were the identity.
+You will write both kinds in the lab.
+
+### When in-place operations break autograd
+
+If an operation saved a tensor for its backward pass and you then modify that tensor in place, the saved value is wrong.
+PyTorch detects this with a version counter on every tensor and raises an error like `one of the variables needed for gradient computation has been modified by an inplace operation`.
+For example, `b = a.sigmoid(); b.mul_(2)` fails at `backward()`, because the derivative of the sigmoid is computed from its output.
+The fix is to use the out-of-place version, `b = b * 2`.
+
+### Checking gradients numerically
+
+How do you know a hand-written backward pass is right?
+Compare it with a **finite-difference** estimate.
+From the definition of the derivative, for small $h$,
+
+$$
+\frac{\partial f}{\partial x_i} \approx \frac{f(x + h e_i) - f(x - h e_i)}{2h},
+$$
+
+where $e_i$ is the $i$-th unit vector.
+This **central difference** has error proportional to $h^2$ (expand $f$ in a Taylor series around $x$: the $h^2$ terms cancel), while the one-sided version $(f(x + h e_i) - f(x)) / h$ has error proportional to $h$.
+
+But $h$ cannot be too small either: $f(x + h e_i)$ and $f(x - h e_i)$ are nearly equal, so their difference loses precision to rounding (the cancellation problem from lesson 00.02).
+The rounding error is roughly $\varepsilon / h$, where $\varepsilon$ is the machine precision.
+Balancing the two errors gives an optimal $h$ and a best achievable accuracy that is far better in `float64`, where $\varepsilon \approx 10^{-16}$, than in `float32`, where $\varepsilon \approx 10^{-7}$.
+That is why gradient checks run in `float64`, including PyTorch's `torch.autograd.gradcheck`.
+Problem 10 works out the numbers.
+
+## 4. Modules
+
+`nn.Module` is the base class for layers and models.
+Its main job is bookkeeping: finding all of a model's parameters, moving them between devices, saving and loading them, and switching between training and evaluation behavior.
+
+```python
+class TwoLayer(nn.Module):
+    def __init__(self, d_in, d_hidden, d_out):
+        super().__init__()
+        self.fc1 = nn.Linear(d_in, d_hidden)     # a submodule
+        self.fc2 = nn.Linear(d_hidden, d_out)
+        self.scale = nn.Parameter(torch.ones(1)) # a parameter of this module itself
+
+    def forward(self, x):
+        return self.fc2(torch.relu(self.fc1(x))) * self.scale
+
+model = TwoLayer(2, 64, 3)
+logits = model(x)            # calls forward (via __call__, which also runs hooks)
+```
+
+How does `model.parameters()` find the weights?
+`nn.Module` overrides attribute assignment: assigning an `nn.Parameter` or another `nn.Module` to `self.something` registers it.
+`parameters()` then walks the tree of registered submodules.
+The consequences:
+
+- **Parameters must be `nn.Parameter`s** (or live inside registered submodules).
+  A plain tensor attribute is invisible to the optimizer and will never be trained.
+- **A Python list of layers is invisible.**
+  `self.layers = [nn.Linear(...), ...]` registers nothing; the optimizer will not train those layers, `model.to("cuda")` will not move them, and `state_dict()` will not save them.
+  Use `nn.ModuleList` (or `nn.Sequential`, or `nn.ModuleDict`).
+- **Buffers** are tensors that belong to the model's state but are not trained, such as the running averages in batch normalization.
+  Register them with `self.register_buffer("name", tensor)` so they move and save with the model.
+
+`model.state_dict()` returns a dictionary from names (such as `"fc1.weight"`) to tensors, covering all parameters and buffers.
+Saving a model means saving this dictionary (`torch.save(model.state_dict(), path)`), and loading it means building the model and calling `load_state_dict`.
+
+**Initialization.**
+Layers initialize their parameters when constructed.
+`nn.Linear(d_in, d_out)` draws its weight and bias uniformly from $[-1/\sqrt{d_\text{in}}, 1/\sqrt{d_\text{in}}]$.
+Scaling by $1/\sqrt{d_\text{in}}$ keeps the size of the outputs roughly independent of the layer's width; Unit 4 derives why this matters and when other schemes are better.
+
+**Training and evaluation modes.**
+`model.train()` and `model.eval()` set a `training` flag on every submodule.
+A few layers behave differently depending on it.
+**Dropout** randomly zeroes activations during training (and scales the survivors up to compensate) but does nothing in evaluation.
+**Batch normalization** uses statistics of the current batch during training, and stored running averages during evaluation.
+Forgetting `model.eval()` before evaluating makes results noisy (dropout) or wrong (batch norm); forgetting `model.train()` afterwards silently turns off dropout for the rest of training.
+
+Note that `eval()` and `no_grad()` do unrelated things.
+`eval()` changes how layers compute; `no_grad()` stops recording the graph.
+Evaluation needs both.
+
+## 5. Losses and optimizers
+
+### Losses take logits
+
+For classification with $C$ classes, a model outputs **logits** $z \in \mathbb{R}^C$, and the predicted probabilities are $\operatorname{softmax}(z)$.
+The cross-entropy loss for the correct class $y$ is
+
+$$
+\text{loss} = -\log \operatorname{softmax}(z)_y = -z_y + \log \sum_{j} e^{z_j} .
+$$
+
+`F.cross_entropy(logits, targets)` takes the **logits** and integer class labels, and computes this with the stable log-sum-exp from lesson 00.02.
+Two classic mistakes:
+
+1. Applying `softmax` before `cross_entropy`.
+   The loss then applies a second softmax to probabilities, which squashes them toward uniform: the model still learns, but slowly and to a worse result, and nothing raises an error.
+2. Computing `torch.log(torch.softmax(z))` yourself, which overflows or produces `-inf` for large logits. Use `F.log_softmax`.
+
+A useful sanity check: at initialization, a classifier's logits are small, so its predicted distribution is close to uniform, and the loss should be close to $-\log(1/C) = \log C$.
+For 10 classes that is $\log 10 \approx 2.30$.
+If your initial loss is far from this, something is wrong before training even starts.
+
+### What an optimizer does
+
+An optimizer holds references to the parameters it updates.
+`optimizer.step()` reads each parameter's `.grad` and updates the parameter in place.
+For plain **stochastic gradient descent (SGD)** with learning rate $\eta$, that is
+
+$$
+\theta \leftarrow \theta - \eta \, \nabla_\theta \text{loss} .
+$$
+
+**Adam** (and its variant **AdamW**, the default for transformers) keeps running averages of each parameter's gradient and squared gradient, and scales each parameter's step by them.
+This makes it much less sensitive to the learning rate, at the cost of two extra tensors per parameter.
+Unit 1 covers optimizers in depth; for now, `torch.optim.AdamW(model.parameters(), lr=1e-3)` is a reasonable default for small models.
+
+### The training loop
+
+Every PyTorch training loop has the same core:
+
+```python
+model.train()
+for xb, yb in train_loader:
+    optimizer.zero_grad()                 # 1. clear old gradients
+    logits = model(xb)                    # 2. forward pass (records the graph)
+    loss = F.cross_entropy(logits, yb)    # 3. scalar loss
+    loss.backward()                       # 4. gradients into every parameter's .grad
+    optimizer.step()                      # 5. update the parameters
+```
+
+Each line has a job, and dropping any one of them breaks training without an error.
+Without line 1, gradients accumulate across steps.
+Without line 4, `.grad` stays at zero (or `None`) and `step()` does nothing.
+Without line 5, the model never changes.
+
+When logging, use `loss.item()`, which returns a Python float.
+Accumulating the tensor (`total += loss`) keeps every step's computational graph alive, because `total` depends on all of them, and memory grows until the program crashes.
+
+## 6. Data loading
+
+PyTorch separates **what** the data is from **how** it is batched.
+
+A `Dataset` is anything with `__len__` and `__getitem__(i)` that returns one example.
+`TensorDataset(X, y)` wraps tensors whose first axis indexes examples.
+For data that does not fit in memory, `__getitem__` reads from disk.
+
+A `DataLoader` turns a dataset into batches:
+
+```python
+loader = DataLoader(dataset, batch_size=64, shuffle=True, generator=torch.Generator().manual_seed(0))
+for xb, yb in loader:      # each epoch: a fresh random order
+    ...
+```
+
+- `shuffle=True` draws a new random order every epoch.
+  Shuffle training data: if the data is sorted (say, by class), unshuffled batches contain one class at a time, and the model chases each class in turn.
+  Do not bother shuffling evaluation data.
+- Passing a seeded `generator` makes the order reproducible, which you want for debugging and for comparing runs (lesson 00.06).
+- `num_workers=k` loads batches in $k$ background processes, which matters when loading involves real work such as decoding images.
+  On Windows, worker processes start by re-importing your script, so a script that uses workers must put its main code under `if __name__ == "__main__":`.
+- `pin_memory=True` allocates batches in page-locked CPU memory, which makes copies to a GPU faster.
+- The last batch may be smaller than `batch_size`, unless `drop_last=True`.
+
+## 7. Evaluation
+
+Evaluation computes metrics without changing anything:
+
+```python
+def evaluate(model, loader):
+    was_training = model.training
+    model.eval()
+    total_loss, correct, n = 0.0, 0, 0
+    with torch.no_grad():
+        for xb, yb in loader:
+            logits = model(xb)
+            total_loss += F.cross_entropy(logits, yb, reduction="sum").item()
+            correct += (logits.argmax(1) == yb).sum().item()
+            n += len(yb)
+    model.train(was_training)
+    return total_loss / n, correct / n
+```
+
+Note `reduction="sum"` and the division by `n` at the end.
+Averaging the per-batch means instead gives the last, smaller batch too much weight.
+
+## 8. Debugging a training run
+
+When a model does not learn, work through these in order (adapted from Karpathy's "A Recipe for Training Neural Networks", in the readings):
+
+1. **Check the initial loss** against its expected value ($\log C$ for classification).
+2. **Overfit one batch.**
+   Train repeatedly on a single small batch.
+   A working model and training loop drive the loss to nearly zero within a few hundred steps.
+   If it cannot, the bug is in the model, the loss, or the loop, not in the data or the hyperparameters.
+3. **Look at the data right before it enters the model**: shapes, dtypes, value ranges, and whether labels match inputs.
+4. **Check that every parameter receives a gradient**: after `backward()`, look for parameters whose `.grad` is `None` (not connected to the loss) or exactly zero.
+5. **Only then tune** the learning rate, model size, and the rest.
+
+## 9. A note on CPU performance
+
+On the CPU, PyTorch splits each large operation across threads (`torch.get_num_threads()`; 10 on the laptop used to write this course).
+For tiny operations, coordinating the threads costs more than the work saves.
+Training the small network in this lesson's lab took about 10 seconds with the default thread count and about 6 seconds with `torch.set_num_threads(1)`.
+For larger matrices the extra threads win easily.
+It is one more example of the lesson from 00.02: per-operation overhead matters when operations are small.
+
+## Summary
+
+- Tensors are NumPy-style arrays with a device and autograd; the default dtype is `float32`. `from_numpy` shares memory, `view` never copies, and `reshape` copies when it must.
+- GPU work is queued asynchronously; anything that brings a value back to the CPU waits for the queue. Keep data on the device.
+- Autograd records operations on tensors that require gradients; `backward()` applies the chain rule from a scalar back to the leaves and **adds** into `.grad`.
+- Reverse mode computes vector-Jacobian products. A custom `autograd.Function` supplies its own; check it against central differences in `float64`.
+- `nn.Module` registers `nn.Parameter`s and submodules assigned as attributes (not those in plain lists), and its `train`/`eval` flag changes dropout and batch norm.
+- `cross_entropy` takes logits. The loop is: zero gradients, forward, loss, backward, step. Evaluate in `eval()` mode under `no_grad()`.
+- Debug by checking the initial loss and overfitting a single batch before tuning anything.
+
+## Readings
+
+- **Required:** PyTorch tutorials, ["Learn the Basics"](https://pytorch.org/tutorials/beginner/basics/intro.html), about 1 to 2 hours; skim what this lesson covered and run the code.
+- **Required:** Andrej Karpathy, ["A Recipe for Training Neural Networks"](https://karpathy.github.io/2019/04/25/recipe/) (2019), about 30 minutes. Read it now and again after Unit 4.
+- **Optional:** PyTorch notes, ["Autograd mechanics"](https://pytorch.org/docs/stable/notes/autograd.html): how the graph, saved tensors, and in-place checks work.
+- **Optional:** PyTorch notes, ["Extending PyTorch"](https://pytorch.org/docs/stable/notes/extending.html): the full rules for custom `autograd.Function`s.
+- **Optional:** PyTorch notes, ["CUDA semantics"](https://pytorch.org/docs/stable/notes/cuda.html): asynchronous execution, streams, and the caching allocator, for when you start using GPUs.
+
+## Tutor checkpoint
+
+<TutorCheckpoint />
+
+## Problem set
+
+Write your answers in `workspace/problems/00.04.md`.
+[Solutions](/units/00-orientation/04-pytorch-solutions/) are on a separate page.
+
+**Problem 1 (predict the output).**
+For each snippet, predict what happens, then check.
+(a) `a = np.zeros(3); t = torch.from_numpy(a); t += 1; print(a, t.dtype)`
+(b) `t = torch.tensor(a); t += 1; print(a)` (with a fresh `a = np.zeros(3)`)
+(c) `x = torch.arange(6).reshape(2, 3); print(x.t().is_contiguous()); x.t().view(6)`
+(d) `w = torch.ones(2, requires_grad=True); y = (w * w).sum(); y.backward(); y.backward()`
+(e) `w = torch.ones(2, requires_grad=True); (w * w).sum().backward(); (3 * w).sum().backward(); print(w.grad)`
+
+**Problem 2 (gradients by hand).**
+For a linear model with mean squared error, $L(w) = \frac{1}{N} \lVert Xw - y \rVert^2$, with $X \in \mathbb{R}^{N \times d}$:
+(a) Derive $\nabla_w L$.
+(b) Write a PyTorch snippet that checks your formula against autograd on random data.
+
+**Problem 3 (vector-Jacobian products).**
+Let $y = Ax$ for a fixed matrix $A \in \mathbb{R}^{m \times n}$ and $x \in \mathbb{R}^n$ with `requires_grad=True`.
+(a) What is the Jacobian of $y$ with respect to $x$?
+(b) What ends up in `x.grad` after `y.backward(v)`?
+(c) To get the full Jacobian of a function $f: \mathbb{R}^n \to \mathbb{R}^m$ with reverse mode, how many backward passes do you need? With forward mode (which computes Jacobian-vector products $Ju$)? Which is better for training a neural network, and why?
+
+**Problem 4 (derive a custom backward).**
+(a) Derive $\partial / \partial x_i$ of $\operatorname{lse}(x) = \log \sum_j e^{x_j}$.
+(b) The softmax function $s = \operatorname{softmax}(x)$ has Jacobian $J = \operatorname{diag}(s) - s s^\top$. Derive this.
+(c) Show that the vector-Jacobian product $v^\top J$ can be computed in $O(n)$ time without forming $J$, and write it as a formula.
+
+**Problem 5 (what each switch does).**
+Fill in a table with rows `model.eval()`, `torch.no_grad()`, `torch.inference_mode()`, `t.detach()`, `t.requires_grad_(False)` and columns: "changes dropout and batch norm behavior", "stops recording the graph", "affects only one tensor", "affects a block of code".
+
+**Problem 6 (the invisible layers).**
+A student writes:
+
+```python
+class Net(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.blocks = [nn.Linear(64, 64) for _ in range(4)]
+        self.head = nn.Linear(64, 10)
+    def forward(self, x):
+        for b in self.blocks:
+            x = torch.relu(b(x))
+        return self.head(x)
+```
+
+(a) The model trains without errors and reaches some accuracy. What is it actually training?
+(b) List three other things that silently go wrong.
+(c) Fix it.
+
+**Problem 7 (bug hunt).**
+Find every bug in this training script and explain the symptom each one causes.
+
+```python
+model = MLP([784, 256, 10], dropout=0.2)
+opt = torch.optim.Adam(model.parameters(), lr=1e-3)
+loader = DataLoader(TensorDataset(X_sorted_by_label, y_sorted), batch_size=128)
+total = 0
+for epoch in range(10):
+    for xb, yb in loader:
+        logits = model(xb)
+        loss = F.cross_entropy(torch.softmax(logits, dim=1), yb)
+        loss.backward()
+        opt.step()
+        total += loss
+    model.eval()
+    val_acc = (model(X_val).argmax(1) == y_val).float().mean()
+    print(epoch, total / len(loader), val_acc)
+```
+
+**Problem 8 (initial loss).**
+(a) A freshly initialized 100-class classifier has an initial loss of 4.6. Is that expected? What about 46?
+(b) Suppose the last layer's weights are initialized so large that the logits have standard deviation 10. Roughly what initial loss do you expect, and why is this bad for training?
+
+**Problem 9 (memory estimate).**
+An MLP with layer sizes 784, 1024, 1024, 10 (ReLU between layers) is trained with Adam in `float32` with batch size 256.
+(a) How many parameters does it have?
+(b) How much memory do the parameters, their gradients, and Adam's state take?
+(c) Roughly how much memory do the activations saved for the backward pass take?
+(d) Which dominates? For a large transformer with long sequences, which do you expect to dominate, and why?
+
+**Problem 10 (finite-difference accuracy).**
+Model the error of a difference quotient as truncation error plus rounding error, with rounding error about $\varepsilon |f| / h$, where $\varepsilon$ is the machine precision.
+(a) For the forward difference, the truncation error is about $\frac{h}{2} |f''|$. Find the $h$ that minimizes the total error, and the resulting error, in terms of $\varepsilon$ (treat $f$ and its derivatives as order 1).
+(b) Do the same for the central difference, whose truncation error is about $\frac{h^2}{6} |f'''|$.
+(c) Evaluate both for `float32`, where $\varepsilon \approx 1.2 \times 10^{-7}$, and for `float64`, where $\varepsilon \approx 2.2 \times 10^{-16}$. Why would a gradient check in `float32` be nearly useless?
+
+## Lab
+
+<Lab dir="00.04-pytorch" compute="Laptop CPU" hours={4} />
+
+You will write a gradient checker and two custom autograd Functions, build `Linear` and `MLP` modules from `nn.Parameter`s, and write a reproducible data loader, training epoch, and evaluation function.
+Then you train a classifier on a toy spirals dataset to at least 95% validation accuracy.
+The tests are designed to catch the silent bugs from this lesson.
+
+## Rabbit holes
+
+- **How PyTorch is built.**
+  Edward Yang's ["PyTorch internals"](http://blog.ezyang.com/2019/05/pytorch-internals/) explains tensors, strides, the dispatcher, and how autograd is implemented in C++.
+  Unit 8 builds on it.
+- **Functional transforms.**
+  `torch.func` provides JAX-style `grad`, `vmap`, `jacrev`, and `jvp` (forward mode) for PyTorch.
+  After lesson 00.05, compare the two designs.
+- **Higher-order gradients.**
+  Call `torch.autograd.grad(y, x, create_graph=True)` and differentiate the result again.
+  What does a custom Function need to do to support this?
+
+## External resources
+
+All free:
+
+- [Andrej Karpathy, "The spelled-out intro to neural networks and backpropagation: building micrograd"](https://www.youtube.com/watch?v=VMj-3S1tku0): a 2.5-hour video building a tiny autograd engine and a neural network from scratch. The best possible preparation for Unit 4.
+- [PyTorch tutorials, "Learn the Basics"](https://pytorch.org/tutorials/beginner/basics/intro.html): the official walkthrough of tensors, datasets, models, autograd, optimization, and saving.
+- [Dive into Deep Learning](https://d2l.ai/): a free interactive textbook with PyTorch code; its [automatic differentiation section](https://d2l.ai/chapter_preliminaries/autograd.html) complements section 3.
+- [PyTorch `torch.utils.data` documentation](https://pytorch.org/docs/stable/data.html): every option of `Dataset`, `DataLoader`, samplers, and worker processes.

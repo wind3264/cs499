@@ -1,0 +1,211 @@
+---
+title: 'Solutions: PyTorch fundamentals'
+description: Worked solutions to the lesson 00.04 problem set.
+sidebar:
+  hidden: true
+---
+
+Solutions to the [lesson 00.04](/units/00-orientation/04-pytorch/) problem set.
+Try each problem seriously before reading its solution; the point is the reasoning, not the answer.
+
+## Problem 1
+
+(a) `a` becomes `[1. 1. 1.]` and the dtype is `torch.float64`.
+`from_numpy` shares memory and keeps NumPy's dtype, and `+=` is in place, so the NumPy array changes too.
+
+(b) `a` stays `[0. 0. 0.]`: `torch.tensor` copies.
+
+(c) `False`, and then `view(6)` raises an error saying the view size is not compatible with the tensor's size and stride.
+The transpose has strides `(1, 3)`; reading it in C order visits memory positions 0, 3, 1, 4, 2, 5, which no single stride can describe.
+`x.t().reshape(6)` works and returns a copy, `tensor([0, 3, 1, 4, 2, 5])`.
+
+(d) The second `backward()` raises `Trying to backward through the graph a second time`.
+The multiplication saved its inputs for the backward pass, and the first `backward()` freed them.
+(If no node had saved anything, a second call could succeed, which is why `(w * 3).backward()` twice on two separately built graphs works fine.)
+
+(e) `tensor([5., 5.])`.
+The first backward adds $\partial (w_1^2 + w_2^2) / \partial w = 2w = (2, 2)$, and the second adds $(3, 3)$.
+Gradients accumulate.
+
+## Problem 2
+
+(a) Write $r = Xw - y$, so $L = \frac{1}{N} r^\top r$.
+Changing $w$ by $\delta$ changes $r$ by $X\delta$, and
+
+$$
+L(w + \delta) = \tfrac{1}{N} (r + X\delta)^\top (r + X\delta) = L(w) + \tfrac{2}{N} r^\top X \delta + O(\lVert \delta \rVert^2).
+$$
+
+The linear term is $\nabla_w L \cdot \delta$, so
+
+$$
+\nabla_w L = \frac{2}{N} X^\top (Xw - y).
+$$
+
+(b)
+
+```python
+N, d = 50, 4
+X, y = torch.randn(N, d), torch.randn(N)
+w = torch.randn(d, requires_grad=True)
+loss = ((X @ w - y) ** 2).mean()
+loss.backward()
+manual = 2 / N * X.T @ (X @ w - y)
+torch.testing.assert_close(w.grad, manual.detach())
+```
+
+## Problem 3
+
+(a) $y_i = \sum_j A_{ij} x_j$, so $\partial y_i / \partial x_j = A_{ij}$: the Jacobian is $A$ itself.
+
+(b) $v^\top A$, stored as a vector of length $n$, which is $A^\top v$.
+
+(c) Reverse mode computes one row combination $v^\top J$ per backward pass.
+Choosing $v = e_1, \ldots, e_m$ recovers the rows of $J$ one at a time, so it needs $m$ passes.
+Forward mode computes one column combination $Ju$ per pass, so it needs $n$ passes (one per input).
+
+Training differentiates a scalar loss ($m = 1$) with respect to millions or billions of parameters ($n$ huge).
+Reverse mode gets the whole gradient in one pass; forward mode would need one pass per parameter.
+That is why deep learning uses reverse mode (backpropagation).
+Forward mode wins when there are few inputs and many outputs.
+
+## Problem 4
+
+(a) With $Z = \sum_j e^{x_j}$,
+
+$$
+\frac{\partial}{\partial x_i} \log Z = \frac{1}{Z} \frac{\partial Z}{\partial x_i} = \frac{e^{x_i}}{Z} = \operatorname{softmax}(x)_i .
+$$
+
+In the lab, it is computed as $e^{x_i - \operatorname{lse}(x)}$, which equals the same thing and never overflows, because $x_i \le \max_j x_j \le \operatorname{lse}(x)$ makes every exponent at most 0.
+
+(b) $s_i = e^{x_i} / Z$.
+By the quotient rule,
+
+$$
+\frac{\partial s_i}{\partial x_j} = \frac{[i = j]\, e^{x_i} Z - e^{x_i} e^{x_j}}{Z^2} = s_i [i = j] - s_i s_j ,
+$$
+
+where $[i = j]$ is 1 if $i = j$ and 0 otherwise.
+In matrix form, $J = \operatorname{diag}(s) - s s^\top$.
+
+(c)
+
+$$
+(v^\top J)_j = \sum_i v_i \big( s_i [i = j] - s_i s_j \big) = v_j s_j - s_j \sum_i v_i s_i = s_j \big( v_j - v \cdot s \big).
+$$
+
+So $v^\top J = s \odot (v - (v \cdot s) \mathbf{1})$, where $\odot$ is the elementwise product.
+Computing $v \cdot s$ takes $O(n)$, and the rest is elementwise, so the whole product takes $O(n)$ time and memory instead of the $O(n^2)$ needed to form $J$.
+This is what PyTorch's softmax backward does.
+
+## Problem 5
+
+| | Changes dropout / batch norm | Stops recording | One tensor | A block of code |
+|---|---|---|---|---|
+| `model.eval()` | yes | no | no | no (it sets a flag on the model until changed) |
+| `torch.no_grad()` | no | yes | no | yes |
+| `torch.inference_mode()` | no | yes | no | yes |
+| `t.detach()` | no | yes, for uses of the returned tensor | yes | no |
+| `t.requires_grad_(False)` | no | yes, for operations whose only gradient-requiring input was `t` | yes | no |
+
+Notes:
+
+- `inference_mode` is stricter than `no_grad`: tensors created inside it can never be used in a computation that autograd records later, which lets PyTorch skip some bookkeeping.
+- `requires_grad_(False)` is how you **freeze** parameters, for example when fine-tuning only the last layer of a pretrained model.
+- `model.eval()` is the only one that changes the numbers a forward pass produces.
+
+## Problem 6
+
+(a) Only `head` is registered: the four blocks live in a plain Python list, which `nn.Module` does not look inside.
+So `model.parameters()` returns only the head's weight and bias, and the optimizer trains only the head.
+The blocks keep their random initialization forever, and the model is a linear classifier on top of fixed random features, which can still reach a mediocre accuracy and so hides the bug.
+
+(b) Any three of:
+
+- `model.to("cuda")` does not move the blocks, so on a GPU the first forward pass fails with a device mismatch (this one, at least, is loud).
+- `state_dict()` does not contain the blocks, so a saved checkpoint is missing them; loading it into a new `Net` gives new random blocks and a model whose outputs are garbage.
+- Counting parameters reports $64 \cdot 10 + 10 = 650$ instead of $4 \cdot (64 \cdot 64 + 64) + 650 = 17{,}290$.
+- `model.zero_grad()` does not clear the blocks' gradients, which therefore grow without bound (they require gradients, and `backward()` keeps adding to them).
+- `model.eval()` and `model.train()` would not reach the blocks, which would matter as soon as they contained dropout or batch norm.
+
+(c) `self.blocks = nn.ModuleList(nn.Linear(64, 64) for _ in range(4))`.
+
+## Problem 7
+
+1. **No `opt.zero_grad()`.**
+   Gradients accumulate across steps, so each step uses the sum of all gradients so far.
+   The effective step size keeps growing and training becomes unstable or diverges.
+2. **`softmax` before `cross_entropy`.**
+   `cross_entropy` applies its own log-softmax, so the model's probabilities are squashed by a second softmax.
+   Since the inputs to the second softmax lie in $[0, 1]$, its outputs can never be confident: for 10 classes, the best possible loss is about $-\log \frac{e}{e + 9} \approx 1.46$ rather than 0, and gradients are weak.
+   The model learns slowly, and the reported loss stays high even when accuracy is good.
+3. **No shuffling, and the data is sorted by label.**
+   Each batch contains a single class, so each step pushes the model to predict that class, and it chases one class after another.
+   Training is extremely noisy, and the model ends up biased toward the last classes it saw.
+   Use `shuffle=True`.
+4. **`total += loss`** accumulates tensors that are attached to their graphs, so every step's graph stays in memory, and memory grows until the program crashes.
+   Use `loss.item()`.
+   Also, `total` is never reset, so the printed "average" includes all previous epochs.
+5. **`model.eval()` is never undone.**
+   From the second epoch on, the model trains in evaluation mode, with dropout silently switched off.
+   Call `model.train()` at the start of each epoch.
+6. **Validation without `torch.no_grad()`** builds a graph for the whole validation set, wasting memory (and with a large validation set, running out of it).
+   The result is correct, just wasteful.
+   Running the whole validation set as one batch is also a memory risk; evaluate in batches.
+
+A smaller issue: `total / len(loader)` averages per-batch means, which weights the last, smaller batch too heavily.
+
+## Problem 8
+
+(a) $\log 100 \approx 4.61$, so 4.6 is exactly what a near-uniform initial prediction gives.
+An initial loss of 46 means the initial predictions are very confident and mostly wrong, so something is badly scaled: large initial weights, unnormalized inputs (for example, pixel values in 0 to 255 instead of 0 to 1), or a bug in the loss.
+
+(b) With logits of standard deviation 10, the softmax is nearly one-hot on whichever class has the largest logit, so the loss is approximately $\max_j z_j - z_y$.
+The expected maximum of 100 independent standard normals is about 2.5, so $\max_j z_j \approx 25$, while $z_y$ averages 0.
+The initial loss is therefore about 25 (a simulation gives 25.3).
+
+This is bad because the model starts out confidently wrong.
+The first part of training is spent shrinking the logits rather than learning anything about the data, which shows up as a "hockey stick" loss curve with a steep initial drop.
+Very confident softmax outputs also mean that most classes receive almost no gradient.
+The fix is to initialize the last layer with small weights so that the initial predictions are near uniform.
+
+## Problem 9
+
+(a) Each layer has $d_\text{in} \cdot d_\text{out}$ weights plus $d_\text{out}$ biases:
+$(784 \cdot 1024 + 1024) + (1024 \cdot 1024 + 1024) + (1024 \cdot 10 + 10) = 803{,}840 + 1{,}049{,}600 + 10{,}250 = 1{,}863{,}690$.
+
+(b) At 4 bytes each: parameters about 7.5 MB, gradients 7.5 MB, and Adam's two running averages 14.9 MB.
+Total about **30 MB**.
+
+(c) The backward pass needs the input to each linear layer (to compute weight gradients) and enough of each ReLU to know where it was active.
+With batch 256 that is roughly $256 \cdot (784 + 1024 + 1024) \approx 725{,}000$ numbers for the layer inputs, about 2.9 MB, plus a little for the logits and the softmax.
+Call it **3 to 5 MB**.
+
+(d) Here the parameters and optimizer state dominate.
+For a large transformer it is usually the reverse.
+Activation memory grows with batch size times sequence length times width times number of layers, and attention adds terms that grow with the square of the sequence length (lesson 00.03, problem 4).
+For long sequences, activations can be many times larger than the weights, which motivates **activation checkpointing** (recomputing activations during the backward pass instead of storing them) in Unit 9.
+
+## Problem 10
+
+(a) Total error $E(h) = \frac{h}{2} + \frac{\varepsilon}{h}$.
+Setting $E'(h) = \frac{1}{2} - \frac{\varepsilon}{h^2} = 0$ gives $h^* = \sqrt{2\varepsilon}$, and $E(h^*) = \sqrt{2\varepsilon}$.
+
+(b) $E(h) = \frac{h^2}{6} + \frac{\varepsilon}{h}$.
+Setting $E'(h) = \frac{h}{3} - \frac{\varepsilon}{h^2} = 0$ gives $h^* = (3\varepsilon)^{1/3}$, and
+
+$$
+E(h^*) = \frac{(3\varepsilon)^{2/3}}{6} + \frac{\varepsilon}{(3\varepsilon)^{1/3}} = \frac{(3\varepsilon)^{2/3}}{6} + \frac{(3\varepsilon)^{2/3}}{3} = \frac{(3\varepsilon)^{2/3}}{2}.
+$$
+
+(c)
+
+| | Forward: best $h$ | Forward: error | Central: best $h$ | Central: error |
+|---|---|---|---|---|
+| `float32` | $5 \times 10^{-4}$ | $5 \times 10^{-4}$ | $7 \times 10^{-3}$ | $2.5 \times 10^{-5}$ |
+| `float64` | $2 \times 10^{-8}$ | $2 \times 10^{-8}$ | $9 \times 10^{-6}$ | $4 \times 10^{-11}$ |
+
+In `float32`, even the central difference can only be trusted to about 4 or 5 significant digits, and in practice (with larger function values, many operations each adding rounding error, and a nonoptimal $h$) often fewer.
+A typical backward-pass bug, such as a missing factor or a wrong sign on a small term, can produce errors of that size or smaller, so a `float32` check can neither confirm a correct gradient nor reliably catch a wrong one.
+In `float64`, the error floor is around $10^{-10}$, far below any real bug, which is why `torch.autograd.gradcheck` requires double-precision inputs.
