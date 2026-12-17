@@ -1,0 +1,423 @@
+---
+title: Experiment hygiene and reading papers
+description: Where randomness and nondeterminism come from, configs and run tracking, how noisy ML results really are, confidence intervals and robust comparisons across seeds, honest plots, and how to read an ML paper.
+sidebar:
+  label: 00.06 Experiments and papers
+lesson:
+  id: '00.06'
+  hours: 7
+  accurateAsOf: '2026-12-17'
+  prereqs:
+    hard: ['00.04']
+    soft: ['00.01', '00.05']
+  subskills:
+    - Sources of randomness in training and how to control them
+    - Sources of nondeterminism (floating-point order, parallel reductions, autotuning) and what determinism costs
+    - Configs, run directories, and recording the code version
+    - How much results vary across seeds, and why single runs mislead
+    - Standard errors and Student-t confidence intervals, and what a confidence interval means
+    - Bootstrap intervals, the interquartile mean, and probability of improvement
+    - Selection bias from tuning, and the validation versus test discipline
+    - Plotting results honestly
+    - Reading an ML paper with the three-pass method
+---
+
+import TutorCheckpoint from '../../../../components/TutorCheckpoint.astro';
+import Lab from '../../../../components/Lab.astro';
+
+## Why this matters
+
+Here is a real experiment, run for this lesson.
+The same small network was trained on the same toy dataset (the spirals from lab 00.04) with two learning rates, 10 times each, changing only the random seed.
+Validation accuracy:
+
+| Learning rate | Accuracy for seeds 0 to 9 | Mean |
+|---|---|---|
+| 0.003 | 0.636, 0.637, 0.500, 0.593, 0.632, 0.453, 0.503, 0.616, 0.590, 0.534 | 0.569 |
+| 0.01 | 0.947, 0.768, 0.653, 0.906, 0.906, 0.753, 0.897, 0.904, 0.856, 0.900 | 0.849 |
+
+With 10 seeds the conclusion is obvious: the larger learning rate is much better here.
+But look at single runs.
+With learning rate 0.01, the seed alone moved accuracy from 65% to 95%.
+If you had run each setting once, with seed 2 for the larger learning rate and seed 1 for the smaller, you would have concluded that they perform about the same (0.653 against 0.637).
+
+This is the normal state of machine learning.
+Training involves randomness everywhere, and the differences between methods are often smaller than the differences between seeds.
+This lesson is about running experiments whose conclusions you can trust: controlling randomness, recording exactly what you ran, measuring variability, and comparing methods with honest statistics.
+It ends with how to read papers, which is the same skill applied to other people's experiments.
+
+**Buzzword decoder.**
+
+- **Seed:** the number that initializes a pseudorandom number generator, and so determines every "random" number it produces.
+- **Deterministic:** producing bitwise-identical results when run again with the same inputs and seed.
+- **Config:** the complete set of settings (hyperparameters, data, seed) that defines a run.
+- **Ablation:** an experiment that removes or changes one component to measure its effect.
+- **Standard error:** the standard deviation of an estimate (such as a mean) across hypothetical repetitions of the whole experiment.
+- **Confidence interval:** a range computed from the data by a procedure that contains the true value in a stated fraction (such as 95%) of repetitions.
+- **Bootstrap:** estimating the variability of a statistic by recomputing it on resamples of the data.
+- **IQM (interquartile mean):** the mean of the middle 50% of values, a compromise between the mean and the median.
+
+## 1. Where randomness comes from
+
+A typical training run draws random numbers in many places:
+
+- **Initialization** of the weights.
+- **Data order**: shuffling, and which examples land in which batch.
+- **Regularization**: dropout masks, data augmentation (random crops, flips).
+- **Sampling**: generating text, or choosing actions in reinforcement learning.
+- **The environment**, in reinforcement learning: random start states and random transitions.
+- **The train/validation split**, if it is made randomly.
+
+Each library has its own generator.
+In PyTorch code, a typical setup seeds all of them:
+
+```python
+def seed_everything(seed):
+    random.seed(seed)                  # Python's random module
+    np.random.seed(seed)               # NumPy's global generator
+    torch.manual_seed(seed)            # PyTorch, on the CPU and all GPUs
+    return np.random.default_rng(seed) # an explicit generator for new code
+```
+
+In JAX, there is nothing global to seed: everything comes from keys derived from one root key (lesson 00.05), which is one of the design's advantages.
+DataLoaders that shuffle should get an explicitly seeded `torch.Generator` (lesson 00.04).
+
+A useful refinement is to give separate sources their own seeds, for example one seed for initialization and another for data order.
+Then you can ask "how much of the variance comes from initialization?" by varying one while holding the other fixed.
+
+## 2. Determinism and why it is hard
+
+Seeding makes the random numbers identical.
+It does not always make the results identical, because computers do not do real-number arithmetic.
+
+**Floating-point addition is not associative.**
+In `float64`, `(0.1 + 0.2) + 0.3` is `0.6000000000000001` while `0.1 + (0.2 + 0.3)` is `0.6`.
+Rounding happens after every operation, so summing the same numbers in a different order can give a different result in the last bits.
+
+**Parallel hardware sums in varying orders.**
+A GPU reduction (a sum over many numbers) splits the work across thousands of threads.
+Some kernels combine partial results with **atomic** additions, which happen in whatever order the threads finish, and that order changes from run to run.
+The results differ in the last bits, and over thousands of training steps those tiny differences can grow until two runs with the same seed diverge noticeably.
+
+**Other sources:**
+
+- **Autotuning.** cuDNN can benchmark several algorithms for a convolution and pick the fastest (`torch.backends.cudnn.benchmark = True`); different algorithms round differently, and the winner can change between runs.
+- **Data loading workers.** With `num_workers > 0`, each worker process needs its own seed, and augmentation randomness depends on how they are seeded.
+- **Python's hash randomization.** Iterating over a `set` of strings gives an order that changes between processes unless `PYTHONHASHSEED` is fixed. Code that builds a vocabulary by iterating over a set gets a different vocabulary each run.
+- **Different hardware, drivers, or library versions** change which kernels run. Bitwise reproducibility across machines is generally not achievable.
+
+PyTorch can be asked to be deterministic: `torch.use_deterministic_algorithms(True)` makes operations that have only nondeterministic GPU implementations raise an error, and some CUDA operations additionally need the `CUBLAS_WORKSPACE_CONFIG` environment variable set (the PyTorch "Reproducibility" notes, in the readings, give the details).
+Deterministic kernels are sometimes slower.
+
+So what should you aim for?
+**Determinism is a debugging tool.**
+When you are chasing a bug, being able to rerun and get exactly the same numbers is invaluable, and it is worth turning on.
+**For conclusions, aim for statistical reproducibility**: someone rerunning your experiment, on different hardware with different seeds, should reach the same conclusion.
+That requires multiple seeds and the statistics in section 5, not bitwise equality.
+
+## 3. Configs and run records
+
+Six weeks from now, you will look at a plot and ask which settings produced it.
+The only reliable answer is one written down automatically at the time.
+
+**Put every setting in a config.**
+A config is a single object (a dataclass works well) that fully specifies a run: model size, learning rate, batch size, number of steps, data, and seed.
+Change settings by overriding config values from the command line (`python train.py lr=0.003 seed=4`), never by editing constants in the code between runs, because edited constants leave no record.
+Tools such as Hydra add config files, composition, and sweeps on top of this idea; a dataclass and a small override parser (which you build in the lab) cover the essentials.
+
+**Give every run its own directory**, named by something that identifies its config.
+A short hash of the config is convenient: identical configs get the same name, and any change gets a new one.
+In that directory, save:
+
+- the full config;
+- the **code version**: the git commit, and whether there were uncommitted changes (lesson 00.01). A run from a dirty working tree cannot be reproduced exactly, so record that it was dirty;
+- metrics over time, appended as the run progresses;
+- checkpoints (lesson 00.01), and anything else needed to resume or analyze the run.
+
+**Log metrics as you go, in a simple format.**
+One JSON object per line (**JSON Lines**), flushed after each write, survives crashes and is easy to load with a few lines of Python.
+Log training loss frequently, validation metrics periodically, and also things that help diagnose problems later: the learning rate (if it follows a schedule), the gradient norm, wall-clock time, and throughput.
+
+**Dashboards are optional.**
+TensorBoard is free and runs locally; Weights & Biases is a hosted service with a free tier.
+Both are convenient for watching runs live and comparing curves, and both read the same kinds of logs.
+Plain JSON Lines files plus a plotting script are enough for everything in this course.
+
+## 4. How noisy are results?
+
+The opening table is not unusual.
+Henderson et al., in "Deep Reinforcement Learning that Matters" (2018), ran the same algorithm with the same hyperparameters on 10 seeds and split the runs into two groups of five.
+The two groups' average learning curves looked significantly different, as different as many published "improvements", even though nothing but the seed separated them.
+Variability in supervised learning is usually smaller than in reinforcement learning, but it is rarely small compared to the improvements people try to measure.
+
+Variability comes from the sources in section 1, and also from the evaluation itself: a validation set of 300 examples measures accuracy with a sampling error of its own (about $\sqrt{0.85 \cdot 0.15 / 300} \approx 2$ percentage points at 85% accuracy).
+
+The practical consequences:
+
+- **Never compare single runs.** Run several seeds of every configuration you compare.
+- **Report variability**, and say what you report (standard deviation, standard error, or confidence interval; section 5).
+- **Treat small differences with suspicion** until the seeds say otherwise.
+
+How many seeds?
+It depends on how big a difference you need to detect compared to the seed-to-seed spread.
+Section 5 gives the formula; for quick experiments, 3 to 5 seeds is a common minimum, and 10 or more when differences are small.
+
+## 5. Statistics for comparing runs
+
+You have $n$ results $x_1, \ldots, x_n$ (say, final accuracies from $n$ seeds), and you want to say something about the **true mean**: the average result you would get over infinitely many seeds.
+
+### Standard error
+
+The sample mean $\bar{x} = \frac{1}{n} \sum_i x_i$ estimates the true mean $\mu$.
+How far off is it likely to be?
+If each $x_i$ has standard deviation $\sigma$ and the runs are independent, then
+
+$$
+\operatorname{Var}(\bar{x}) = \frac{1}{n^2} \sum_{i=1}^n \operatorname{Var}(x_i) = \frac{\sigma^2}{n},
+$$
+
+so $\bar{x}$ has standard deviation $\sigma / \sqrt{n}$, called the **standard error of the mean**.
+We do not know $\sigma$, so we estimate it with the sample standard deviation $s = \sqrt{\frac{1}{n - 1} \sum_i (x_i - \bar{x})^2}$ (dividing by $n - 1$ makes $s^2$ an unbiased estimate of $\sigma^2$), giving $\text{SE} = s / \sqrt{n}$.
+
+Note the $\sqrt{n}$: four times as many seeds halves the uncertainty.
+
+Keep the two quantities distinct.
+The **standard deviation** $s$ describes how much individual runs vary; it does not shrink with more seeds.
+The **standard error** $s / \sqrt{n}$ describes how precisely you know the mean; it does.
+A plot with "error bars" that does not say which one it shows cannot be interpreted.
+
+### Student-t confidence intervals
+
+If the results are roughly normally distributed, then
+
+$$
+\frac{\bar{x} - \mu}{s / \sqrt{n}}
+$$
+
+follows a **Student-t distribution** with $n - 1$ degrees of freedom.
+It is not exactly normal because $s$ is itself a noisy estimate, which fattens the tails, especially for small $n$.
+Let $t^*$ be the value with 2.5% of the t distribution above it.
+Then the interval
+
+$$
+\bar{x} \pm t^* \cdot \frac{s}{\sqrt{n}}
+$$
+
+is a **95% confidence interval** for $\mu$.
+The value $t^*$ depends on $n$: it is 4.30 for $n = 3$, 2.78 for $n = 5$, 2.26 for $n = 10$, and 2.05 for $n = 30$, approaching the normal distribution's 1.96.
+With 3 seeds, the interval is more than twice as wide as the normal approximation would suggest.
+
+For the opening experiment, with learning rate 0.01: $\bar{x} = 0.849$, $s = 0.093$, $n = 10$, so $\text{SE} = 0.029$ and the interval is $0.849 \pm 2.26 \cdot 0.029 = [0.782, 0.916]$.
+For learning rate 0.003, it is $[0.522, 0.617]$.
+The intervals are far apart, which matches what the table shows.
+
+**What "95%" means.**
+The true mean is a fixed number, not a random one.
+The interval is what is random: if you repeated the whole experiment (10 new seeds) many times and computed an interval each time, about 95% of those intervals would contain the true mean.
+It is a statement about the procedure.
+The lab tests your implementation exactly this way, by simulating thousands of experiments and counting how often the interval contains the known true mean.
+
+### The bootstrap
+
+The t interval assumes roughly normal results and only works for the mean.
+The **bootstrap** is a general alternative.
+The idea: you cannot rerun the experiment infinitely often, but you can pretend your $n$ results are the whole population and draw new "experiments" from them.
+
+1. Draw $n$ values from $x_1, \ldots, x_n$ **with replacement** (some values appear twice, some not at all). This is a **resample**.
+2. Compute the statistic (mean, median, IQM, anything) on the resample.
+3. Repeat thousands of times, and take the 2.5th and 97.5th percentiles of the resampled statistics as a 95% interval.
+
+This **percentile bootstrap** works for statistics with no simple formula for their standard error.
+Its weakness is very small $n$: with 3 results there are only 10 distinct resamples, so the "distribution" is crude, and the intervals tend to be too narrow.
+With 3 to 5 seeds, no method can produce a precise answer; the honest move is to run more seeds or to report the results with a clear caveat.
+
+### Robust summaries
+
+Results across seeds or tasks are often skewed: a few runs fail completely, or a few succeed spectacularly.
+The mean is sensitive to these outliers, and the median ignores everything except the middle.
+Agarwal et al., in "Deep Reinforcement Learning at the Edge of the Statistical Precipice" (2021), recommend the **interquartile mean (IQM)**: sort the results, discard the lowest 25% and the highest 25%, and average the rest.
+They also recommend reporting intervals computed with the bootstrap, and the **probability of improvement**: the chance that a randomly chosen run of method A beats a randomly chosen run of method B.
+It is computed by comparing all pairs (ties count one half), and it answers the question people actually care about in a way that does not depend on the scale of the metric.
+For the opening experiment, every one of the 100 pairs favors learning rate 0.01, so the probability of improvement is 1.
+
+### Tuning creates bias
+
+Suppose you try 20 configurations and report the best validation score.
+Even if all 20 were equally good, the best of 20 noisy measurements is biased upward: the expected maximum of 20 independent standard normal variables is about 1.87, so the winner's score is typically almost two standard deviations above its true value.
+This is the **winner's curse**.
+The more things you try, the larger it gets: the expected maximum of 100 standard normals is about 2.5.
+
+The standard defense is to split data three ways.
+Use the **training** set to fit parameters and the **validation** set to choose among configurations, and touch the **test** set only once, at the very end, to report the chosen configuration's performance.
+If you look at the test set while making choices, it becomes a second validation set, and the reported number is biased.
+The same logic applies to your own decisions: tuning your method extensively while running the baseline with default settings exaggerates your method's advantage.
+Give baselines the same tuning budget.
+
+## 6. Plotting honestly
+
+Plots are how most results get communicated and most misreadings start.
+
+- **Show the variability.** Either plot every seed as a thin line, or plot the mean with a shaded band, and say in the caption what the band is (for example, "95% bootstrap confidence interval over 10 seeds").
+- **Use log scales where quantities span orders of magnitude**: loss against training steps or compute, and learning-rate sweeps. On a linear scale, everything after the first few percent of training looks flat.
+- **Disclose smoothing.** Training loss is noisy, and an exponential moving average makes trends visible, but heavy smoothing hides instability and shifts curves later in time. Plot the raw values faintly behind the smoothed ones.
+- **Mind the axes.** A y-axis that starts at 0.9 makes a 0.5-point difference look huge. That can be appropriate, but the reader should notice it.
+- **Use the right x-axis.** Comparing methods per training step is unfair if one step of method A costs twice as much as one step of method B; compare against compute or wall-clock time when costs differ.
+
+A minimal version of the mean-and-interval plot with matplotlib, given `curves` as an array of shape `(seeds, steps)`:
+
+```python
+mean = curves.mean(axis=0)
+se = curves.std(axis=0, ddof=1) / np.sqrt(len(curves))
+t = scipy.stats.t.ppf(0.975, df=len(curves) - 1)
+plt.plot(steps, mean, label="lr = 0.01")
+plt.fill_between(steps, mean - t * se, mean + t * se, alpha=0.3)
+plt.xscale("log")
+```
+
+## 7. Reading ML papers
+
+You will read many papers in this course.
+Reading them efficiently is a skill, and the standard advice is S. Keshav's **three-pass method** ("How to Read a Paper", in the readings).
+
+**Pass 1 (5 to 10 minutes): what is this?**
+Read the title, abstract, and introduction; read the section headings; look at every figure and table; read the conclusion.
+Afterwards you should be able to state, in a sentence or two, what problem the paper addresses and what it claims.
+Many papers can be put aside at this point, and that is fine.
+
+**Pass 2 (about an hour): what is the evidence?**
+Read the paper carefully, but skip proofs and implementation details.
+For an ML paper, focus on the experiments: what is compared to what, on which datasets or tasks, with how many seeds, with what tuning, at what compute cost.
+Mark the references you will need.
+
+**Pass 3 (several hours): could I reproduce it?**
+Work through the details as if you had to reimplement the paper: the exact method, the hyperparameters (often in the appendix), the proofs.
+The deepest version of this pass is to actually reimplement the key result, which this course will ask you to do several times.
+
+Questions to ask of every ML paper:
+
+1. **What is the actual contribution?** A new method, a new analysis, a new dataset, or a better-tuned version of an old thing? Introductions often overstate this; the experiments section tells the truth.
+2. **Is the comparison fair?** Were the baselines tuned as carefully as the new method, trained for as long, with the same compute? Are the baseline numbers rerun or copied from older papers that used different setups?
+3. **How many seeds, and is variability reported?** A 0.3-point improvement on a single seed is not evidence.
+4. **Do the ablations support the story?** If the paper claims component X is what matters, is there an experiment that removes only X?
+5. **What is not shown?** Tasks where the method fails, compute costs, and sensitivity to hyperparameters are often missing.
+
+Lipton and Steinhardt's "Troubling Trends in Machine Learning Scholarship" (2018) catalogs common ways papers mislead, often without intending to: explanations that are really speculation, gains attributed to the wrong component, mathematics that looks impressive but adds nothing, and misused terms.
+It is short and worth reading early.
+
+**Where to find papers and discussion.**
+Almost all ML papers are free on arXiv.
+OpenReview publishes the reviews and author responses for major conferences (ICLR, NeurIPS, and others), which often point out exactly the weaknesses a careful reader would find.
+Hugging Face's daily papers page surfaces new papers with community discussion.
+
+Keep a short note for each paper you read in pass 2 or 3: the claim, the evidence, your doubts, and what you would try next.
+A folder of these (for example, `workspace/papers/`) becomes very valuable over the year.
+
+## Summary
+
+- Randomness enters through initialization, data order, dropout, augmentation, sampling, and environments. Seed every generator, or derive everything from one JAX key.
+- Floating-point arithmetic is not associative, so parallel reductions, autotuning, and library differences break bitwise reproducibility. Determinism is a debugging tool; conclusions need statistical reproducibility.
+- Put every setting in a config, override it from the command line, and record the config, the git commit (and dirty state), and metrics as JSON lines in a per-run directory.
+- Seed-to-seed variation is often as large as the differences being measured. Never compare single runs.
+- The standard error $s / \sqrt{n}$ measures how precisely you know a mean; a Student-t interval $\bar{x} \pm t^* s / \sqrt{n}$ accounts for estimating $s$. The bootstrap handles other statistics; IQM and probability of improvement are robust summaries.
+- Choosing the best of many configurations biases its score upward. Select on validation data and report on test data once.
+- Plot variability, say what the bands mean, use log scales where appropriate, and disclose smoothing.
+- Read papers in three passes, and ask what the contribution is, whether comparisons are fair, and whether the evidence supports the claim.
+
+## Readings
+
+- **Required:** S. Keshav, ["How to Read a Paper"](http://ccr.sigcomm.org/online/files/p83-keshavA.pdf) (2007), 2 pages.
+- **Required:** Agarwal et al., ["Deep Reinforcement Learning at the Edge of the Statistical Precipice"](https://arxiv.org/abs/2108.13264) (NeurIPS 2021). Read it with the three-pass method: pass 1 and pass 2 on the main text. It is the subject of problem 9.
+- **Optional:** Henderson et al., ["Deep Reinforcement Learning that Matters"](https://arxiv.org/abs/1709.06560) (AAAI 2018), especially the experiments on random seeds.
+- **Optional:** Lipton and Steinhardt, ["Troubling Trends in Machine Learning Scholarship"](https://arxiv.org/abs/1807.03341) (2018).
+- **Optional:** PyTorch notes, ["Reproducibility"](https://pytorch.org/docs/stable/notes/randomness.html): every setting that affects determinism in PyTorch.
+
+## Tutor checkpoint
+
+<TutorCheckpoint />
+
+## Problem set
+
+Write your answers in `workspace/problems/00.06.md`.
+[Solutions](/units/00-orientation/06-experiments-solutions/) are on a separate page.
+Use `scipy.stats.t.ppf` or the values in section 5 for t quantiles.
+
+**Problem 1 (sources of randomness).**
+A script fine-tunes an image classifier with random crops and flips, dropout, a shuffled DataLoader with 4 workers, and a train/validation split made with `random.shuffle` on a list of file names read from `os.listdir`.
+(a) List every source of randomness.
+(b) Which does `torch.manual_seed` alone control?
+(c) There is one source of variation in this script that seeding cannot control even in principle. Find it. (Hint: what does `os.listdir` promise about order?)
+
+**Problem 2 (floating point).**
+(a) In `float32`, compute $(10^8 + 1) - 10^8$ and $10^8 - 10^8 + 1$. Explain the difference.
+(b) Explain why a sum computed by GPU threads using atomic additions can differ between two runs on the same GPU with the same inputs.
+(c) Why can a difference in the 7th significant digit of one gradient at step 100 lead to visibly different loss curves by step 10,000?
+
+**Problem 3 (confidence intervals by hand).**
+Five seeds of a method give accuracies 0.81, 0.84, 0.79, 0.86, 0.83.
+(a) Compute the mean, the sample standard deviation, and the standard error.
+(b) Compute a 95% t confidence interval. ($t^* = 2.776$ for 4 degrees of freedom.)
+(c) How much narrower would the interval be with the same spread but 20 seeds? ($t^* = 2.093$ for 19 degrees of freedom.)
+
+**Problem 4 (is B better than A?).**
+Method A over 3 seeds: 0.71, 0.74, 0.69. Method B: 0.73, 0.70, 0.76.
+(a) Compute each method's mean and 95% t interval.
+(b) Compute the probability of improvement of B over A.
+(c) A paper reports "B improves on A by 1.7 points." What would you write in a review?
+
+**Problem 5 (how many seeds).**
+Seed-to-seed standard deviation is about 0.09 (as in the opening experiment).
+How many seeds do you need for the 95% confidence interval's half-width to be at most 0.02?
+Use the normal approximation first, then explain why the true answer is a little larger.
+
+**Problem 6 (the winner's curse).**
+You try 20 hyperparameter settings that, unknown to you, all have the same true validation accuracy of 80%. Each measured accuracy is the true value plus independent noise with standard deviation 1.5 points.
+(a) Roughly what validation accuracy do you expect the best setting to show? (The expected maximum of 20 standard normals is about 1.87.)
+(b) What accuracy will it show on a fresh test set?
+(c) How does the gap change if you try 100 settings instead?
+
+**Problem 7 (diagnose the plot).**
+A blog post shows training curves for its method and a baseline: one line each, heavily smoothed, a y-axis from 0.90 to 0.95, x-axis "training steps", shaded "error bars" from 3 seeds, and the caption "Our method converges faster."
+List every question you would need answered before believing the claim.
+
+**Problem 8 (config hashing).**
+(a) Why does the lab forbid Python's built-in `hash()` for config hashes?
+(b) Should the seed be part of the hashed config? Give one advantage and one disadvantage of each choice, and say how you would group runs that differ only by seed.
+(c) Two runs have identical configs and identical git commits, but one was run with uncommitted changes. What should the run record say, and why does it matter?
+
+**Problem 9 (paper reading).**
+Read Agarwal et al. (2021) with passes 1 and 2.
+(a) In two or three sentences: what problem does the paper identify, and what does it recommend?
+(b) Why do the authors prefer the interquartile mean over both the mean and the median?
+(c) Name one thing you would check before applying their recommendations to a supervised-learning benchmark.
+
+**Problem 10 (determinism trade-offs).**
+For each situation, say whether you would turn on `torch.use_deterministic_algorithms(True)` and why:
+(a) bisecting a bug where the loss becomes `nan` at step 31,337;
+(b) a 3-day pretraining run;
+(c) a unit test that checks a model's output on one batch.
+
+## Lab
+
+<Lab dir="00.06-harness" compute="Laptop CPU" hours={3} />
+
+You will build the experiment toolkit later labs rely on: seeding, configs with typed command-line overrides and stable hashes, a crash-safe run logger that records the config and the git state, and the statistics from section 5 (t intervals, the bootstrap, IQM, and probability of improvement).
+The stretch goal uses it to rerun this lesson's opening experiment yourself.
+
+## Rabbit holes
+
+- **Accounting for variance in benchmarks.**
+  Bouthillier et al., ["Accounting for Variance in Machine Learning Benchmarks"](https://arxiv.org/abs/2103.03098) (2021), measure how much each source of randomness contributes to variance across many tasks and propose cheaper ways to estimate it.
+- **Performance profiles.**
+  Agarwal et al. also recommend plotting, for each score threshold, the fraction of runs above it. Their [rliable](https://github.com/google-research/rliable) library implements this and the other tools from the paper.
+- **Multiple comparisons.**
+  When you test many hypotheses, some look significant by chance. Read about the Bonferroni correction and the false discovery rate, and think about what they imply for papers that report the best of many ablations.
+
+## External resources
+
+All free:
+
+- [rliable](https://github.com/google-research/rliable): Google Research's library for robust aggregate metrics and bootstrap intervals, with examples.
+- [PyTorch reproducibility notes](https://pytorch.org/docs/stable/notes/randomness.html): the authoritative list of settings for deterministic PyTorch.
+- [Hydra](https://hydra.cc/): a configuration framework for larger projects, if a dataclass stops being enough.
+- [TensorBoard](https://www.tensorflow.org/tensorboard): free, local experiment dashboards that work with PyTorch and JAX logs.
+- [OpenReview](https://openreview.net/): reviews and discussions of conference papers, an excellent way to learn what careful reviewers look for.

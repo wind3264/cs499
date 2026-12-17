@@ -1,0 +1,140 @@
+---
+title: 'Solutions: Experiment hygiene and reading papers'
+description: Worked solutions to the lesson 00.06 problem set.
+sidebar:
+  hidden: true
+---
+
+Solutions to the [lesson 00.06](/units/00-orientation/06-experiments/) problem set.
+Try each problem seriously before reading its solution; the point is the reasoning, not the answer.
+
+## Problem 1
+
+(a) Weight initialization of any newly added layers (for example, a new classification head); dropout masks; random crops and flips; the DataLoader's shuffling order; the per-worker random state used for augmentation in each of the 4 workers; the `random.shuffle` that makes the train/validation split; and nondeterministic GPU kernels, if training runs on a GPU.
+
+(b) `torch.manual_seed` seeds PyTorch's generators, so it controls initialization, dropout, and the DataLoader's shuffling (whose default generator is derived from PyTorch's), and the workers' PyTorch seeds, which are derived from it.
+It does **not** control Python's `random.shuffle` (seed `random` separately), any augmentation that uses NumPy's global generator, or nondeterministic GPU kernels.
+
+(c) `os.listdir` returns names in an arbitrary order that depends on the filesystem, and it can differ between machines, or even after files are copied.
+`random.shuffle` with a fixed seed applies the same permutation to whatever list it receives, so a different starting order gives a different split, and the seed cannot prevent that.
+The fix is to sort first: `random.shuffle(sorted(os.listdir(path)))`.
+(Better still, save the split to a file once and reuse it.)
+
+## Problem 2
+
+(a) `float32` represents integers exactly only up to $2^{24} \approx 1.7 \times 10^7$; near $10^8$, consecutive representable numbers are 8 apart.
+So $10^8 + 1$ rounds back to $10^8$, and $(10^8 + 1) - 10^8 = 0$.
+In the other order, $10^8 - 10^8 = 0$ exactly, and $0 + 1 = 1$.
+Same numbers, different order, different answers.
+
+(b) With atomic additions, each thread adds its partial result into a shared total as soon as it finishes.
+The order in which threads finish depends on scheduling, memory timing, and what else the GPU is doing, so it varies between runs.
+Since floating-point addition is not associative, different orders round differently and give results that differ in the last bits.
+
+(c) Training is a long chain of updates, each depending on the previous parameters, and the dynamics are often chaotic: small differences in parameters lead to slightly different gradients, which lead to larger differences, and so on, roughly exponentially for a while.
+A difference in the 7th digit can be amplified to a visible difference within a few thousand steps, much as two seeds diverge.
+The two runs usually end up statistically similar, but not identical.
+
+## Problem 3
+
+(a) Mean $\bar{x} = 4.13 / 5 = 0.826$.
+Deviations: $-0.016, 0.014, -0.036, 0.034, 0.004$; their squares sum to $0.00292$.
+$s = \sqrt{0.00292 / 4} = \sqrt{0.00073} \approx 0.0270$.
+$\text{SE} = 0.0270 / \sqrt{5} \approx 0.0121$.
+
+(b) Half-width $2.776 \times 0.0121 \approx 0.0335$, so the interval is $[0.792, 0.860]$.
+
+(c) With 20 seeds, $\text{SE} = 0.0270 / \sqrt{20} \approx 0.0060$, and the half-width is $2.093 \times 0.0060 \approx 0.0126$.
+The interval is about 2.65 times narrower: a factor of 2 from $\sqrt{20 / 5}$, and the rest from the smaller $t^*$.
+
+## Problem 4
+
+(a) A: mean 0.713, $s = 0.025$, interval $[0.651, 0.776]$.
+B: mean 0.730, $s = 0.030$, interval $[0.655, 0.805]$.
+(With 3 seeds, $t^* = 4.30$, which makes the intervals wide.)
+
+(b) Compare all 9 pairs (B's run, A's run).
+B's 0.73 beats 0.71 and 0.69 (2 wins); B's 0.70 beats 0.69 (1 win); B's 0.76 beats all three (3 wins).
+That is 6 of 9, so the probability of improvement is $6/9 \approx 0.67$.
+
+(c) Something like: "The reported 1.7-point improvement is smaller than the seed-to-seed variation of either method (standard deviations of 2.5 and 3 points), and with 3 seeds the 95% confidence intervals overlap almost entirely. A Welch t-test gives $p \approx 0.5$. Please run more seeds (problem 5 suggests how many), report confidence intervals, and confirm that the baseline received the same tuning budget."
+
+## Problem 5
+
+The half-width is about $1.96 \cdot \sigma / \sqrt{n}$.
+Setting $1.96 \cdot 0.09 / \sqrt{n} \le 0.02$ gives $\sqrt{n} \ge 8.82$, so $n \ge 77.8$, and the normal approximation says **78 seeds**.
+
+The true answer is a little larger for two reasons.
+The t quantile with $n - 1$ degrees of freedom is slightly larger than 1.96, about 1.99 here.
+And $\sigma$ itself is estimated, so a planning calculation should allow for the estimate being a bit low.
+Solving with the t quantile gives about 81 seeds.
+
+The lesson: detecting a 2-point difference against 9 points of seed noise takes nearly a hundred runs.
+Reducing the noise (larger validation sets, more stable training) is often cheaper than adding seeds.
+
+## Problem 6
+
+(a) About $80 + 1.87 \times 1.5 \approx 82.8\%$.
+The best of 20 noisy measurements is the one with the luckiest noise.
+
+(b) About 80%, its true value: the test set's noise is independent of the luck that made it win.
+The 2.8-point drop between validation and test is pure selection bias.
+
+(c) With 100 settings, the expected maximum of 100 standard normals is about 2.5, so the best validation score is about $80 + 2.5 \times 1.5 = 83.8\%$, and the gap grows to about 3.8 points.
+The more you search, the more the validation score of the winner overstates its true performance.
+
+## Problem 7
+
+- What exactly do the shaded bands show: the standard deviation, the standard error, or a confidence interval? And how much do 3 seeds tell us at all?
+- How much smoothing was applied, and do the raw curves show instability that the smoothing hides?
+- The y-axis spans only 0.90 to 0.95. How large is the difference in absolute terms, and is it larger than the variation between seeds?
+- Does one training step cost the same for both methods? If the new method's steps are more expensive, the comparison should be against compute or wall-clock time.
+- Was the baseline tuned as carefully as the method (learning rate, schedule, and so on)?
+- Is this training or validation performance? "Converges faster" on training loss says nothing about generalization.
+- What happens after the plotted range? Does the baseline catch up, and does the final performance differ?
+- Is this one task, or representative of many?
+
+## Problem 8
+
+(a) Python randomizes the hash of strings in each process (unless `PYTHONHASHSEED` is set), to defend against certain denial-of-service attacks.
+`hash()` of a config containing strings therefore changes between processes, so the same config would get a different run directory every time.
+A cryptographic hash of a canonical serialization (JSON with sorted keys) is the same on every machine and in every process.
+
+(b) **Seed included** (as in the lab): every run gets its own directory, so runs of different seeds never collide, and the directory name fully identifies the run.
+The disadvantage is that runs of the same configuration with different seeds have unrelated names, so grouping them takes extra work.
+**Seed excluded**: all seeds of a configuration share a name, which makes grouping trivial, but the runs need sub-directories by seed to avoid colliding.
+A common compromise is two levels: a hash of the config without the seed names the group, and the seed names the run inside it, for example `spirals-3fa9c2d1/seed-4/`.
+Either way, the analysis groups runs by the config with the seed removed.
+
+(c) The record should say that the working tree was dirty (the lab's `meta.json` stores `"dirty": true`).
+Ideally it also saves the uncommitted changes themselves, for example the output of `git diff` in the run directory.
+It matters because the commit alone no longer describes the code that ran: the two runs may have run different code, and without the diff, the dirty run cannot be reproduced.
+
+## Problem 9
+
+(a) The paper shows that deep RL benchmarks, especially those evaluated with only a few runs per task (such as Atari 100k with 3 to 5 runs), are usually reported as point estimates (mean or median scores) that are highly uncertain, so that many reported rankings between algorithms could change if the experiments were rerun.
+It recommends reporting interval estimates obtained with a stratified bootstrap, performance profiles that show the whole distribution of scores, and robust aggregate metrics, especially the interquartile mean and the probability of improvement.
+It releases the rliable library to make this easy.
+
+(b) The mean is dominated by a few tasks with very high (or failed) scores, so it reflects outliers more than typical performance.
+The median ignores everything except the middle value(s), so it has high variability when there are few runs and does not change when most scores improve.
+The IQM discards the top and bottom quarters, which makes it robust to outliers, while still averaging half of the data, which makes it statistically more efficient (lower variance) than the median.
+
+(c) Possible answers:
+
+- Whether the sources of variance are similar. In supervised learning, the test set is often fixed and large, so evaluation noise is smaller, while variance from the train/validation split may matter more.
+- Whether the "tasks" being aggregated are comparable. Their recommendations aggregate normalized scores across many tasks; a single-dataset benchmark has no stratification to exploit.
+- Whether there are enough runs for the bootstrap to be meaningful.
+
+## Problem 10
+
+(a) **Yes.** To bisect a bug, you need the failure to happen at the same step every time.
+With nondeterministic kernels, the `nan` might appear at a different step, or not at all, on a rerun, which makes bisecting impossible.
+The slowdown is irrelevant while debugging.
+
+(b) **Usually no.** The deterministic kernels can be noticeably slower, and over three days that is expensive.
+Bitwise reproducibility of a single long run is rarely needed; you rely on checkpoints (lesson 00.01) to resume, and on separate runs to judge results.
+(Some teams do pay for determinism in large runs so that loss spikes can be investigated by replaying exact steps; it is a real trade-off.)
+
+(c) **Yes**, or better, write the test to compare with a tolerance (`torch.testing.assert_close`) rather than demanding exact equality.
+A test that fails randomly because of last-bit differences ("flaky") trains everyone to ignore failures, which defeats the point of having tests.
