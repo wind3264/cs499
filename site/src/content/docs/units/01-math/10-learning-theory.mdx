@@ -1,0 +1,356 @@
+---
+title: Learning theory
+description: Why a model that fits its training data should work on new data - risk and generalization, finite-class and PAC bounds, VC dimension and Rademacher complexity, the bias-variance tradeoff and why deep learning breaks it (double descent, benign overfitting), the implicit bias of gradient descent, and the neural tangent kernel versus feature learning.
+sidebar:
+  label: 01.10 Learning theory
+lesson:
+  id: '01.10'
+  hours: 9
+  accurateAsOf: '2026-12-17'
+  prereqs:
+    hard: ['01.04', '01.07']
+    soft: ['01.01', '01.03']
+  subskills:
+    - Risk, empirical risk, ERM, and the decomposition into approximation, estimation, and optimization error
+    - The finite-class bound from Hoeffding and the union bound, and PAC learning
+    - VC dimension, shattering, and the growth function
+    - Rademacher complexity and norm-based bounds for linear classes
+    - The bias-variance decomposition and where it fails (double descent, benign overfitting)
+    - Implicit bias of gradient descent - minimum norm and maximum margin
+    - The neural tangent kernel, the lazy regime, and feature learning
+    - Flat minima, random-label memorization, and the limits of classical bounds
+---
+
+import TutorCheckpoint from '../../../../components/TutorCheckpoint.astro';
+import Lab from '../../../../components/Lab.astro';
+
+## Why this matters
+
+A model is trained on a finite sample and used on new data.
+Learning theory asks when the first tells you about the second.
+The classical answer is that a model generalizes if its training set is large compared with the model's capacity, the number of different patterns it can fit.
+Then in 2016, Zhang et al. showed that standard image classifiers can fit CIFAR-10 with **random** labels perfectly, so their capacity is enormous, and yet the same networks generalize well on real labels.
+The classical answer cannot be the whole story.
+
+This lesson develops the classical theory carefully, because its tools (union bounds, capacity measures, the bias-variance decomposition) are used everywhere, and then shows where modern deep learning departs from it and what has replaced it: double descent, implicit bias of the optimizer, and the kernel and feature-learning regimes of wide networks.
+These ideas explain why bigger models trained to zero training loss can still improve, and they motivate the scaling and parameterization choices of Unit 6.
+
+**Buzzword decoder.**
+
+- **Risk:** expected loss on new data from the true distribution. **Empirical risk:** average loss on the training set.
+- **Generalization gap:** risk minus empirical risk.
+- **ERM (empirical risk minimization):** pick the hypothesis with the lowest training loss.
+- **PAC learning:** "probably approximately correct": with probability at least $1 - \delta$, the learned hypothesis has risk within $\varepsilon$ of the best.
+- **VC dimension:** the largest number of points a class can label in every possible way.
+- **Rademacher complexity:** how well a class can correlate with random signs; a data-dependent measure of capacity.
+- **Double descent:** test error that rises as the model approaches the size needed to fit the training data exactly, then falls again as the model grows further.
+- **Implicit bias:** the preference of an optimizer among the many solutions that fit the data equally well.
+- **Neural tangent kernel (NTK):** the kernel $\nabla_\theta f(x) \cdot \nabla_\theta f(x')$ that governs training of a network linearized around its initialization.
+
+## 1. The learning problem
+
+Data $(x, y)$ come from an unknown distribution $\mathcal{D}$.
+A **hypothesis** $h$ maps inputs to predictions, and a loss $\ell(h(x), y)$ measures its errors.
+The **risk** of $h$ is $R(h) = \mathbb{E}_{(x, y) \sim \mathcal{D}}[\ell(h(x), y)]$, and its **empirical risk** on a sample $S$ of $n$ independent examples is $\hat{R}_S(h) = \frac{1}{n}\sum_{i=1}^{n}\ell(h(x_i), y_i)$.
+**Empirical risk minimization** returns $\hat{h} = \arg\min_{h \in \mathcal{H}} \hat{R}_S(h)$ over a hypothesis class $\mathcal{H}$.
+
+For any fixed $h$, $\hat{R}_S(h)$ is an average of independent terms, so it concentrates around $R(h)$ (lesson 01.04).
+The difficulty is that $\hat{h}$ is **not** fixed: it was chosen because it looked good on this sample.
+Among many hypotheses, some look better than they are by luck, and ERM picks exactly those.
+That optimism, $R(\hat{h}) - \hat{R}_S(\hat{h})$, is the generalization gap, and controlling it is the main job of the theory.
+
+The excess risk of the learned hypothesis over the best possible predictor $h^\star$ splits into three parts:
+
+$$
+R(\hat{h}) - R(h^\star) = \underbrace{R(\hat{h}) - R(h_\mathcal{H})}_{\text{estimation}} + \underbrace{R(h_\mathcal{H}) - R(h^\star)}_{\text{approximation}},
+$$
+
+where $h_\mathcal{H}$ is the best hypothesis in the class.
+A richer class reduces the approximation error but makes estimation harder.
+In practice there is a third term, **optimization error**, since training does not find the exact empirical minimizer.
+
+## 2. Finite classes and PAC learning
+
+Suppose $\mathcal{H}$ has $|\mathcal{H}|$ hypotheses and the loss lies in $[0, 1]$.
+For each fixed $h$, Hoeffding's inequality gives $P(|\hat{R}_S(h) - R(h)| > \varepsilon) \le 2e^{-2n\varepsilon^2}$.
+The **union bound** (lesson 01.04) says the probability that this fails for **any** $h$ is at most the sum, $2|\mathcal{H}|e^{-2n\varepsilon^2}$.
+Setting this equal to $\delta$ and solving for $\varepsilon$:
+
+**Theorem.** With probability at least $1 - \delta$, simultaneously for every $h \in \mathcal{H}$,
+
+$$
+|R(h) - \hat{R}_S(h)| \le \sqrt{\frac{\ln|\mathcal{H}| + \ln(2/\delta)}{2n}}.
+$$
+
+Because the bound holds for every hypothesis at once, it holds for the one ERM picks, whatever the selection rule.
+Consequences:
+
+- Capacity enters only through $\ln|\mathcal{H}|$: doubling the class costs one extra bit of data, so to speak. A class described by $b$ bits has $\ln|\mathcal{H}| \le b \ln 2$, so a model with $k$ parameters stored in 32-bit floats has $\ln|\mathcal{H}| \le 32 k \ln 2$.
+- The gap shrinks like $1/\sqrt{n}$.
+
+In the lab, 101 threshold classifiers on $n = 200$ noisy examples give a bound of 0.144 at $\delta = 0.05$.
+Across 1,000 simulated datasets, the actual gap of ERM had a 95th percentile of 0.040: the bound holds, with room to spare.
+That looseness is typical, since the union bound pays for every hypothesis as if their errors were independent, while in fact nearby thresholds make nearly identical predictions.
+
+**PAC learning.**
+If some $h \in \mathcal{H}$ has zero risk (the **realizable** case), a much faster rate holds.
+A hypothesis with risk greater than $\varepsilon$ survives $n$ independent examples with zero training error with probability at most $(1 - \varepsilon)^n \le e^{-\varepsilon n}$.
+By the union bound, with probability at least $1 - \delta$, every hypothesis with zero training error has risk at most $\varepsilon$ once
+
+$$
+n \ge \frac{\ln|\mathcal{H}| + \ln(1/\delta)}{\varepsilon}.
+$$
+
+A class is **PAC learnable** if some algorithm achieves risk within $\varepsilon$ of the best in the class, with probability $1 - \delta$, using a number of samples polynomial in $1/\varepsilon$ and $1/\delta$.
+Notice the two rates: $1/\varepsilon$ samples when the data can be fit perfectly, $1/\varepsilon^2$ in general.
+
+## 3. Infinite classes: VC dimension and Rademacher complexity
+
+Linear classifiers form an infinite class, so $\ln|\mathcal{H}|$ is useless.
+But on a given set of $n$ points, an infinite class can only produce finitely many labelings.
+
+**Shattering and VC dimension.**
+A class **shatters** a set of points if it can produce all $2^n$ labelings of them.
+The **VC dimension** $d_\text{VC}$ is the size of the largest set it can shatter.
+Halfplanes in $\mathbb{R}^2$ shatter any 3 points not on a line, but no 4 points: for four points in convex position, the labeling that alternates around the hull (the XOR pattern) cannot be separated; if one point is inside the triangle of the other three, labeling it differently from them fails; and if three are on a line, labeling the middle one differently fails.
+So their VC dimension is 3, and in general halfspaces in $\mathbb{R}^d$ have VC dimension $d + 1$.
+The lab checks shattering by solving a linear program for each labeling.
+
+**The growth function** $\Pi_\mathcal{H}(n)$ is the maximum number of labelings of $n$ points.
+It is $2^n$ for $n \le d_\text{VC}$, and the **Sauer-Shelah lemma** says that beyond that it grows only polynomially: $\Pi_\mathcal{H}(n) \le \sum_{i=0}^{d_\text{VC}}\binom{n}{i} \le \left(\frac{en}{d_\text{VC}}\right)^{d_\text{VC}}$.
+Replacing $|\mathcal{H}|$ by the growth function (with a "ghost sample" argument to make this rigorous) gives the **VC bound**: with probability $1 - \delta$, for all $h$,
+
+$$
+R(h) \le \hat{R}_S(h) + O\left(\sqrt{\frac{d_\text{VC}\ln(n / d_\text{VC}) + \ln(1/\delta)}{n}}\right).
+$$
+
+For classifiers, finite VC dimension is exactly what makes a class PAC learnable: this is the fundamental theorem of statistical learning.
+
+**Rademacher complexity.**
+VC dimension counts parameters, more or less, which makes it useless for networks with more parameters than examples.
+A measure that can see the size of the weights is the **empirical Rademacher complexity**
+
+$$
+\hat{\mathfrak{R}}_S(\mathcal{F}) = \mathbb{E}_\sigma\left[\sup_{f \in \mathcal{F}}\frac{1}{n}\sum_{i=1}^{n}\sigma_i f(x_i)\right],
+$$
+
+where $\sigma_i$ are independent random signs.
+It asks how well the class can fit pure noise on these inputs.
+For losses in $[0, 1]$, with probability $1 - \delta$, for all $f$,
+
+$$
+R(f) \le \hat{R}_S(f) + 2\hat{\mathfrak{R}}_S(\ell \circ \mathcal{F}) + 3\sqrt{\frac{\ln(2/\delta)}{2n}}.
+$$
+
+(The proof uses a symmetrization argument: replace the true risk by the empirical risk on a second, independent sample, and note that swapping examples between the two samples is the same as multiplying the differences by random signs.)
+
+**Example: norm-bounded linear functions.**
+For $\mathcal{F} = \{x \mapsto w \cdot x : \lVert w \rVert \le B\}$, Cauchy-Schwarz gives the supremum in closed form, and Jensen's inequality bounds its expectation:
+
+$$
+\hat{\mathfrak{R}}_S = \frac{B}{n}\mathbb{E}_\sigma\left\lVert\sum_i\sigma_i x_i\right\rVert \le \frac{B}{n}\sqrt{\mathbb{E}_\sigma\left\lVert\sum_i\sigma_i x_i\right\rVert^2} = \frac{B}{n}\sqrt{\sum_i\lVert x_i\rVert^2}.
+$$
+
+(The cross terms vanish because $\mathbb{E}[\sigma_i\sigma_j] = 0$ for $i \ne j$.)
+If $\lVert x_i \rVert \le R$, this is at most $BR/\sqrt{n}$: **it does not depend on the dimension**.
+A linear model in a million dimensions generalizes like a small one if its weights are small, which is the theoretical basis of margin bounds for SVMs (Unit 3) and of norm-based bounds for networks.
+In the lab, with 100 points in 10 dimensions, the Monte Carlo estimate was 0.310 against the bound 0.319.
+
+## 4. The bias-variance tradeoff, and double descent
+
+For squared loss, the expected test error of a learning algorithm at a point $x$ (averaging over training sets and noise) decomposes exactly.
+Let $y = f(x) + \epsilon$ with noise variance $\sigma^2$, and let $\hat{f}_S$ be the model trained on sample $S$, with average prediction $\bar{f}(x) = \mathbb{E}_S[\hat{f}_S(x)]$.
+Then
+
+$$
+\mathbb{E}\left[(y - \hat{f}_S(x))^2\right] = \underbrace{\sigma^2}_{\text{noise}} + \underbrace{(f(x) - \bar{f}(x))^2}_{\text{bias}^2} + \underbrace{\mathbb{E}_S\left[(\hat{f}_S(x) - \bar{f}(x))^2\right]}_{\text{variance}}
+$$
+
+(problem 6).
+The classical picture: as the model grows, bias falls and variance rises, so test error is U-shaped, and the right model is the one at the bottom of the U.
+
+**Double descent.**
+Belkin et al. (2019) pointed out that the U is only the first half of the curve.
+Take regression with $p$ random features and $n$ training points, fit by least squares (the minimum-norm solution when $p > n$).
+In the lab, with $n = 200$, the test error (averaged over three seeds) was:
+
+| Features $p$ | 25 | 50 | 100 | 200 | 400 | 1,000 | 4,000 | 10,000 |
+|---|---|---|---|---|---|---|---|---|
+| Test MSE | 0.30 | 0.21 | 0.24 | 1,097 | 0.27 | 0.21 | 0.19 | 0.18 |
+
+The error explodes at the **interpolation threshold** $p = n$, then falls again, ending below the best underparameterized model.
+The reason is visible in the linear algebra (lesson 01.01).
+At $p = n$, the feature matrix is square, its smallest singular value is close to zero, and the unique interpolating solution must have enormous weights to fit the noise, so its predictions on new points are wild.
+Well past the threshold, there are many interpolating solutions, and the minimum-norm one spreads the fit across many features, so the noise it absorbs has a small effect on any new prediction.
+A small ridge penalty removes the spike entirely.
+Nakkiran et al. (2019) found the same shape in deep networks, as a function of model size, training time, and even (in a narrow range) the amount of data.
+
+**Benign overfitting.**
+Bartlett et al. (2019) characterized when a minimum-norm interpolator of noisy data can still have near-optimal test error: roughly, when the data have many directions of small variance in which the noise can be absorbed harmlessly.
+So "fitting the training data perfectly, noise included" is not by itself a sign of overfitting.
+What matters is how the model fits it.
+
+## 5. Implicit bias: the optimizer chooses
+
+When a model can fit the training data in many ways, the training loss cannot say which one you get.
+The optimizer decides, and its preference is called its **implicit bias**.
+
+**Least squares: minimum norm.**
+Gradient descent on $\frac{1}{2n}\lVert Xw - y \rVert^2$ from $w_0 = 0$ updates by multiples of $X^\top(Xw - y)$, which lie in the row space of $X$.
+So every iterate stays in the row space.
+The interpolating solutions form the affine set $w^\dagger + \ker X$, where $w^\dagger = X^+y$ is the minimum-norm solution, and the only one of them in the row space is $w^\dagger$ itself.
+So if gradient descent converges, it converges to the minimum-norm interpolator (lesson 01.01 stated this; the lab checks it to $10^{-8}$).
+The random-features results of section 4 are therefore also what gradient descent would find.
+
+**Separable classification: maximum margin.**
+For logistic regression on linearly separable data, the loss has no minimizer: scaling up a separating $w$ always reduces the loss, so $\lVert w_t \rVert \to \infty$.
+Soudry et al. (2018) proved that the **direction** still converges, to the hard-margin SVM direction:
+
+$$
+\frac{w_t}{\lVert w_t \rVert} \to \frac{w_\text{SVM}}{\lVert w_\text{SVM} \rVert}, \qquad \lVert w_t \rVert \sim \ln t.
+$$
+
+Intuitively, once the data are separated, the logistic loss of each point decays like $e^{-\text{margin}}$, so the gradient is dominated by the points with the smallest margin, exactly the support vectors, and gradient descent keeps improving the worst margin.
+The convergence is very slow, like $1/\ln t$.
+In the lab, the cosine between $w_t$ and the SVM direction was 0.73 after 10 steps, 0.958 after 100, 0.9993 after 1,000, and 0.99991 after 100,000, and the normalized margin crept from 0.54 to 0.56 toward the optimum of 0.572.
+This is a reason not to stop training when the training accuracy reaches 100%: the margin keeps growing.
+
+**Flat minima and the role of SGD.**
+For deep networks, the implicit bias is not fully understood, but several effects are documented:
+
+- **Large learning rates find flatter regions** (lesson 01.07's edge of stability): gradient descent cannot settle where the sharpness exceeds $2/\eta$.
+- **Small batches find flatter regions** than large ones, and Keskar et al. (2017) linked this to the "generalization gap" of large-batch training.
+- **Flatness is not a complete explanation**: Dinh et al. (2017) showed that for ReLU networks, rescaling one layer up and the next down gives the same function with arbitrarily large sharpness, so sharpness is not a property of the function alone.
+
+## 6. Wide networks: the kernel regime and feature learning
+
+**Linearization.**
+Expand a network's output around its initial parameters $\theta_0$:
+
+$$
+f(x; \theta) \approx f(x; \theta_0) + \nabla_\theta f(x; \theta_0)^\top(\theta - \theta_0).
+$$
+
+If this were exact, the network would be a linear model in the fixed features $\phi(x) = \nabla_\theta f(x; \theta_0)$, and training it with squared loss would be kernel regression with the **neural tangent kernel**
+
+$$
+K(x, x') = \nabla_\theta f(x; \theta_0)^\top\nabla_\theta f(x'; \theta_0).
+$$
+
+Under gradient flow on the training points, the predictions evolve as $\frac{d}{dt}f_t = -K(f_t - y)$, a linear ODE that converges to the training targets whenever $K$ is positive definite.
+
+**When is it exact?**
+Jacot, Gabriel, and Hongler (2018) showed that in the "NTK parameterization" (output scaled by $1/\sqrt{\text{width}}$), as the width goes to infinity, the kernel at initialization becomes deterministic and **stays constant during training**: each weight moves by an amount that vanishes as the width grows, while the function still changes by $O(1)$, because many tiny weight changes add up.
+In the lab, for a two-layer network trained to the same loss, the relative change in the kernel was 0.31 at width 16, 0.097 at 128, 0.015 at 1,024, and 0.002 at 8,192, and the first-layer weights moved by 60%, 24%, 9%, and 3%.
+
+**Lazy versus feature learning.**
+Chizat, Oyallon, and Bach (2019) called this the **lazy regime**: the network trains, but its internal representation stays at its random initialization.
+That is a problem, because learning useful representations is the whole point of deep learning (word embeddings, features that transfer, everything in Units 4 and 19).
+Networks in the kernel regime also tend to generalize worse than real trained networks.
+Yang and Hu (2021) showed that a different scaling of initializations and learning rates with width, the **maximal update parameterization** ($\mu$P), keeps every layer's features moving by $\Theta(1)$ as width grows.
+A practical bonus is that hyperparameters tuned on a small model transfer to a large one, which is how large training runs set their learning rates (Unit 6).
+
+## 7. What the bounds miss
+
+- **Random labels.** Zhang et al. (2017) trained standard networks to zero training error on CIFAR-10 with random labels, and with random pixels. Any capacity measure of the architecture alone must therefore allow memorizing 50,000 random labels, which makes the resulting bound vacuous for real labels too. Useful bounds must depend on the data and the trained weights.
+- **Nonvacuous bounds exist, barely.** Dziugaite and Roy (2017) used a PAC-Bayes bound, which measures the KL divergence between a posterior distribution over weights and a prior (lesson 01.06), to get the first nonvacuous generalization bound for a network trained on MNIST.
+- **Grokking.** Power et al. (2022) trained small transformers on modular arithmetic and found that validation accuracy can jump from chance to perfect long after training accuracy reached 100%, with weight decay playing a key role. Explanations involve the slow drift from a memorizing solution toward a lower-norm generalizing one, which is implicit bias again (Unit 19 looks inside these networks).
+
+The overall lesson: in deep learning, generalization depends on the data, the architecture, and the optimizer together, and the most useful theory today describes which solutions the training procedure prefers, rather than bounding the worst case over a class.
+
+## Summary
+
+- ERM's training risk is optimistic because the hypothesis was chosen on the same data. Excess risk splits into approximation, estimation, and optimization error.
+- Hoeffding plus the union bound: $|R - \hat{R}| \le \sqrt{(\ln|\mathcal{H}| + \ln(2/\delta))/2n}$ for all $h$ at once. In the realizable case, $n \approx (\ln|\mathcal{H}| + \ln(1/\delta))/\varepsilon$ suffices.
+- VC dimension (halfspaces in $\mathbb{R}^d$: $d + 1$) and the Sauer-Shelah lemma extend this to infinite classes. Rademacher complexity measures the fit to random signs; for linear functions with $\lVert w\rVert \le B$ and $\lVert x\rVert \le R$, it is at most $BR/\sqrt{n}$, independent of dimension.
+- Squared error = noise + bias² + variance. Test error can spike at the interpolation threshold and fall again beyond it (double descent); minimum-norm interpolation of noise can be benign.
+- Gradient descent from zero finds the minimum-norm least-squares solution, and on separable logistic regression it converges in direction to the max-margin classifier, like $1/\ln t$.
+- Infinitely wide networks in the NTK parameterization train as kernel machines with a frozen kernel; real networks, and $\mu$P, learn features.
+- Networks can memorize random labels, so capacity-only bounds are vacuous; data- and algorithm-dependent explanations are needed.
+
+## Readings
+
+- **Required:** Francis Bach, [*Learning Theory from First Principles*](https://www.di.ens.fr/~fbach/ltfp_book.pdf) (free PDF): the chapter on empirical risk minimization (uniform deviation bounds and Rademacher complexity), and the section on double descent in the chapter on overparameterized models (about 3 hours).
+- **Required:** Zhang et al., ["Understanding deep learning requires rethinking generalization"](https://arxiv.org/abs/1611.03530) (2017): sections 1 to 3 (30 minutes).
+- **Required:** OpenAI, ["Deep double descent"](https://openai.com/index/deep-double-descent/) (blog post, 15 minutes), then the interactive [MLU-Explain double descent article](https://mlu-explain.github.io/double-descent/).
+- **Optional:** Matus Telgarsky, [*Deep learning theory lecture notes*](https://mjt.cs.illinois.edu/dlt/): the NTK, margins, and generalization bounds for networks, rigorously.
+- **Optional:** Soudry et al., ["The Implicit Bias of Gradient Descent on Separable Data"](https://arxiv.org/abs/1710.10345) (2018), sections 1 to 3.
+
+## Tutor checkpoint
+
+<TutorCheckpoint />
+
+## Problem set
+
+Write your answers in `workspace/problems/01.10.md`.
+[Solutions](/units/01-math/10-learning-theory-solutions/) are on a separate page.
+
+**Problem 1 (the finite-class bound).**
+(a) Derive the bound of section 2 from Hoeffding's inequality and the union bound.
+(b) How many examples guarantee a gap of at most 0.01 for a class of $10^6$ hypotheses with $\delta = 0.01$?
+(c) A model has 1,000 parameters, each stored as a 16-bit number. Bound $\ln|\mathcal{H}|$, and compute the sample size that makes the bound 0.05 with $\delta = 0.05$. Why is this argument useless for a network with 100 million parameters trained on a million examples?
+
+**Problem 2 (realizable PAC).**
+(a) Prove the sample complexity $n \ge (\ln|\mathcal{H}| + \ln(1/\delta))/\varepsilon$ of section 2.
+(b) Learn a threshold on $[0, 1]$ in the realizable case (labels $1[x \ge t^\star]$) with the infinite class of all thresholds: show directly, without the union bound, that $n \ge \ln(1/\delta)/\varepsilon$ examples suffice for the ERM that returns the smallest positive example. (Consider the interval of width $\varepsilon$ just above $t^\star$.)
+
+**Problem 3 (VC dimension).**
+(a) Show that intervals on the real line, $h_{a,b}(x) = 1[a \le x \le b]$, have VC dimension 2.
+(b) Show that halfspaces $1[w \cdot x + b \ge 0]$ in $\mathbb{R}^d$ shatter the $d + 1$ points $0, e_1, \ldots, e_d$.
+(c) Show that $\{x \mapsto 1[\sin(\omega x) \ge 0] : \omega \in \mathbb{R}\}$ has infinite VC dimension although it has one parameter. (Use the points $x_i = 10^{-i}$; this is a classic exercise, so you may look up the construction of $\omega$.)
+
+**Problem 4 (Rademacher).**
+(a) Complete the derivation of the bound for norm-bounded linear functions, including the cross terms.
+(b) Show that the empirical Rademacher complexity of any class of functions with values in $[-1, 1]$ is at most 1, and that for a class containing all sign patterns on the sample, it equals 1.
+(c) Explain, using (b), why a network that can fit random labels on its training set has Rademacher complexity near 1 there.
+
+**Problem 5 (minimum-norm interpolation).**
+(a) Prove that gradient descent from $w_0 = 0$ on underdetermined least squares, if it converges to an interpolating solution, converges to $X^+y$.
+(b) What does it converge to from a nonzero $w_0$?
+(c) For the random-features model at $p = n$, explain the error spike in terms of the singular values of the feature matrix.
+
+**Problem 6 (bias-variance).**
+Derive the decomposition of section 4.
+Use $\mathbb{E}[\epsilon] = 0$, the independence of the test noise from the training set, and add and subtract $\bar{f}(x)$.
+
+**Problem 7 (max margin).**
+(a) For separable data, show that the logistic loss has no minimizer and that its infimum is 0.
+(b) For two points $x_1 = (2, 1)$ with label $+1$ and $x_2 = (1, 2)$ with label $-1$, find the max-margin classifier through the origin (minimize $\lVert w\rVert^2$ subject to $s_i w \cdot x_i \ge 1$), its direction, and its normalized margin. Verify the KKT conditions (lesson 01.07).
+(c) Explain informally why the gradient of the logistic loss, for large $\lVert w\rVert$, is dominated by the points with the smallest margin.
+
+**Problem 8 (the NTK of a two-layer network).**
+For $f(x) = \frac{1}{\sqrt{m}}\sum_{j=1}^{m}a_j\sigma(w_j \cdot x)$:
+(a) Compute $\nabla_{a_j}f$ and $\nabla_{w_j}f$, and write the NTK as an average over the $m$ hidden units.
+(b) Use the law of large numbers to argue that as $m \to \infty$ the kernel at initialization converges to a deterministic kernel.
+(c) Show that one gradient step with a fixed learning rate changes each $w_j$ by $O(1/\sqrt{m})$, while it changes $f(x)$ by $O(1)$.
+
+**Problem 9 (sharpness is not invariant).**
+For a two-layer ReLU network $f(x) = a \cdot \operatorname{relu}(Wx)$, show that $(W, a) \mapsto (cW, a/c)$ for $c > 0$ leaves $f$ unchanged, and compute how the Hessian of the loss with respect to $a$ scales. What does this mean for "flat minima generalize better"?
+
+## Lab
+
+<Lab dir="01.10-theory" compute="Laptop CPU" hours={4} />
+
+You will compare the finite-class bound with simulated generalization gaps, estimate Rademacher complexity, check VC shattering with linear programs, reproduce double descent with random features, watch gradient descent find the minimum-norm and maximum-margin solutions, and measure how the neural tangent kernel freezes as a network gets wider.
+
+## Rabbit holes
+
+- **Grokking.**
+  [Power et al.](https://arxiv.org/abs/2201.02177) found delayed generalization on algorithmic tasks; later work reverse-engineered the circuits involved (Unit 19).
+- **PAC-Bayes and compression bounds.**
+  [Dziugaite and Roy](https://arxiv.org/abs/1703.11008) computed the first nonvacuous bound for a deep network by optimizing a PAC-Bayes bound directly.
+- **Lazy training.**
+  [Chizat, Oyallon, and Bach](https://arxiv.org/abs/1812.07956) explain when and why a model behaves like its linearization, for any differentiable model.
+- **Feature learning at infinite width.**
+  [Yang and Hu](https://arxiv.org/abs/2011.14522) derive $\mu$P from the requirement that every layer keeps learning as width grows.
+
+## External resources
+
+All free:
+
+- [Caltech CS 156, "Learning From Data" (Yaser Abu-Mostafa)](https://www.youtube.com/playlist?list=PLD63A284B7615313A): the clearest lectures on the classical theory; lecture 2 covers Hoeffding and the union bound, and lectures 5 to 8 cover the growth function, VC dimension, and the bias-variance tradeoff.
+- [Francis Bach, *Learning Theory from First Principles*](https://www.di.ens.fr/~fbach/ltfp_book.pdf): a modern textbook that includes double descent and neural networks.
+- [Tengyu Ma's Stanford CS229M notes](https://github.com/tengyuma/cs229m_notes): rigorous lecture notes on statistical learning theory, including the NTK and implicit regularization.
+- [Matus Telgarsky's deep learning theory notes](https://mjt.cs.illinois.edu/dlt/): approximation, optimization, and generalization for networks.
+- [MLU-Explain: double descent](https://mlu-explain.github.io/double-descent/): an interactive visual explanation.
+- [Belkin et al., "Reconciling modern machine learning practice and the bias-variance trade-off"](https://arxiv.org/abs/1812.11118): the double descent paper, short and readable.

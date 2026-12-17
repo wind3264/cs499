@@ -1,0 +1,130 @@
+---
+title: 'Solutions: Learning theory'
+description: Worked solutions to the lesson 01.10 problem set.
+sidebar:
+  hidden: true
+---
+
+Solutions to the [lesson 01.10](/units/01-math/10-learning-theory/) problem set.
+Try each problem seriously before reading its solution; the point is the reasoning, not the answer.
+
+## Problem 1
+
+(a) For each $h$, the losses $\ell(h(x_i), y_i)$ are independent and lie in $[0, 1]$, so Hoeffding gives $P(|\hat{R}_S(h) - R(h)| > \varepsilon) \le 2e^{-2n\varepsilon^2}$.
+The event "some $h$ deviates by more than $\varepsilon$" is the union of these events, so its probability is at most $2|\mathcal{H}|e^{-2n\varepsilon^2}$.
+Set this to $\delta$: $\varepsilon = \sqrt{\frac{\ln(2|\mathcal{H}|/\delta)}{2n}} = \sqrt{\frac{\ln|\mathcal{H}| + \ln(2/\delta)}{2n}}$.
+With probability at least $1 - \delta$, no hypothesis deviates by more than this.
+
+(b) $n \ge \frac{\ln 10^6 + \ln 200}{2 \times 0.01^2} = \frac{13.82 + 5.30}{0.0002} \approx 95{,}600$.
+
+(c) There are at most $2^{16 \times 1000}$ parameter settings, so $\ln|\mathcal{H}| \le 16{,}000\ln 2 \approx 11{,}090$.
+Then $n \ge \frac{11{,}090 + \ln 40}{2 \times 0.05^2} \approx 2.2$ million examples.
+For 100 million parameters, $\ln|\mathcal{H}| \approx 1.1 \times 10^9$, and with a million examples the bound is $\sqrt{1.1 \times 10^9 / (2 \times 10^6)} \approx 23$, far above the maximum possible gap of 1: vacuous.
+The bound ignores everything about which hypotheses training actually reaches.
+
+## Problem 2
+
+(a) Call $h$ "bad" if $R(h) > \varepsilon$.
+A bad $h$ classifies each independent example correctly with probability less than $1 - \varepsilon$, so it has zero training error with probability less than $(1 - \varepsilon)^n \le e^{-\varepsilon n}$ (using $1 - \varepsilon \le e^{-\varepsilon}$).
+By the union bound over at most $|\mathcal{H}|$ bad hypotheses, the probability that some bad hypothesis has zero training error is less than $|\mathcal{H}|e^{-\varepsilon n}$, which is at most $\delta$ when $n \ge \frac{\ln|\mathcal{H}| + \ln(1/\delta)}{\varepsilon}$.
+So with probability at least $1 - \delta$, every hypothesis consistent with the data (including the one ERM returns, which exists because the class is realizable) has risk at most $\varepsilon$.
+
+(b) The ERM $\hat{t}$ = smallest positive example satisfies $\hat{t} \ge t^\star$, and it errs exactly on $[t^\star, \hat{t})$.
+Let $I$ be the interval starting at $t^\star$ with probability mass $\varepsilon$.
+If some training point falls in $I$, it is positive, so $\hat{t}$ is in $I$ and the risk is at most $\varepsilon$.
+The probability that no point falls in $I$ is $(1 - \varepsilon)^n \le e^{-\varepsilon n}$, which is at most $\delta$ when $n \ge \ln(1/\delta)/\varepsilon$.
+(If there are no positive examples, return $\hat{t} = 1$; the same argument applies.)
+The class is infinite, but its effective size is small.
+
+## Problem 3
+
+(a) Two points $x_1 < x_2$: the labelings $(0,0), (1,0), (0,1), (1,1)$ come from an empty interval, $[x_1, x_1]$, $[x_2, x_2]$, and $[x_1, x_2]$.
+Three points $x_1 < x_2 < x_3$: the labeling $(1, 0, 1)$ is impossible, since an interval containing $x_1$ and $x_3$ contains $x_2$.
+So the VC dimension is 2.
+
+(b) Given labels $y_0$ (for the origin) and $y_1, \ldots, y_d$ (for $e_1, \ldots, e_d$), let $w_i = 1$ if $y_i = 1$ and $-1$ otherwise, and $b = \frac{1}{2}$ if $y_0 = 1$ and $-\frac{1}{2}$ otherwise.
+At the origin the score is $b$, with the right sign.
+At $e_i$ it is $w_i + b = \pm 1 \pm \frac{1}{2}$, whose sign is the sign of $w_i$, which is right.
+
+(c) Take $x_j = 10^{-j}$ for $j = 1, \ldots, n$, any labels $y_j \in \{0, 1\}$, the set $N = \{j : y_j = 0\}$, and $\omega = \pi\left(1 + \sum_{i \in N}10^i\right)$.
+Then $\omega x_j = \pi\left(10^{-j} + \sum_{i \in N}10^{i - j}\right)$.
+Terms with $i > j$ are even integers times $\pi$ and do not affect the sine.
+The term $i = j$ (present if $j \in N$) adds exactly $\pi$.
+The remaining terms add up to $c\pi$ with $0 < c \le 10^{-j} + \sum_{k \ge 1}10^{-k} < 1$.
+So $\omega x_j \equiv \pi(c + 1[j \in N]) \pmod{2\pi}$ with $c \in (0, 1)$: the sine is positive if $j \notin N$ and negative if $j \in N$, which is the requested labeling.
+Every finite set of this form is shattered, so the VC dimension is infinite: parameter counting is not capacity.
+
+## Problem 4
+
+(a) $\sup_{\lVert w\rVert \le B}w \cdot v = B\lVert v\rVert$ (Cauchy-Schwarz, with equality at $w = Bv/\lVert v\rVert$), with $v = \sum_i\sigma_i x_i$.
+Jensen's inequality for the concave square root gives $\mathbb{E}\lVert v\rVert \le \sqrt{\mathbb{E}\lVert v\rVert^2}$.
+Expanding, $\mathbb{E}\lVert v\rVert^2 = \sum_{i,j}\mathbb{E}[\sigma_i\sigma_j]\,x_i \cdot x_j = \sum_i\lVert x_i\rVert^2$, because $\mathbb{E}[\sigma_i\sigma_j] = 1$ if $i = j$ and $0$ otherwise.
+
+(b) For every $\sigma$ and $f$, $\frac{1}{n}\sum_i\sigma_i f(x_i) \le \frac{1}{n}\sum_i|f(x_i)| \le 1$, so the expectation of the supremum is at most 1.
+If for every sign vector $\sigma$ the class contains an $f$ with $f(x_i) = \sigma_i$, then the supremum equals 1 for every $\sigma$.
+
+(c) Fitting random labels means that for (essentially) every sign pattern there is a network in the class matching it on the training inputs, so by (b) the empirical Rademacher complexity is close to 1, and the Rademacher bound on the gap is at least about 2: vacuous.
+Since the architecture and the training set are the same when the labels are real, a bound based only on the class must also be vacuous for real labels.
+
+## Problem 5
+
+(a) Each update is a multiple of $X^\top(Xw - y)$, which lies in the row space of $X$, so by induction every iterate lies in the row space.
+The row space is closed, so the limit $w_\infty$ does too.
+If $w_\infty$ interpolates, it lies in $X^+y + \ker X$, and $\ker X$ is the orthogonal complement of the row space.
+The only point of $X^+y + \ker X$ in the row space is $X^+y$ (which is in the row space), so $w_\infty = X^+y$.
+
+(b) The iterates stay in $w_0 + \text{rowspace}(X)$, so the limit is the interpolator closest to $w_0$: $X^+y + (I - X^+X)w_0$.
+The component of $w_0$ in the null space is never touched.
+This is one reason the initialization scale matters for what a network learns.
+
+(c) At $p = n$, the feature matrix $\Phi$ is square and almost surely invertible, but its smallest singular value $\sigma_{\min}$ is typically very small (for random square matrices it is of order $1/\sqrt{n}$ times the typical singular value).
+The interpolating weights are $\Phi^{-1}y = \sum_i\frac{u_i^\top y}{\sigma_i}v_i$, and the noise in $y$ has a component along $u_{\min}$ that gets multiplied by $1/\sigma_{\min}$.
+So the weight norm, and with it the error of predictions on new points, explodes.
+For $p > n$ the smallest nonzero singular value of $\Phi$ grows as $p$ moves away from $n$, and for $p < n$ least squares no longer interpolates; both tame the blow-up.
+
+## Problem 6
+
+Write $y = f(x) + \epsilon$ and $\hat{f} = \hat{f}_S(x)$.
+Then $y - \hat{f} = \epsilon + (f(x) - \bar{f}(x)) + (\bar{f}(x) - \hat{f})$.
+Square and take expectations over the test noise and the training set.
+The cross terms vanish: $\epsilon$ has mean zero and is independent of the training set; $f(x) - \bar{f}(x)$ is a constant, and $\mathbb{E}_S[\bar{f}(x) - \hat{f}] = 0$ by the definition of $\bar{f}$.
+What remains is $\sigma^2 + (f(x) - \bar{f}(x))^2 + \mathbb{E}_S[(\hat{f} - \bar{f}(x))^2]$.
+
+## Problem 7
+
+(a) If $w$ separates the data, every margin $m_i = s_i w \cdot x_i$ is positive, and $L(cw) = \frac{1}{n}\sum_i\ln(1 + e^{-cm_i}) \to 0$ as $c \to \infty$.
+Every term is strictly positive for every finite $w$, so $L > 0$ everywhere: the infimum 0 is not attained.
+
+(b) The constraints are $2w_1 + w_2 \ge 1$ and $-(w_1 + 2w_2) \ge 1$.
+Guess both are active: $2w_1 + w_2 = 1$ and $w_1 + 2w_2 = -1$ give $w = (1, -1)$.
+KKT stationarity for $\min\lVert w\rVert^2$ requires $2w = \lambda_1 s_1x_1 + \lambda_2 s_2x_2 = \lambda_1(2, 1) - \lambda_2(1, 2)$, so $2\lambda_1 - \lambda_2 = 2$ and $\lambda_1 - 2\lambda_2 = -2$, giving $\lambda_1 = \lambda_2 = 2 \ge 0$: dual feasible, and both constraints are active, so complementary slackness holds.
+The direction is $(1, -1)/\sqrt{2}$ and the normalized margin is $1/\lVert w\rVert = 1/\sqrt{2} \approx 0.707$.
+
+(c) The gradient is $-\frac{1}{n}\sum_i\sigma(-m_i)s_ix_i$, and for large margins $\sigma(-m_i) \approx e^{-m_i}$.
+Write $m_i = \lVert w\rVert\gamma_i$, where $\gamma_i$ is the normalized margin of point $i$.
+The weight of point $i$ relative to a point with the smallest normalized margin $\gamma_{\min}$ is about $e^{-\lVert w\rVert(\gamma_i - \gamma_{\min})}$, which goes to zero as $\lVert w\rVert$ grows.
+So, eventually, only the points with the smallest margin (the support vectors) contribute, and each step pushes $w$ in a direction that increases their margins: a slow ascent on the smallest margin, which converges to the max-margin direction.
+
+## Problem 8
+
+(a) $\nabla_{a_j}f = \frac{1}{\sqrt{m}}\sigma(w_j \cdot x)$ and $\nabla_{w_j}f = \frac{1}{\sqrt{m}}a_j\sigma'(w_j \cdot x)\,x$.
+Summing the products of gradients at $x$ and $x'$ over all parameters:
+
+$$
+K(x, x') = \frac{1}{m}\sum_{j=1}^{m}\left[\sigma(w_j \cdot x)\sigma(w_j \cdot x') + a_j^2\sigma'(w_j \cdot x)\sigma'(w_j \cdot x')\,x \cdot x'\right].
+$$
+
+(b) The hidden units are independent at initialization, so this is an average of $m$ independent, identically distributed terms, and by the law of large numbers it converges to the expectation over one unit $(w, a)$ drawn from the initialization distribution: a deterministic kernel.
+
+(c) For a loss $\frac{1}{2}(f(x) - y)^2$, the gradient with respect to $w_j$ is $(f(x) - y)\nabla_{w_j}f$, which is $O(1/\sqrt{m})$ since $a_j$, $\sigma'$, and $x$ are $O(1)$.
+So each $w_j$ moves by $O(\eta/\sqrt{m})$.
+The resulting change in $f$ is, to first order, $\sum_j\nabla_{w_j}f \cdot \Delta w_j = -\eta(f(x) - y)\sum_j\lVert\nabla_{w_j}f\rVert^2$, a sum of $m$ terms of size $O(1/m)$: $O(1)$ in total.
+Many tiny weight changes add up to an order-one change in the function, while each weight, and hence each feature $\sigma(w_j \cdot x)$ and the kernel, barely moves.
+
+## Problem 9
+
+For $c > 0$, $\operatorname{relu}(cz) = c\operatorname{relu}(z)$, so $\frac{a}{c} \cdot \operatorname{relu}(cWx) = a \cdot \operatorname{relu}(Wx)$: the function is unchanged.
+With hidden features $h = \operatorname{relu}(Wx)$ and squared loss, the Hessian with respect to $a$ is $\mathbb{E}[hh^\top]$.
+After the rescaling, $h$ becomes $ch$, so this block of the Hessian is multiplied by $c^2$ (and the block for $W$ by $1/c^2$).
+By choosing $c$, the same function can be made to sit at an arbitrarily sharp or flat minimum.
+So "flatness" as measured by the Hessian's eigenvalues is a property of the parameterization, not of the function, and any claim that flat minima generalize better needs a flatness measure that is invariant to such rescalings (for example, one normalized by the weight norms, or one defined through the function's outputs).
