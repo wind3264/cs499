@@ -26,25 +26,35 @@ There are no grades, exams, or deadlines, and none should ever be added.
 
 ## Current state
 
-- Phase: infrastructure is set up; no lessons or labs exist yet.
-  Wait for the owner's go-ahead before writing lessons.
-- All planning decisions are in `course_format.md`.
-- The laptop is configured for unattended overnight runs (no sleep on AC power, lid close does nothing).
+- Phase: building content (owner authorized continuous building on 2026-12-17; keep going until told to stop).
+- Published lessons: 00.01.
+- Not yet verified end to end: completing GitHub sign-in (needs the owner to click "Authorize" on GitHub once); everything up to that redirect works locally and in production.
 
 ## Infrastructure
 
 - GitHub: https://github.com/wind3264/cs499 (public, branch `main`); `gh` is logged in as the owner.
-- Site: Astro + Starlight in `site/`, currently a placeholder home page.
-  Live at https://cs499.vercel.app via Vercel project `akim-a362/cs499` (root directory `site`, framework Astro), connected to the GitHub repo so pushes to `main` deploy.
+- Site: Astro 7 + Starlight 0.43 in `site/`, live at https://cs499.vercel.app via Vercel project `akim-a362/cs499` (root `site`); pushes to `main` deploy automatically.
   The Vercel CLI is logged in; use `npx vercel`.
-- Database: Neon Postgres (free tier, Washington D.C. region), attached to the Vercel project; use `DATABASE_URL`.
+- Database: Neon Postgres attached to the Vercel project (`DATABASE_URL`); `npm run db:migrate` (from `site/`) creates the Better Auth tables and our `progress` table.
   Neon also injected unused `AWS_*` and `NEON_AI_GATEWAY_*` variables; ignore them.
-- Auth: Better Auth with GitHub sign-in (chosen, not yet implemented).
-  One GitHub OAuth app with redirect URIs `https://cs499.vercel.app/api/auth/callback/github` and `http://localhost:4321/api/auth/callback/github`.
-  Env vars (Production and Development): `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, `BETTER_AUTH_SECRET`, `BETTER_AUTH_URL`.
-- Local dev env: `npx vercel env pull site/.env.local --environment=development --yes` (gitignored by `.env*`).
+- Auth: Better Auth with GitHub sign-in (`site/src/lib/auth*.`, `site/src/pages/api/auth/[...all].ts`); progress sync API at `site/src/pages/api/progress.ts`.
+  One GitHub OAuth app with redirect URIs for `https://cs499.vercel.app` and `http://localhost:4321`.
+  Env vars: `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, `BETTER_AUTH_SECRET`, `BETTER_AUTH_URL`, `DATABASE_URL` (declared in `astro.config.mjs` `env.schema`).
+- Local dev env: `npx vercel env pull site/.env.local --environment=development --yes` (gitignored).
   Never print, commit, or paste secret values.
-- Next build steps: KaTeX and the lesson template in the site, the progress UI (localStorage plus sign-in sync), `labs/` uv workspace with the `cs499 start` CLI, `solutions/`, then lessons from Unit 0.
+- Python: `uv` at `~/.local/bin`; root `pyproject.toml` (CPU-only torch), `uv run cs499 list|start|verify`.
+
+## Authoring conventions
+
+- Units are listed in `site/src/data/units.mjs`; a unit appears in the sidebar once `site/src/content/docs/units/<dir>/` exists.
+- Each unit has `index.mdx` (overview, `sidebar.order: 0`, label "Overview"); update its lesson list when publishing a lesson.
+- Lesson: `units/<dir>/<NN>-<slug>.mdx` with `sidebar.label: "UU.LL Title"` and the `lesson:` frontmatter (id, hours, accurateAsOf, subskills 4-10, optional prereqs/steps); schema in `site/src/content.config.ts`.
+  Body sections in order: Why this matters (with buzzword decoder), numbered content sections, Summary, Readings, `## Tutor checkpoint` + `<TutorCheckpoint />`, Problem set, Lab (`<Lab dir=... compute=... hours=... />`), Rabbit holes, External resources (free only).
+- Solutions: `units/<dir>/<NN>-<slug>-solutions.mdx` with `sidebar.hidden: true`.
+- Labs: `labs/<id>-<slug>/` (README.md, conftest.py that adds the lab dir to `sys.path`, skeleton modules with TODOs raising `NotImplementedError`, `tests/`); reference solution files in `solutions/<id>-<slug>/`.
+  `uv run cs499 verify <id>` must print `ok` (tests fail on skeleton, pass on solution).
+- Before publishing: `npm run build` in `site/` with no errors, check pages in a browser (dev server: `npx astro dev --background`), check external links return 200.
+- Astro 7 gotchas: math needs `markdown.processor: unified({...})` from `@astrojs/markdown-remark`; Starlight sidebar groups need `items: [{ autogenerate }]`; in `.astro` components put inline `<code>` on the same line as surrounding text or use `{' '}` to keep spaces.
 
 ## Learner profile (owner)
 
