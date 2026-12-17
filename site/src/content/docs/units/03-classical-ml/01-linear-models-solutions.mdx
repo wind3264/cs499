@@ -1,0 +1,111 @@
+---
+title: 'Solutions: Linear models and GLMs'
+description: Worked solutions to the lesson 03.01 problem set.
+sidebar:
+  hidden: true
+---
+
+Solutions to the [lesson 03.01](/units/03-classical-ml/01-linear-models/) problem set.
+Try each problem seriously before reading its solution; the point is the reasoning, not the answer.
+
+## Problem 1
+
+Symmetry: $H^\top = X\big((X^\top X)^{-1}\big)^\top X^\top = H$, since $X^\top X$ is symmetric.
+Idempotence: $H^2 = X(X^\top X)^{-1}(X^\top X)(X^\top X)^{-1}X^\top = H$.
+Trace, using $\operatorname{tr}(AB) = \operatorname{tr}(BA)$: $\operatorname{tr} H = \operatorname{tr}\big((X^\top X)^{-1}X^\top X\big) = \operatorname{tr} I_d = d$.
+
+For the leverages, $h_{ii} = e_i^\top H e_i = e_i^\top H^\top H e_i = \lVert H e_i \rVert^2 \ge 0$.
+An orthogonal projection never increases length (since $\lVert v \rVert^2 = \lVert Hv \rVert^2 + \lVert (I - H)v \rVert^2$), so $h_{ii} = \lVert H e_i \rVert^2 \le \lVert e_i \rVert^2 = 1$.
+
+## Problem 2
+
+With the SVD $X = U\Sigma V^\top$, $X^\top X = V\Sigma^2 V^\top$, whose singular values are $s_j^2$.
+So $\kappa(X^\top X) = s_1^2 / s_d^2 = \kappa(X)^2$.
+
+For QR, $X = QR$ with $Q^\top Q = I$, so $X^\top X = R^\top R$, and $R$ has the same singular values as $X$ (because $\lVert Rv \rVert = \lVert QRv \rVert = \lVert Xv \rVert$ for every $v$).
+Computing $Q^\top y$ is multiplication by orthonormal columns, which does not amplify errors, and the triangular solve $Rw = Q^\top y$ has condition number $\kappa(R) = \kappa(X)$.
+The square never appears.
+
+## Problem 3
+
+Let $A = X^\top X$, $h = h_{ii} = x_i^\top A^{-1}x_i$.
+Without point $i$, the fit is $\hat w_{-i} = (A - x_i x_i^\top)^{-1}(X^\top y - x_i y_i)$.
+By Sherman-Morrison,
+
+$$
+x_i^\top (A - x_i x_i^\top)^{-1} = x_i^\top A^{-1} + \frac{h\, x_i^\top A^{-1}}{1 - h} = \frac{x_i^\top A^{-1}}{1 - h}.
+$$
+
+So the leave-one-out prediction is $\hat y_{-i}(x_i) = \frac{x_i^\top A^{-1}X^\top y - h y_i}{1 - h} = \frac{\hat y_i - h y_i}{1 - h}$, and
+
+$$
+y_i - \hat y_{-i}(x_i) = \frac{y_i(1 - h) - \hat y_i + h y_i}{1 - h} = \frac{y_i - \hat y_i}{1 - h}.
+$$
+
+## Problem 4
+
+(a) Take the SVD $X = U\Sigma V^\top$ with $V$ square and orthogonal (pad $\Sigma$ with zero singular values if $n < d$).
+Then $X^\top X + \lambda I = V(\Sigma^\top\Sigma + \lambda I)V^\top$ and $X^\top y = V\Sigma^\top U^\top y$, so
+
+$$
+\hat w_\lambda = V(\Sigma^\top\Sigma + \lambda I)^{-1}\Sigma^\top U^\top y = \sum_j v_j \frac{s_j}{s_j^2 + \lambda}\, u_j^\top y.
+$$
+
+(b) With $\tilde X = \begin{bmatrix} X \\ \sqrt{\lambda} I\end{bmatrix}$ and $\tilde y = \begin{bmatrix} y \\ 0\end{bmatrix}$, we get $\tilde X^\top\tilde X = X^\top X + \lambda I$ and $\tilde X^\top\tilde y = X^\top y$, so the least squares normal equations for $(\tilde X, \tilde y)$ are the ridge equations.
+This is also how to solve ridge stably with QR.
+
+(c) Each term $s_j^2/(s_j^2 + \lambda)$ with $s_j > 0$ equals 1 at $\lambda = 0$, is strictly decreasing in $\lambda$ (its derivative is $-s_j^2/(s_j^2 + \lambda)^2$), and tends to 0; terms with $s_j = 0$ are 0.
+So $\operatorname{df}(0)$ is the number of nonzero singular values, the rank, and $\operatorname{df}$ decreases strictly to 0.
+
+## Problem 5
+
+(a) For $w > 0$ the objective is differentiable with derivative $w - z + \lambda$, which vanishes at $w = z - \lambda$; this is positive only if $z > \lambda$.
+Symmetrically, for $w < 0$ the minimizer is $w = z + \lambda$, valid only if $z < -\lambda$.
+Otherwise the minimum is at $w = 0$: the subdifferential at 0 is $-z + \lambda[-1, 1]$, which contains 0 exactly when $\lvert z \rvert \le \lambda$.
+Together, $\hat w = \operatorname{sign}(z)\max(\lvert z \rvert - \lambda, 0) = S_\lambda(z)$.
+
+(b) If $X^\top X = I$, write $y - Xw = (y - XX^\top y) + X(X^\top y - w)$; the two parts are orthogonal (the first is orthogonal to the column space), so
+$\lVert y - Xw \rVert^2 = \lVert y - XX^\top y \rVert^2 + \lVert X^\top y - w \rVert^2$.
+The lasso objective splits into $\sum_j \big[\tfrac12(z_j - w_j)^2 + \lambda\lvert w_j \rvert\big]$ with $z = X^\top y$, plus a constant, and each term is minimized by $S_\lambda(z_j)$.
+
+(c) The objective is convex, so $w = 0$ is optimal if and only if 0 is in its subdifferential there: $0 \in -X^\top y + \lambda\,\partial\lVert 0 \rVert_1$, where $\partial\lVert 0 \rVert_1 = [-1, 1]^d$.
+That holds exactly when $\lvert X_j^\top y \rvert \le \lambda$ for every $j$.
+
+## Problem 6
+
+(a) Per example, $\frac{d}{dz}\big[\log(1 + e^z) - yz\big] = \sigma(z) - y$ and $\frac{d^2}{dz^2} = \sigma(z)(1 - \sigma(z))$.
+By the chain rule with $z_i = w^\top x_i$, the gradient is $\frac1n X^\top(p - y)$ and the Hessian is $\frac1n X^\top D X$.
+For any $v$, $v^\top X^\top D X v = \sum_i D_{ii}(x_i^\top v)^2 \ge 0$, so the Hessian is positive semidefinite and the loss is convex.
+
+(b) Separable means some $w$ has $w^\top x_i > 0$ when $y_i = 1$ and $w^\top x_i < 0$ when $y_i = 0$.
+Each term of the loss at $cw$ is $\log(1 + e^{-c\lvert w^\top x_i \rvert})$, which tends to 0 as $c \to \infty$, so the infimum is 0.
+But every term is strictly positive for every finite $w$, so no $w$ attains it.
+
+(c) With the penalty, the Hessian is at least $\lambda I$, so the loss is strongly convex and has at most one minimizer.
+The loss is at least $\tfrac{\lambda}{2}\lVert w \rVert^2$, so it tends to infinity as $\lVert w \rVert \to \infty$; a continuous function with this property attains its minimum on a large enough closed ball.
+
+## Problem 7
+
+$\operatorname{softmax}(z + c\mathbf{1}) = \operatorname{softmax}(z)$ for any constant $c$, since $e^{c}$ cancels between numerator and denominator.
+Replacing every $w_k$ by $w_k + v$ adds $c = v^\top x$ to every score, so the probabilities and the loss are unchanged.
+
+So the loss is constant along the $d$-dimensional subspace of directions $(v, v, \ldots, v)$: the Hessian has these directions in its null space and is singular, Newton's method is undefined, and the minimizer (if one exists) is not unique.
+Two fixes: set one class's weights to zero ($w_K = 0$, the "reference class" parametrization, which leaves $K - 1$ free vectors), or add an L2 penalty, which selects the representative with $\sum_k w_k = 0$ (the penalty $\sum_k \lVert w_k + v \rVert^2$ is minimized over $v$ at $v = -\tfrac1K\sum_k w_k$).
+
+## Problem 8
+
+(a) The log-likelihood is $\ell(w) = \sum_i \big(\eta_i y_i - A(\eta_i)\big) + \text{const}$ with $\eta_i = w^\top x_i$.
+Differentiating, $\nabla\ell = \sum_i \big(y_i - A'(\eta_i)\big)x_i = X^\top(y - \mu)$, using the exponential-family fact $A'(\eta) = \mathbb{E}[y]$ (lesson 01.03).
+
+(b) $\nabla^2\ell = -\sum_i A''(\eta_i)\,x_i x_i^\top = -X^\top M X$, with $A''(\eta) = \operatorname{Var}(y)$.
+
+(c) Newton's step on $\ell$ is $w_{\text{new}} = w + (X^\top M X)^{-1}X^\top(y - \mu)$.
+Write $w = (X^\top M X)^{-1}X^\top M X w = (X^\top M X)^{-1}X^\top M\eta$, so
+
+$$
+w_{\text{new}} = (X^\top M X)^{-1}X^\top M\big(\eta + M^{-1}(y - \mu)\big) = (X^\top M X)^{-1}X^\top M z,
+$$
+
+the weighted least squares solution with working response $z = \eta + M^{-1}(y - \mu)$ and weights $M$.
+For the Poisson, $A(\eta) = e^\eta$, so $\mu = e^\eta$ and $\operatorname{Var}(y) = \mu$: $z = \eta + (y - \mu)/\mu$ and $M = \operatorname{diag}(\mu)$, exactly the lab's `poisson_irls`.
+For the Bernoulli, $\mu = \sigma(\eta)$ and $M = \operatorname{diag}(\mu(1 - \mu))$, which recovers Newton's method for logistic regression.

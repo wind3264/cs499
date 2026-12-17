@@ -1,0 +1,43 @@
+---
+title: 'Unit 3: Classical Machine Learning'
+description: Linear and generalized linear models, kernel methods and support vector machines, Gaussian processes, trees and gradient boosting, clustering and the EM algorithm, dimensionality reduction and density estimation, and how to evaluate and calibrate a model honestly.
+sidebar:
+  label: Overview
+  order: 0
+---
+
+Every idea in deep learning has a classical ancestor.
+Cross-entropy is logistic regression's loss, weight decay is ridge regression, wide networks behave like kernel machines (lesson 01.10), the EM algorithm's lower bound is the ELBO of variational autoencoders and diffusion models (Unit 18), and calibration and leakage decide whether any model's numbers mean anything.
+Classical models also remain the right tool for a lot of real work: on tabular data, gradient-boosted trees still routinely beat neural networks, and a logistic regression baseline is often what tells you whether a deep model is learning anything at all.
+
+You have already used LightGBM in practice and have the probability, linear algebra, and optimization from Unit 1, so this unit is compressed.
+It moves quickly through material you can derive in a few lines (least squares, decision trees, bagging, k-means) and spends its time on what usually gets skipped:
+- The geometry and statistics behind linear models.
+- The duality and function-space view behind kernels.
+- Gaussian processes as exact Bayesian inference over functions.
+- The second-order math inside XGBoost and LightGBM.
+- EM derived from a lower bound.
+- How t-SNE and UMAP plots mislead.
+- The evaluation mistakes that make published results wrong.
+
+## Lessons
+
+1. **[03.01 Linear models and GLMs](/units/03-classical-ml/01-linear-models/)**: empirical risk minimization, least squares as projection, ridge and lasso, logistic and softmax regression and the cross-entropy loss, and generalized linear models.
+2. **03.02 Kernel methods and support vector machines**: maximum-margin classifiers, the hinge loss, the SVM dual, the kernel trick, reproducing kernel Hilbert spaces, and the representer theorem.
+3. **03.03 Gaussian processes**: Bayesian linear regression, GPs as distributions over functions, exact regression, kernel hyperparameters by marginal likelihood, and the cubic cost.
+4. **03.04 Trees and ensembles**: decision trees and impurity, bagging and random forests, gradient boosting as functional gradient descent, and the internals of XGBoost and LightGBM.
+5. **03.05 Clustering, mixtures, and EM**: k-means and k-means++, Gaussian mixture models, and the EM algorithm derived from the evidence lower bound.
+6. **03.06 Dimensionality reduction and density estimation**: PCA and probabilistic PCA, t-SNE and UMAP and how to read them, kernel density estimation, and anomaly detection.
+7. **03.07 Evaluation and practice**: cross-validation and leakage, classification metrics, calibration, class imbalance, and feature importance from permutations to SHAP.
+
+Lessons without links are not published yet.
+
+## How long it takes
+
+About 45 to 55 hours in total.
+Lessons 03.01, 03.04, and 03.05 will move fast for you; kernels, Gaussian processes, and evaluation are where most of the time goes.
+
+## Main resource
+
+Stanford's CS229 lecture notes are free and cover most of this unit with full derivations.
+For more depth, Hastie, Tibshirani, and Friedman's *The Elements of Statistical Learning* and Bishop's *Pattern Recognition and Machine Learning* are both free from their authors, and each lesson points to the relevant chapters.

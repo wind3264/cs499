@@ -1,0 +1,344 @@
+---
+title: Linear models and GLMs
+description: Empirical risk minimization, least squares as orthogonal projection and how to solve it without losing digits, ridge and lasso regularization, logistic and softmax regression and the cross-entropy loss, Newton's method and separable data, and generalized linear models fit by iteratively reweighted least squares.
+sidebar:
+  label: 03.01 Linear models and GLMs
+lesson:
+  id: '03.01'
+  hours: 6
+  accurateAsOf: '2026-12-17'
+  prereqs:
+    hard: ['01.01', '01.03', '01.07']
+    soft: ['01.09', '01.10']
+  subskills:
+    - Empirical risk minimization and the common loss functions
+    - Least squares as orthogonal projection, the hat matrix, and leverage
+    - Solving least squares stably (QR and SVD versus the normal equations)
+    - Ridge regression, its SVD shrinkage, and effective degrees of freedom
+    - The lasso, soft thresholding, and why the L1 penalty gives sparse solutions
+    - Logistic and softmax regression, cross-entropy, and Newton's method
+    - What happens to logistic regression on separable data
+    - Generalized linear models, canonical links, and IRLS
+---
+
+import TutorCheckpoint from '../../../../components/TutorCheckpoint.astro';
+import Lab from '../../../../components/Lab.astro';
+
+## Why this matters
+
+Linear models are the simplest models that actually work, and almost everything in this course contains one.
+The last layer of every classification network is softmax regression; the cross-entropy loss used to train every language model is logistic regression's loss; weight decay is ridge regression; and a linear probe, the basic tool of interpretability (Unit 19), is a logistic regression on a network's activations.
+Linear models are also where you can see clearly the issues that deep learning hides: how a loss follows from a noise model, why regularization helps, what conditioning does to a solver, and why the optimizer's choice matters when the minimizer is not unique.
+
+You have seen least squares in linear algebra, and lesson 01.03 showed that least squares is maximum likelihood under Gaussian noise and that L2 regularization is a Gaussian prior.
+This lesson builds on that with the numerics, the geometry, and the classification side.
+
+**Buzzword decoder.**
+
+- **Empirical risk minimization (ERM):** choose the parameters that minimize the average loss on the training data.
+- **Design matrix $X$:** the $n \times d$ matrix whose rows are the training inputs (features).
+- **Hat matrix:** the matrix $H$ with $\hat y = H y$ for least squares; its diagonal entries are the **leverages**.
+- **Ridge / lasso:** least squares plus an L2 / L1 penalty on the weights.
+- **Logit:** the log-odds $\log(p / (1 - p))$; logistic regression models the logit as linear in the features.
+- **Cross-entropy:** the negative log-likelihood of the true labels under the predicted probabilities.
+- **GLM (generalized linear model):** a model in which an exponential-family response has a mean related to a linear function of the features through a **link function**.
+- **IRLS:** iteratively reweighted least squares, Newton's method for GLMs written as a sequence of weighted least squares problems.
+
+## 1. Empirical risk minimization
+
+A supervised learning problem gives you training pairs $(x_i, y_i)$, $i = 1, \ldots, n$, drawn from an unknown distribution, and asks for a predictor $f$ with small **risk** $\mathbb{E}[\ell(f(x), y)]$ on new data, for a chosen loss $\ell$.
+Since the distribution is unknown, ERM minimizes the **empirical risk** instead:
+
+$$
+\hat f = \arg\min_{f \in \mathcal{F}} \frac{1}{n}\sum_{i=1}^n \ell\big(f(x_i), y_i\big).
+$$
+
+Lesson 01.10 covered when the empirical risk is a good proxy for the true risk.
+This unit is about the choices that make ERM work in practice: the model class $\mathcal{F}$, the loss $\ell$, the regularizer, and the solver.
+
+In this lesson $\mathcal{F}$ is linear: $f(x) = w^\top x$, where an intercept is handled by including a constant feature 1 in every $x$.
+"Linear" refers to the parameters, not the inputs: you can use any fixed features, such as the powers $1, x, \ldots, x^{15}$ for polynomial regression.
+
+Common losses, with $y$ the target and $z = w^\top x$ the prediction or score:
+
+| Loss | Formula | Used for |
+| --- | --- | --- |
+| Squared | $(y - z)^2$ | Regression; MLE under Gaussian noise |
+| Absolute | $\lvert y - z \rvert$ | Regression robust to outliers; MLE under Laplace noise |
+| Huber | squared for $\lvert y - z \rvert \le \delta$, linear beyond | Robust regression that is still smooth |
+| 0-1 | $\mathbf{1}\{\operatorname{sign}(z) \ne y\}$, $y \in \{\pm 1\}$ | What classification accuracy measures; not optimizable directly |
+| Logistic | $\log(1 + e^{-yz})$, $y \in \{\pm 1\}$ | Logistic regression; a smooth convex upper bound on 0-1 (up to scale) |
+| Hinge | $\max(0, 1 - yz)$, $y \in \{\pm 1\}$ | Support vector machines (lesson 03.02) |
+
+To estimate the risk of the final model honestly, hold out a **test set** that is used once, at the end; choose hyperparameters such as the regularization strength on a separate **validation set** or by cross-validation.
+Lesson 03.07 covers how this goes wrong.
+
+## 2. Least squares
+
+Minimizing $\lVert y - Xw \rVert^2$ and setting the gradient $-2X^\top(y - Xw)$ to zero gives the **normal equations**
+
+$$
+X^\top X\, w = X^\top y,
+$$
+
+with the unique solution $\hat w = (X^\top X)^{-1} X^\top y$ when $X$ has full column rank.
+
+**Geometry.**
+The fitted values $\hat y = X\hat w$ lie in the column space of $X$, and the normal equations say the residual $y - \hat y$ is orthogonal to every column.
+So $\hat y$ is the **orthogonal projection** of $y$ onto the column space, and $H = X(X^\top X)^{-1}X^\top$, the **hat matrix**, is the projection matrix: symmetric, idempotent ($H^2 = H$), with trace equal to its rank $d$ (problem 1).
+Its diagonal entry $h_{ii} \in [0, 1]$ is the **leverage** of point $i$: how much $y_i$ pulls on its own fitted value, since $\partial \hat y_i / \partial y_i = h_{ii}$.
+Points with unusual inputs have high leverage.
+
+Leverage gives a free form of cross-validation.
+The **leave-one-out residual**, the error on point $i$ of the model fitted without point $i$, is
+
+$$
+y_i - \hat y_{-i}(x_i) = \frac{y_i - \hat y_i}{1 - h_{ii}},
+$$
+
+so one fit gives all $n$ leave-one-out errors (problem 3).
+
+**Solving it without losing digits.**
+The normal equations are the obvious solver and a bad one.
+The condition number of $X^\top X$ is the **square** of the condition number of $X$ (problem 2), and lesson 01.09 showed that solving a system loses about $\log_{10}$ of the condition number in digits.
+The stable approach factors $X = QR$, with $Q$ having orthonormal columns and $R$ upper triangular; then the normal equations reduce to $R w = Q^\top y$, which involves only the conditioning of $X$ itself.
+The lab fits polynomials on 200 points in $[0, 1]$ with exactly known coefficients:
+
+| Degree | Condition number of $X$ | Relative error, normal equations | Relative error, QR |
+| --- | --- | --- | --- |
+| 5 | $3.8 \times 10^3$ | $3 \times 10^{-10}$ | $1 \times 10^{-14}$ |
+| 10 | $2.2 \times 10^7$ | $3 \times 10^{-3}$ | $2 \times 10^{-10}$ |
+| 15 | $1.3 \times 10^{11}$ | $1.4$ (no correct digits) | $8 \times 10^{-7}$ |
+| 20 | $8.5 \times 10^{14}$ | $7.3$ | $4 \times 10^{-3}$ |
+
+At degree 15 the normal equations return coefficients with no correct digits, while QR still has six.
+For rank-deficient or nearly rank-deficient problems, use the SVD $X = U \Sigma V^\top$: the pseudoinverse solution $\hat w = V \Sigma^{+} U^\top y$ is the **minimum-norm** least squares solution, the one that gradient descent from zero also converges to (lesson 01.10).
+Library routines such as `np.linalg.lstsq` use the SVD.
+
+## 3. Regularization: ridge and lasso
+
+With many features or few data points, least squares **overfits**: it fits the noise with huge, finely canceling coefficients.
+The fix is to penalize the size of the weights.
+
+**Ridge regression** minimizes $\lVert y - Xw \rVert^2 + \lambda \lVert w \rVert^2$, with the solution
+
+$$
+\hat w_\lambda = (X^\top X + \lambda I)^{-1} X^\top y = V \operatorname{diag}\!\Big(\frac{s_j}{s_j^2 + \lambda}\Big) U^\top y,
+$$
+
+where $s_j$ are the singular values of $X$.
+Compare least squares, which has $1/s_j$ in place of $s_j/(s_j^2 + \lambda)$.
+Ridge **shrinks** the solution along each singular direction by the factor $s_j^2/(s_j^2 + \lambda)$: directions with large singular values (well determined by the data) are nearly untouched, and directions with small singular values (where least squares amplifies noise by $1/s_j$) are suppressed.
+The matrix $X^\top X + \lambda I$ always has condition number at most $(s_1^2 + \lambda)/\lambda$, so ridge also fixes the numerics.
+
+The **effective degrees of freedom** $\operatorname{df}(\lambda) = \operatorname{tr}(H_\lambda) = \sum_j s_j^2/(s_j^2 + \lambda)$ measures model complexity on a continuous scale: it is $d$ at $\lambda = 0$ and falls toward 0 as $\lambda \to \infty$.
+In the lab, a degree-15 polynomial is fit to 30 noisy samples of $\sin(2\pi x)$, and the error is measured against the true function on a fine grid:
+
+| $\lambda$ | 0 | $10^{-6}$ | $10^{-4}$ | $10^{-2}$ | $10^{-1}$ | 1 | 10 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Effective degrees of freedom | 16 | 11.4 | 9.2 | 6.8 | 5.3 | 3.6 | 1.8 |
+| Training error (RMSE) | 0.23 | 0.26 | 0.27 | 0.27 | 0.29 | 0.39 | 0.57 |
+| Test error (RMSE) | 33.1 | 1.27 | 0.69 | 0.24 | 0.15 | 0.29 | 0.52 |
+
+Unregularized, the polynomial has the smallest training error and a test error of 33: it shoots off between the training points.
+A little ridge brings the test error down by a factor of 200; too much underfits.
+Note that the penalty treats all coefficients alike, so in practice you **standardize** the features (zero mean, unit variance) first, and do not penalize the intercept.
+
+**The lasso** (Tibshirani, 1996) uses an L1 penalty: minimize $\tfrac12\lVert y - Xw \rVert^2 + \lambda \lVert w \rVert_1$.
+The L1 penalty produces exact zeros, so the lasso also **selects features**.
+The cleanest way to see why is one dimension.
+Minimizing $\tfrac12(z - w)^2 + \lambda\lvert w \rvert$ over $w$ gives the **soft-thresholding** operator
+
+$$
+\hat w = S_\lambda(z) = \operatorname{sign}(z)\max(\lvert z \rvert - \lambda, 0),
+$$
+
+which is exactly zero whenever $\lvert z \rvert \le \lambda$ (problem 5).
+The L2 penalty instead gives $z / (1 + 2\lambda)$, which shrinks but never reaches zero.
+Geometrically, the L1 ball is a diamond whose corners lie on the axes, and the loss contours usually first touch it at a corner.
+
+The lasso has no closed form, but **coordinate descent** solves it efficiently: cycle through the coordinates, and minimize exactly over each in turn, which is a one-dimensional soft-thresholding problem.
+For coordinate $j$, with residual $r = y - Xw$,
+
+$$
+w_j \leftarrow \frac{S_\lambda\big(X_j^\top r + \lVert X_j \rVert^2 w_j\big)}{\lVert X_j \rVert^2}.
+$$
+
+The solution is $w = 0$ exactly when $\lambda \ge \lambda_{\max} = \max_j \lvert X_j^\top y \rvert$, which gives the natural top of a regularization path.
+Optimality is checked with subgradients: at the solution, $X_j^\top(y - Xw) = \lambda \operatorname{sign}(w_j)$ for nonzero $w_j$ and $\lvert X_j^\top(y - Xw) \rvert \le \lambda$ for zero $w_j$.
+
+The lab's test is a sparse problem with more features than data points: $n = 100$, $d = 200$, and only 10 nonzero true coefficients.
+Least squares is not even determined here.
+
+| $\lambda / \lambda_{\max}$ | 0.5 | 0.2 | 0.1 | 0.05 | 0.02 | 0.01 | 0.001 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Nonzero coefficients | 7 | 10 | 10 | 11 | 21 | 43 | 93 |
+| True features found (of 10) | 7 | 10 | 10 | 10 | 10 | 10 | 10 |
+| Prediction error (RMSE) | 5.14 | 2.26 | 1.14 | 0.58 | 0.33 | 0.33 | 0.57 |
+
+At its best, the lasso's prediction error was 0.33; the best ridge was 4.37, barely better than the minimum-norm least squares solution (4.38) or predicting zero (6.66).
+When the truth is sparse, the L1 penalty is the right prior; when it is dense with many small effects, ridge wins.
+The **elastic net** (Zou and Hastie, 2005) adds both penalties and behaves better than the lasso when features are strongly correlated.
+
+## 4. Logistic and softmax regression
+
+For binary labels $y \in \{0, 1\}$, **logistic regression** models
+
+$$
+P(y = 1 \mid x) = \sigma(w^\top x), \qquad \sigma(z) = \frac{1}{1 + e^{-z}},
+$$
+
+so the score $z = w^\top x$ is the log-odds.
+The negative log-likelihood of the data is the **binary cross-entropy**:
+
+$$
+\mathcal{L}(w) = -\frac{1}{n}\sum_i \big[y_i \log p_i + (1 - y_i)\log(1 - p_i)\big] = \frac{1}{n}\sum_i \big[\log(1 + e^{z_i}) - y_i z_i\big],
+$$
+
+with $p_i = \sigma(z_i)$.
+Compute it in the second form with a stable $\log(1 + e^z)$ (`np.logaddexp(0, z)`), since $\log \sigma(z)$ evaluated naively returns $-\infty$ for $z = -1000$.
+Since $\sigma'(z) = \sigma(z)(1 - \sigma(z))$, the gradient and Hessian are
+
+$$
+\nabla \mathcal{L} = \frac{1}{n}X^\top(p - y), \qquad \nabla^2 \mathcal{L} = \frac{1}{n}X^\top D X, \quad D = \operatorname{diag}\big(p_i(1 - p_i)\big).
+$$
+
+The gradient has the same "prediction minus target, times input" form as least squares, and the Hessian is positive semidefinite, so the loss is convex and every local minimum is global (problem 6).
+
+**Newton's method.**
+There is no closed form, but Newton's method, $w \leftarrow w - (\nabla^2\mathcal{L})^{-1}\nabla\mathcal{L}$, converges quadratically near the optimum.
+Each Newton step is a weighted least squares problem with weights $D$, which is why it is called **iteratively reweighted least squares**.
+Newton's method is also **affine invariant**: rescaling a feature changes nothing about its iterates, while gradient descent slows down by the square of the scale imbalance.
+In the lab, with five features rescaled by factors from 0.1 to 10 (so $X^\top X / n$ has condition number about $10^4$), Newton converged to machine precision in 7 iterations.
+Gradient descent with a learning rate near the largest stable one was still $1.5 \times 10^{-2}$ above the optimal loss after 2,000 steps and $8 \times 10^{-4}$ after 20,000.
+Newton's cost is $O(nd^2 + d^3)$ per step, fine for thousands of features and impossible for millions, which is why large models use first-order methods and preconditioners such as Adam (lesson 01.08) instead.
+
+**Separable data.**
+If a hyperplane separates the two classes perfectly, the loss has **no minimizer**: scaling a separating $w$ up drives every $\sigma(w^\top x_i)$ toward the correct label and the loss toward 0.
+Gradient descent then runs forever with a growing weight norm.
+In the lab's separable dataset, $\lVert w \rVert$ was 5.3, 12.6, 30.2, and 71.3 after $10^2$, $10^3$, $10^4$, and $10^5$ steps.
+But its **direction** settled quickly (to $(0.71, 0.71)$ for the two features).
+Soudry et al. (2018) proved that it converges in direction to the maximum-margin separator, the solution of the hard-margin SVM of lesson 03.02, with the norm growing like $\log t$ (eventually).
+This implicit bias is the classic example for lesson 01.10's point that the optimizer chooses among solutions.
+Any $\lambda > 0$ in an L2 penalty restores a finite, unique minimizer.
+
+**Softmax regression.**
+For $K$ classes, give each class a weight vector $w_k$ (the columns of a $d \times K$ matrix $W$), and set
+
+$$
+P(y = k \mid x) = \frac{e^{w_k^\top x}}{\sum_{j} e^{w_j^\top x}} = \operatorname{softmax}(W^\top x)_k.
+$$
+
+The negative log-likelihood is the **cross-entropy** $-\log \operatorname{softmax}(z)_y = -z_y + \log\sum_j e^{z_j}$, and its gradient with respect to the scores is $\operatorname{softmax}(z) - \text{onehot}(y)$, again prediction minus target.
+Compute $\log\sum_j e^{z_j}$ by subtracting $\max_j z_j$ first (the log-sum-exp trick of lesson 01.09).
+Adding the same vector to every $w_k$ leaves all probabilities unchanged, so the parameters are not identifiable without regularization or fixing one class (problem 7); with $K = 2$ and $w_0 = 0$, softmax regression is exactly logistic regression.
+The output layer of a language model is softmax regression on the final hidden state, with one class per vocabulary token.
+
+## 5. Generalized linear models
+
+Linear regression, logistic regression, and softmax regression are instances of one template (Nelder and Wedderburn, 1972).
+A **generalized linear model** has three parts:
+
+- A response distribution from an exponential family (lesson 01.03): Gaussian for real values, Bernoulli for binary labels, Poisson for counts, and so on.
+- A linear predictor $\eta = w^\top x$.
+- A **link function** $g$ connecting the mean to it: $g(\mathbb{E}[y \mid x]) = \eta$.
+
+The **canonical link** is the one that makes $\eta$ the natural parameter of the exponential family: the identity for the Gaussian, the logit for the Bernoulli, and the log for the Poisson.
+With the canonical link, the gradient of the log-likelihood is always $X^\top(y - \mu)$, where $\mu$ is the vector of predicted means, and Newton's method takes the IRLS form (problem 8):
+
+$$
+z = \eta + M^{-1}(y - \mu), \qquad w \leftarrow (X^\top M X)^{-1} X^\top M z,
+$$
+
+with working response $z$ and weights $M = \operatorname{diag}(\operatorname{Var}(y_i))$ (for the Poisson, $z = \eta + (y - \mu)/\mu$ and $M = \operatorname{diag}(\mu)$).
+
+**Example: counts.**
+Event counts such as clicks, arrivals, or mutations are nonnegative integers whose variance grows with the mean.
+**Poisson regression** models $y \sim \text{Poisson}(e^{w^\top x})$, so each feature acts multiplicatively on the rate.
+In the lab, with true coefficients $(1.0, 0.5, -0.3, 0.8)$ and 2,000 points, IRLS converged in 10 iterations to $(0.98, 0.52, -0.31, 0.83)$.
+The common shortcut of running least squares on $\log(1 + y)$ gave $(1.23, 0.39, -0.23, 0.64)$, biased toward zero in every coefficient, because $\mathbb{E}[\log(1 + y)] \ne \log \mathbb{E}[y]$.
+Use the model that matches the noise.
+
+## Summary
+
+- ERM picks parameters by minimizing average training loss; the loss should come from a noise model (squared for Gaussian, cross-entropy for categorical, Poisson deviance for counts).
+- Least squares projects $y$ orthogonally onto the column space of $X$; leverages are the hat matrix's diagonal and give all leave-one-out residuals from one fit. Solve with QR or the SVD, never the normal equations, which square the condition number.
+- Ridge shrinks each singular direction by $s^2/(s^2 + \lambda)$ and measures complexity by $\operatorname{df}(\lambda)$; the lasso soft-thresholds, produces exact zeros, and recovers sparse signals that ridge cannot. Standardize features first.
+- Logistic and softmax regression minimize convex cross-entropy losses whose gradients are $X^\top(\text{prediction} - \text{target})$. Newton's method (IRLS) is affine invariant and converges in a handful of steps. On separable data, gradient descent diverges in norm and converges in direction to the max-margin separator.
+- GLMs combine an exponential-family response, a linear predictor, and a link; with the canonical link, every GLM is fit by the same IRLS loop.
+
+## Readings
+
+- **Required:** [Stanford CS229 lecture notes](https://cs229.stanford.edu/main_notes.pdf), chapters 1 to 3 (linear regression, classification and logistic regression, generalized linear models; about 2 hours): the derivations in a compact, careful form.
+- **Required:** Hastie, Tibshirani, and Friedman, [*The Elements of Statistical Learning*](https://hastie.su.domains/ElemStatLearn/) (free PDF), sections 3.2 and 3.4 (about 2 hours): least squares geometry, ridge through the SVD and degrees of freedom, and the lasso.
+- **Optional:** Boyd and Vandenberghe, [*Introduction to Applied Linear Algebra*](https://web.stanford.edu/~boyd/vmls/) (free PDF), chapters 12 to 15: least squares from the numerical-linear-algebra side, including QR.
+- **Optional:** Hastie, Tibshirani, and Wainwright, [*Statistical Learning with Sparsity*](https://hastie.su.domains/StatLearnSparsity/) (free PDF), chapters 2 and 5: the lasso, coordinate descent, and optimality conditions in depth.
+
+## Tutor checkpoint
+
+<TutorCheckpoint />
+
+## Problem set
+
+Write your answers in `workspace/problems/03.01.md`.
+[Solutions](/units/03-classical-ml/01-linear-models-solutions/) are on a separate page.
+
+**Problem 1 (the hat matrix).**
+Assume $X$ ($n \times d$) has full column rank. Show that $H = X(X^\top X)^{-1}X^\top$ is symmetric and idempotent, that $\operatorname{tr} H = d$, and that $0 \le h_{ii} \le 1$.
+
+**Problem 2 (conditioning).**
+Show that the condition number (ratio of largest to smallest singular value) of $X^\top X$ is the square of that of $X$, and that solving $Rw = Q^\top y$ from a QR factorization involves only the condition number of $X$.
+
+**Problem 3 (leave-one-out for free).**
+Using the Sherman-Morrison formula $(A - uu^\top)^{-1} = A^{-1} + \frac{A^{-1}uu^\top A^{-1}}{1 - u^\top A^{-1}u}$, prove the leave-one-out formula $y_i - \hat y_{-i}(x_i) = (y_i - \hat y_i)/(1 - h_{ii})$.
+
+**Problem 4 (ridge).**
+(a) Derive the SVD form of the ridge solution.
+(b) Show that ridge regression is ordinary least squares on augmented data: append the $d$ rows of $\sqrt{\lambda} I$ to $X$ and $d$ zeros to $y$.
+(c) Show that $\operatorname{df}(\lambda)$ decreases strictly from $\operatorname{rank}(X)$ toward 0.
+
+**Problem 5 (soft thresholding).**
+(a) Solve $\min_w \tfrac12(z - w)^2 + \lambda\lvert w \rvert$ by cases on the sign of $w$, and obtain $S_\lambda(z)$.
+(b) If the columns of $X$ are orthonormal, show that the lasso solution is $S_\lambda(X^\top y)$ coordinatewise.
+(c) Show that $w = 0$ solves the lasso if and only if $\lambda \ge \max_j \lvert X_j^\top y \rvert$.
+
+**Problem 6 (logistic regression).**
+(a) Derive the gradient and Hessian of the binary cross-entropy and show the loss is convex.
+(b) Show that if the data are linearly separable, the loss has no minimizer, and its infimum is 0.
+(c) With an L2 penalty $\tfrac{\lambda}{2}\lVert w \rVert^2$, $\lambda > 0$, show the minimizer exists and is unique.
+
+**Problem 7 (softmax redundancy).**
+Show that replacing every $w_k$ by $w_k + v$ leaves the softmax probabilities unchanged. What does this imply about the Hessian of the unregularized loss? Give two ways to remove the redundancy.
+
+**Problem 8 (GLMs and IRLS).**
+For an exponential family $p(y \mid \eta) = h(y)\exp(\eta y - A(\eta))$ with the canonical link $\eta = w^\top x$:
+(a) Show that the gradient of the log-likelihood is $X^\top(y - \mu)$, where $\mu_i = A'(\eta_i)$.
+(b) Show that the Hessian is $-X^\top M X$ with $M = \operatorname{diag}(A''(\eta_i)) = \operatorname{diag}(\operatorname{Var}(y_i))$.
+(c) Show that a Newton step can be written as the weighted least squares problem with working response $z = \eta + M^{-1}(y - \mu)$, and specialize to the Poisson.
+
+## Lab
+
+<Lab dir="03.01-linear" compute="Laptop CPU" hours={3} />
+
+You will compare normal equations with QR, compute leverages and leave-one-out residuals, write ridge through the SVD and the lasso by coordinate descent, fit logistic regression by gradient descent and Newton's method on badly scaled and on separable data, write a stable softmax cross-entropy, and fit a Poisson GLM by IRLS.
+
+## Rabbit holes
+
+- **Least angle regression and the lasso path.**
+  The lasso solution is piecewise linear in $\lambda$, and LARS (Efron et al., 2004) computes the entire path for about the cost of one least squares fit.
+- **Robust regression.**
+  M-estimators with Huber or Tukey losses, and RANSAC from computer vision, fit lines that ignore gross outliers.
+- **Compressed sensing.**
+  Candès, Romberg, Tao, and Donoho showed that L1 minimization recovers sparse signals exactly from far fewer random measurements than unknowns, which is why the lasso table above worked with $n < d$.
+- **Generalized additive models.**
+  Replace $w^\top x$ by $\sum_j f_j(x_j)$ with smooth learned functions, keeping interpretability while capturing nonlinear effects; the modern "explainable boosting machine" is a GAM fit with boosted trees.
+
+## External resources
+
+All free:
+
+- [Stanford CS229 (Autumn 2018), lectures 2 to 4](https://www.youtube.com/playlist?list=PLoROMvodv4rMiGQp3WXShtMGgzqpfVfbU): Andrew Ng's lectures on linear regression, logistic regression, Newton's method, and GLMs.
+- [Terence Parr, "A visual explanation for regularization of linear models"](https://explained.ai/regularization/): pictures of why the L1 penalty produces zeros and the L2 penalty does not.
+- [MLU-Explain, "Logistic Regression"](https://mlu-explain.github.io/logistic-regression/): an interactive visual walk through the sigmoid, the log-odds, and the cross-entropy loss.
+- [James, Witten, Hastie, Tibshirani, and Taylor, *An Introduction to Statistical Learning*](https://www.statlearning.com/): a gentler free textbook covering the same models, with labs in Python.
+- [Boyd and Vandenberghe, *Introduction to Applied Linear Algebra*](https://web.stanford.edu/~boyd/vmls/): least squares and its applications from the ground up.
