@@ -25,8 +25,9 @@ const secret = () => envField.string({ context: 'server', access: 'secret' });
 export default defineConfig({
 	site: 'https://cs499.vercel.app',
 	adapter: vercel(),
-	// The progress page became the dashboard.
-	redirects: { '/start/progress/': '/dashboard/' },
+	// The progress page became the dashboard. This rule covers /start/progress;
+	// public/start/progress/index.html covers the trailing-slash form, which the rule does not match on Vercel.
+	redirects: { '/start/progress': '/dashboard/' },
 	markdown: {
 		processor: unified({ remarkPlugins: [remarkMath], rehypePlugins: [rehypeKatex] }),
 	},
