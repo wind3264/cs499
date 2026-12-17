@@ -31,7 +31,7 @@ In industry, the same mistakes ship models that look great offline and fail in p
 
 This lesson collects the practical knowledge that turns a fitted model into a trustworthy one: how to validate honestly, which metric to report, whether the model's probabilities mean what they say, and which features it relies on.
 Everything here carries over to deep learning unchanged.
-Calibration in particular returns in Unit 6, where language models' token probabilities are used as confidence estimates, and evaluation design is a theme of every later unit.
+Calibration in particular returns in Unit 15, where language models and LLM judges must report how confident they are, and evaluation design is a theme of every later unit.
 
 **Buzzword decoder.**
 
@@ -306,7 +306,7 @@ You will build validation splits and reproduce the feature-selection leak, imple
 - **Conformal prediction.**
   Turns any model into one that outputs prediction sets with guaranteed coverage, using only a held-out calibration set and an exchangeability assumption.
 - **Multiclass calibration.**
-  Top-label, class-wise, and full multiclass calibration are different properties; Unit 6 revisits them for language models.
+  Top-label, class-wise, and full multiclass calibration are different properties, and the distinction matters for language models, whose outputs are distributions over many thousands of tokens.
 - **Causal versus predictive importance.**
   Feature attributions describe a model; whether intervening on a feature changes the outcome is a causal question that needs causal assumptions.
 
