@@ -1,0 +1,328 @@
+---
+title: Kernel methods and support vector machines
+description: Maximum-margin classification, the soft margin and the hinge loss, the SVM dual and support vectors, SMO, the kernel trick and which functions are valid kernels, reproducing kernel Hilbert spaces and the representer theorem, kernel ridge regression, and scaling kernels with Pegasos and random Fourier features.
+sidebar:
+  label: 03.02 Kernel methods and SVMs
+lesson:
+  id: '03.02'
+  hours: 7
+  accurateAsOf: '2026-12-17'
+  prereqs:
+    hard: ['03.01', '01.07']
+    soft: ['01.10']
+  subskills:
+    - The geometric margin and the hard-margin SVM problem
+    - The soft margin, slack variables, and the hinge loss as regularized ERM
+    - Deriving the SVM dual and reading support vectors from complementary slackness
+    - How SMO solves the dual two coordinates at a time
+    - The kernel trick, explicit feature maps, and which functions are valid kernels
+    - Reproducing kernel Hilbert spaces and the representer theorem
+    - Kernel ridge regression and the cost of exact kernel methods
+    - Scaling up with stochastic primal solvers and random Fourier features
+---
+
+import TutorCheckpoint from '../../../../components/TutorCheckpoint.astro';
+import Lab from '../../../../components/Lab.astro';
+
+## Why this matters
+
+From the mid-1990s until about 2012, support vector machines with kernels were the default answer to "what classifier should I use", and they still are for small datasets with a good notion of similarity.
+More importantly for this course, kernels are the cleanest setting in which to understand ideas that run through deep learning:
+
+- A model that is nonlinear in its inputs but linear in some feature space.
+- A learning problem whose solution is a weighted sum over training points.
+- Duality as a computational tool.
+- The question of how a model's capacity is controlled by a norm rather than a parameter count.
+
+Lesson 01.10 showed that very wide networks trained by gradient descent behave like kernel machines (the neural tangent kernel).
+Linear attention (Unit 5) replaces the softmax similarity with a kernel feature map.
+And random features, the trick that makes kernels scale, reappear in transformer approximations and in the theory of overparameterized networks.
+
+**Buzzword decoder.**
+
+- **Margin:** the distance from the decision boundary to the nearest training point.
+- **Hinge loss:** $\max(0, 1 - y f(x))$, zero for points classified correctly with room to spare.
+- **Slack variable:** how far a point is allowed to violate the margin in the soft-margin SVM.
+- **Support vectors:** the training points with nonzero dual weight; the classifier depends only on them.
+- **Kernel:** a function $k(x, z) = \langle \phi(x), \phi(z) \rangle$ that computes an inner product in some feature space without computing $\phi$.
+- **Gram matrix:** the matrix $K_{ij} = k(x_i, x_j)$ of all pairwise kernel values on the training set.
+- **RKHS (reproducing kernel Hilbert space):** the space of functions a kernel defines, with a norm that measures their complexity.
+- **Representer theorem:** the solution of a regularized learning problem in an RKHS is a combination of kernel functions centered at the training points.
+
+## 1. The maximum-margin classifier
+
+Take labels $y_i \in \{-1, +1\}$ and a linear classifier $\operatorname{sign}(w^\top x + b)$.
+If the data are linearly separable, infinitely many hyperplanes separate them.
+The support vector machine (Boser, Guyon, and Vapnik, 1992; Cortes and Vapnik, 1995) picks the one that is **farthest from the nearest point**.
+
+The distance from a point $x_i$ to the hyperplane $w^\top x + b = 0$ is $\lvert w^\top x_i + b \rvert / \lVert w \rVert$ (problem 1), so the **geometric margin** of a correctly classified point is $y_i(w^\top x_i + b)/\lVert w \rVert$.
+Rescaling $(w, b)$ by a positive constant does not change the hyperplane, so we can fix the scale by requiring $y_i(w^\top x_i + b) \ge 1$ for all $i$, with equality for the closest points.
+Then the margin is $1/\lVert w \rVert$, and maximizing it is the **hard-margin SVM**:
+
+$$
+\min_{w, b}\ \tfrac12 \lVert w \rVert^2 \quad \text{subject to} \quad y_i(w^\top x_i + b) \ge 1 \text{ for all } i.
+$$
+
+This is a convex quadratic program with a unique solution.
+The band between the two hyperplanes $w^\top x + b = \pm 1$ has width $2/\lVert w \rVert$.
+
+Why should a large margin help?
+Lesson 01.10 showed that the Rademacher complexity of linear functions with $\lVert w \rVert \le B$ on inputs with $\lVert x \rVert \le R$ is at most $BR/\sqrt{n}$, **independent of the dimension**.
+A large margin means you can classify the data with a small $\lVert w \rVert$, so margin bounds the generalization gap even in very high-dimensional, or infinite-dimensional, feature spaces.
+That is what makes the kernel trick of section 4 safe.
+
+## 2. The soft margin and the hinge loss
+
+Real data overlap, so the hard-margin problem is usually infeasible.
+The **soft-margin SVM** lets point $i$ violate the margin by a slack $\xi_i \ge 0$, at a cost:
+
+$$
+\min_{w, b, \xi}\ \tfrac12 \lVert w \rVert^2 + C\sum_i \xi_i \quad \text{subject to} \quad y_i(w^\top x_i + b) \ge 1 - \xi_i,\ \ \xi_i \ge 0.
+$$
+
+At the optimum each slack is as small as allowed, $\xi_i = \max(0, 1 - y_i f(x_i))$ with $f(x) = w^\top x + b$, so the soft-margin SVM is exactly regularized ERM with the **hinge loss** (problem 3):
+
+$$
+\min_{w, b}\ \sum_i \max\big(0, 1 - y_i f(x_i)\big) + \frac{1}{2C}\lVert w \rVert^2.
+$$
+
+Compare logistic regression from lesson 03.01, whose loss $\log(1 + e^{-yf})$ is a smoothed hinge.
+The hinge loss is **exactly zero** for points beyond the margin, so those points have no influence on the solution at all; this sparsity is what the dual makes visible.
+
+The constant $C$ trades margin width against violations.
+On the lab's two overlapping Gaussian clouds (200 points), a linear SVM gave:
+
+| $C$ | 0.01 | 0.1 | 1 | 10 | 100 |
+| --- | --- | --- | --- | --- | --- |
+| Margin width $2/\lVert w \rVert$ | 2.94 | 1.60 | 1.12 | 1.03 | 1.03 |
+| Support vectors | 102 | 54 | 39 | 36 | 36 |
+| Training accuracy | 0.935 | 0.935 | 0.940 | 0.945 | 0.945 |
+| SMO iterations | 53 | 40 | 185 | 1,487 | 15,066 |
+
+Small $C$ buys a wide margin with many points inside it; large $C$ narrows the margin to reduce violations.
+Like $\lambda$ in ridge regression, $C$ is chosen by validation.
+
+## 3. The dual and support vectors
+
+Applying the Lagrangian machinery of lesson 01.07 to the soft-margin problem (problem 2), with multipliers $\alpha_i \ge 0$ for the margin constraints, gives three facts.
+First, at the optimum,
+
+$$
+w = \sum_i \alpha_i y_i x_i,
+$$
+
+so the weight vector is a combination of training points.
+Second, the multipliers solve the **dual problem**
+
+$$
+\max_{\alpha}\ \sum_i \alpha_i - \frac12 \sum_{i, j}\alpha_i \alpha_j y_i y_j\, x_i^\top x_j \quad \text{subject to} \quad 0 \le \alpha_i \le C,\ \ \sum_i \alpha_i y_i = 0.
+$$
+
+Third, complementary slackness sorts the training points into three groups:
+
+- $\alpha_i = 0$: the point is outside the margin, $y_i f(x_i) \ge 1$, and does not affect $w$.
+- $0 < \alpha_i < C$: the point lies exactly on the margin, $y_i f(x_i) = 1$. These **free support vectors** determine $b$.
+- $\alpha_i = C$: the point is inside the margin or misclassified, $y_i f(x_i) \le 1$.
+
+The points with $\alpha_i > 0$ are the **support vectors**, and the classifier $f(x) = \sum_i \alpha_i y_i x_i^\top x + b$ depends only on them.
+On a well-separated version of the lab data, the hard-margin SVM ($C = 10^6$) had just 3 support vectors out of 100 points; you could delete the other 97 and get the same classifier.
+Strong duality holds (the problem is convex and strictly feasible), and the lab checks it: the primal and dual objectives agreed to within $3 \times 10^{-5}$ relative error in every run above.
+
+**Solving the dual: SMO.**
+The dual is a quadratic program with $n$ variables, box constraints, and one equality constraint.
+General QP solvers need the whole $n \times n$ matrix and cubic time.
+**Sequential minimal optimization** (Platt, 1998) instead changes **two** variables at a time, the fewest that can move while keeping $\sum_i \alpha_i y_i = 0$, and each two-variable subproblem has a closed-form solution: a one-dimensional quadratic, clipped to the box.
+The lab uses the **maximal violating pair** rule (Keerthi et al., 2001), which early versions of LIBSVM used: pick the pair that most violates the optimality conditions, and stop when the largest violation is below a tolerance.
+Each step costs $O(n)$ to update the gradient.
+The table above shows the catch: as $C$ grows, more multipliers stay away from their bounds, and the iteration count grows from dozens to 15,000.
+
+## 4. The kernel trick
+
+The dual and the classifier touch the data only through inner products $x_i^\top x_j$.
+So if you map the inputs through a feature map $\phi$, you only ever need $\phi(x_i)^\top \phi(x_j)$.
+A **kernel** computes this directly: $k(x, z) = \phi(x)^\top \phi(z)$.
+Replace every inner product by $k$, and the SVM becomes a linear classifier in feature space, nonlinear in input space, at no extra cost in the number of variables.
+
+**Example.**
+For $x, z \in \mathbb{R}^d$, the polynomial kernel $k(x, z) = (x^\top z + 1)^2$ expands to
+
+$$
+(x^\top z + 1)^2 = 1 + \sum_i 2 x_i z_i + \sum_i x_i^2 z_i^2 + \sum_{i < j} 2 x_i x_j z_i z_j,
+$$
+
+so it equals $\phi(x)^\top \phi(z)$ with $\phi(x) = (1, \sqrt2 x_i, x_i^2, \sqrt2 x_i x_j)$, a feature vector of length $1 + 2d + d(d - 1)/2$.
+The lab builds this map and checks that it reproduces the kernel.
+Computing the kernel costs $O(d)$, while the feature space has $O(d^2)$ dimensions, and for degree $p$ it has $\binom{d + p}{p}$ dimensions (problem 5).
+The **RBF (Gaussian) kernel** $k(x, z) = \exp(-\gamma\lVert x - z \rVert^2)$ corresponds to an **infinite-dimensional** feature space, and it is the usual default.
+
+**Which functions are kernels?**
+A symmetric function $k$ is a valid kernel, meaning some feature map $\phi$ exists, if and only if every Gram matrix it produces is positive semidefinite (Mercer's theorem, in its finite form).
+Valid kernels can be built from simpler ones: sums, products, positive multiples, $f(x) k(x, z) f(z)$ for any function $f$, and $\exp(k)$ are all valid (problem 4).
+Not every plausible similarity qualifies: the "sigmoid kernel" $\tanh(x^\top z - 1)$ is not positive semidefinite in general, and on 200 random points in the lab its Gram matrix had an eigenvalue of $-107$.
+With an indefinite "kernel", the SVM dual is no longer convex.
+
+**Kernel SVMs in practice.**
+On the two-moons dataset (300 training points, 2,000 test points), a linear SVM reaches 87% test accuracy, since no line separates the moons.
+With the RBF kernel, test accuracy depends on the width $\gamma$ and on $C$:
+
+| | $C = 0.1$ | $C = 1$ | $C = 10$ | $C = 100$ |
+| --- | --- | --- | --- | --- |
+| $\gamma = 0.1$ | 0.837 | 0.875 | 0.894 | 0.924 |
+| $\gamma = 1$ | 0.910 | 0.951 | 0.965 | **0.969** |
+| $\gamma = 10$ | 0.961 | 0.964 | 0.952 | 0.938 |
+| $\gamma = 100$ | 0.501 | 0.945 | 0.941 | 0.941 |
+
+A small $\gamma$ makes the kernel wide and the boundary nearly linear, so the model underfits.
+A huge $\gamma$ makes every point its own island: at $\gamma = 100$ and $C = 10$, the SVM fit the training set perfectly with 244 of its 300 points as support vectors.
+(At $\gamma = 100$ and $C = 0.1$, the multipliers cannot grow large enough to fit anything, and the classifier predicts one class.)
+Many support vectors is a symptom of overfitting, and it also makes prediction slow.
+
+## 5. RKHS and the representer theorem
+
+A kernel defines a space of functions.
+Start with finite combinations $f(\cdot) = \sum_i a_i\, k(x_i, \cdot)$, define the inner product $\langle k(x, \cdot), k(z, \cdot) \rangle = k(x, z)$, and complete the space.
+The result is the **reproducing kernel Hilbert space** $\mathcal{H}_k$, named for the **reproducing property**: evaluating a function is an inner product,
+
+$$
+f(x) = \langle f, k(x, \cdot) \rangle_{\mathcal{H}}.
+$$
+
+For $f = \sum_i a_i k(x_i, \cdot)$, the norm is $\lVert f \rVert_{\mathcal{H}}^2 = \sum_{i, j} a_i a_j k(x_i, x_j) = a^\top K a$.
+This norm measures smoothness: for the RBF kernel, functions with small RKHS norm cannot change quickly relative to the kernel width.
+The SVM's $\lVert w \rVert^2$ is exactly the RKHS norm of its decision function.
+
+**The representer theorem** (Kimeldorf and Wahba, 1971; Schölkopf, Herbrich, and Smola, 2001) says that for any loss $L$ and any strictly increasing $g$, every minimizer of
+
+$$
+\sum_i L\big(y_i, f(x_i)\big) + g\big(\lVert f \rVert_{\mathcal{H}}\big)
+$$
+
+over the whole, possibly infinite-dimensional, space $\mathcal{H}$ has the form $f = \sum_i \alpha_i k(x_i, \cdot)$.
+The proof is two lines (problem 6): split any $f$ into its projection onto the span of the $k(x_i, \cdot)$ and an orthogonal remainder; the remainder does not change any $f(x_i)$, by the reproducing property, but it increases the norm.
+So an infinite-dimensional problem reduces to $n$ coefficients.
+
+**Kernel ridge regression** is the simplest instance: squared loss plus $\lambda\lVert f \rVert^2$.
+Plugging in $f = \sum_i \alpha_i k(x_i, \cdot)$ and setting the gradient to zero gives
+
+$$
+\alpha = (K + \lambda I)^{-1} y, \qquad \hat f(x) = \sum_i \alpha_i k(x_i, x).
+$$
+
+The lab checks that, with the degree-2 polynomial kernel, this gives exactly the predictions of ridge regression on the explicit features (problem 7 proves it with the "push-through" identity).
+Kernel ridge regression is also the posterior mean of the Gaussian process of lesson 03.03.
+
+## 6. The cost of kernels, and how to scale them
+
+Exact kernel methods store the $n \times n$ Gram matrix and solve with it, which costs $O(n^2)$ memory and up to $O(n^3)$ time.
+In the lab, exact kernel ridge regression on 6,000 points took about 3 seconds; at 100,000 points the Gram matrix alone would need 80 GB.
+This is the main reason deep learning displaced kernels on large datasets.
+There are two standard escapes.
+
+**Solve the primal with stochastic gradients.**
+For a linear kernel, you never need the Gram matrix: minimize the hinge-loss objective of section 2 directly.
+**Pegasos** (Shalev-Shwartz et al., 2007) is stochastic subgradient descent on $\tfrac{\lambda}{2}\lVert w \rVert^2 + \frac1n\sum_i \max(0, 1 - y_i w^\top x_i)$ with step size $1/(\lambda t)$, and needs $O(1/(\lambda\epsilon))$ steps independent of $n$.
+On 1,000 points, its objective was 729 after one pass over the data, 390 after 5, 375 after 30, and 368 after 100, against SMO's optimum of 367.3.
+(Pegasos treats the bias as an ordinary penalized feature, so it solves a very slightly different problem.)
+
+**Approximate the kernel with explicit random features.**
+Bochner's theorem says that a continuous shift-invariant kernel $k(x - z)$ is positive definite if and only if it is the Fourier transform of a nonnegative measure.
+For the RBF kernel, that measure is a Gaussian, and with $w \sim \mathcal{N}(0, 2\gamma I)$ and $b$ uniform on $[0, 2\pi]$,
+
+$$
+k(x, z) = \mathbb{E}_{w, b}\big[2\cos(w^\top x + b)\cos(w^\top z + b)\big].
+$$
+
+**Random Fourier features** (Rahimi and Recht, 2007) draw $D$ samples $(w_j, b_j)$ and use $z(x) = \sqrt{2/D}\,\big(\cos(w_j^\top x + b_j)\big)_{j=1}^D$, so that $z(x)^\top z(x') \approx k(x, x')$ with error shrinking like $1/\sqrt{D}$ (problem 8).
+Then you run ordinary linear ridge or a linear SVM on $z(x)$, at cost $O(nD^2)$ instead of $O(n^3)$.
+In the lab, the root-mean-square error of the approximate Gram matrix was 0.27, 0.069, 0.026, and 0.0067 for $D = 10$, $10^2$, $10^3$, and $10^4$.
+For regression on 6,000 points, 200 random features gave test error 0.0163 in 0.1 seconds, against 0.0117 in 3 seconds for the exact method.
+
+The **Nyström method**, which builds features from a random subset of columns of $K$, is the other common approximation.
+Random features also connect back to neural networks: a two-layer network whose first layer is random and frozen is a random-features model, and the gap between that and a trained network is the gap between the kernel regime and feature learning from lesson 01.10.
+
+## Summary
+
+- The SVM maximizes the margin $1/\lVert w \rVert$; margin, not dimension, controls generalization, which is what makes huge feature spaces safe.
+- The soft margin is regularized ERM with the hinge loss. $C$ trades margin width against violations.
+- The dual shows $w = \sum_i \alpha_i y_i x_i$ with $0 \le \alpha_i \le C$; only support vectors ($\alpha_i > 0$) matter, and complementary slackness tells you where each point sits. SMO solves the dual two variables at a time.
+- The data enter only through inner products, so a kernel $k(x, z) = \phi(x)^\top\phi(z)$ makes the method nonlinear for free. Valid kernels are exactly those with positive semidefinite Gram matrices; RBF is the default, and $\gamma$ and $C$ control under- and overfitting.
+- The RKHS norm measures smoothness, and the representer theorem reduces regularized learning in an RKHS to $n$ coefficients; kernel ridge regression is $\alpha = (K + \lambda I)^{-1}y$.
+- Exact kernels cost $O(n^2)$ memory and up to $O(n^3)$ time. Pegasos solves linear SVMs by stochastic subgradients; random Fourier features turn shift-invariant kernels into explicit features with error $O(1/\sqrt{D})$.
+
+## Readings
+
+- **Required:** [Stanford CS229 lecture notes](https://cs229.stanford.edu/main_notes.pdf), the chapters on kernel methods and support vector machines (about 2 hours): margins, the dual derivation, kernels, and SMO.
+- **Required:** Arthur Gretton, ["Introduction to RKHS, and some simple kernel algorithms"](https://www.gatsby.ucl.ac.uk/~gretton/coursefiles/lecture4_introToRKHS.pdf) (lecture notes, about 1.5 hours): a careful construction of reproducing kernel Hilbert spaces and the representer theorem, at the right level of rigor for a math major.
+- **Optional:** Rahimi and Recht, ["Random Features for Large-Scale Kernel Machines"](https://people.eecs.berkeley.edu/~brecht/papers/07.rah.rec.nips.pdf) (2007): the random Fourier features paper, eight readable pages.
+- **Optional:** Hsu, Chang, and Lin, ["A Practical Guide to Support Vector Classification"](https://www.csie.ntu.edu.tw/~cjlin/papers/guide/guide.pdf): the LIBSVM authors' short guide to scaling features and choosing $C$ and $\gamma$.
+
+## Tutor checkpoint
+
+<TutorCheckpoint />
+
+## Problem set
+
+Write your answers in `workspace/problems/03.02.md`.
+[Solutions](/units/03-classical-ml/02-kernels-svms-solutions/) are on a separate page.
+
+**Problem 1 (distance to a hyperplane).**
+Show that the distance from $x$ to the hyperplane $\{z : w^\top z + b = 0\}$ is $\lvert w^\top x + b \rvert/\lVert w \rVert$, and explain why fixing $\min_i y_i(w^\top x_i + b) = 1$ turns margin maximization into minimizing $\tfrac12\lVert w \rVert^2$.
+
+**Problem 2 (the dual).**
+Write the Lagrangian of the soft-margin SVM with multipliers $\alpha_i \ge 0$ for the margin constraints and $\mu_i \ge 0$ for $\xi_i \ge 0$.
+Minimize over $w$, $b$, and $\xi$ to derive the dual problem, and use complementary slackness to justify the three cases $\alpha_i = 0$, $0 < \alpha_i < C$, $\alpha_i = C$.
+How do you recover $b$?
+
+**Problem 3 (hinge loss).**
+Show that the soft-margin SVM is equivalent to minimizing $\sum_i \max(0, 1 - y_i f(x_i)) + \frac{1}{2C}\lVert w \rVert^2$.
+Show that the hinge loss upper-bounds the 0-1 loss.
+
+**Problem 4 (building kernels).**
+Assuming $k_1$ and $k_2$ are valid kernels, show that $k_1 + k_2$, $c\,k_1$ ($c > 0$), $f(x)k_1(x, z)f(z)$, and $k_1 k_2$ are valid. (For the product, use the fact that the elementwise product of two PSD matrices is PSD, or construct the feature map.)
+Then show that the RBF kernel is valid by writing $\exp(-\gamma\lVert x - z \rVert^2) = e^{-\gamma\lVert x \rVert^2}e^{2\gamma x^\top z}e^{-\gamma\lVert z \rVert^2}$ and expanding $e^{2\gamma x^\top z}$ as a power series.
+
+**Problem 5 (feature space size).**
+Show that the polynomial kernel $(x^\top z + 1)^p$ on $\mathbb{R}^d$ corresponds to a feature space of dimension $\binom{d + p}{p}$.
+How large is it for $28 \times 28$ images ($d = 784$) and $p = 3$, and how long does evaluating the kernel take?
+
+**Problem 6 (the representer theorem).**
+Prove the representer theorem as stated in section 5.
+
+**Problem 7 (kernel ridge regression).**
+Let $\Phi$ be the $n \times D$ matrix of features.
+Prove the identity $(\Phi^\top\Phi + \lambda I)^{-1}\Phi^\top = \Phi^\top(\Phi\Phi^\top + \lambda I)^{-1}$, and use it to show that ridge regression on the features predicts exactly $\sum_i \alpha_i k(x_i, x)$ with $\alpha = (K + \lambda I)^{-1}y$.
+When is each side cheaper to compute?
+
+**Problem 8 (random Fourier features).**
+(a) Show that $\mathbb{E}_b[2\cos(u + b)\cos(v + b)] = \cos(u - v)$ for $b$ uniform on $[0, 2\pi]$.
+(b) Show that $\mathbb{E}_w[\cos(w^\top \delta)] = \exp(-\gamma\lVert\delta\rVert^2)$ for $w \sim \mathcal{N}(0, 2\gamma I)$.
+(c) Conclude that $\mathbb{E}[z(x)^\top z(x')] = k(x, x')$, and use Hoeffding's inequality (lesson 01.04) to bound the error for one pair of points.
+
+**Problem 9 (SVM versus logistic regression).**
+Compare the solutions of the soft-margin SVM and L2-regularized logistic regression: which training points influence each solution, which gives calibrated probabilities, and what happens on separable data as regularization goes to zero (recall lesson 03.01)?
+
+## Lab
+
+<Lab dir="03.02-kernels" compute="Laptop CPU" hours={3} />
+
+You will build kernel matrices and an explicit polynomial feature map, solve the SVM dual with SMO and check duality and the KKT conditions, explore $C$ and $\gamma$ on two moons, write Pegasos, and compare exact kernel ridge regression with random Fourier features.
+
+## Rabbit holes
+
+- **Kernels on structured data.**
+  String kernels, graph kernels, and the Fisher kernel let SVMs classify sequences and molecules by defining similarity directly, without vectors.
+- **Kernel PCA and the kernel two-sample test.**
+  Any algorithm written in terms of inner products can be kernelized; the maximum mean discrepancy (MMD), a kernel distance between distributions, is widely used to evaluate generative models.
+- **Infinite-width networks as kernels.**
+  The neural network Gaussian process (NNGP) and the neural tangent kernel give exact kernels for infinitely wide networks at initialization and under gradient descent; they are excellent on small datasets and fall behind trained networks on large ones.
+- **Structured prediction.**
+  Structural SVMs extend the margin idea to outputs such as parse trees and sequences.
+
+## External resources
+
+All free:
+
+- [MIT 6.034, Patrick Winston, "Learning: Support Vector Machines"](https://www.youtube.com/watch?v=_PwhiWxHK8o): a famous lecture that derives the SVM from scratch on the blackboard, with great intuition for the dual.
+- [Stanford CS229 (Autumn 2018), lectures 6 and 7](https://www.youtube.com/playlist?list=PLoROMvodv4rMiGQp3WXShtMGgzqpfVfbU): Andrew Ng on SVMs and kernels, following the lecture notes.
+- [LIBSVM](https://www.csie.ntu.edu.tw/~cjlin/libsvm/): the reference SVM implementation, with papers describing its solver.
+- [Hastie, Tibshirani, and Friedman, *The Elements of Statistical Learning*](https://hastie.su.domains/ElemStatLearn/), chapter 12: SVMs from the statistician's side, including the hinge loss as a loss function and kernel regularization.

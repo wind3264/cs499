@@ -1,0 +1,106 @@
+---
+title: 'Solutions: Kernel methods and SVMs'
+description: Worked solutions to the lesson 03.02 problem set.
+sidebar:
+  hidden: true
+---
+
+Solutions to the [lesson 03.02](/units/03-classical-ml/02-kernels-svms/) problem set.
+Try each problem seriously before reading its solution; the point is the reasoning, not the answer.
+
+## Problem 1
+
+Write $x = x_p + t\,w/\lVert w \rVert$, where $x_p$ is the orthogonal projection of $x$ onto the hyperplane (so $w^\top x_p + b = 0$) and $\lvert t \rvert$ is the distance.
+Then $w^\top x + b = w^\top x_p + b + t\lVert w \rVert = t\lVert w \rVert$, so $\lvert t \rvert = \lvert w^\top x + b \rvert/\lVert w \rVert$.
+
+The geometric margin of the data is $\min_i y_i(w^\top x_i + b)/\lVert w \rVert$, which does not change when $(w, b)$ is scaled.
+So we may choose the scale with $\min_i y_i(w^\top x_i + b) = 1$, making the margin $1/\lVert w \rVert$.
+Maximizing $1/\lVert w \rVert$ is the same as minimizing $\tfrac12\lVert w \rVert^2$.
+The equality constraint can be relaxed to $y_i(w^\top x_i + b) \ge 1$: if no constraint were tight at the optimum, shrinking $w$ and $b$ slightly would stay feasible and reduce $\lVert w \rVert$.
+
+## Problem 2
+
+The Lagrangian is
+
+$$
+\mathcal{L} = \tfrac12\lVert w \rVert^2 + C\sum_i\xi_i - \sum_i \alpha_i\big[y_i(w^\top x_i + b) - 1 + \xi_i\big] - \sum_i \mu_i\xi_i.
+$$
+
+Setting derivatives to zero:
+
+- $\partial_w$: $w = \sum_i \alpha_i y_i x_i$.
+- $\partial_b$: $\sum_i \alpha_i y_i = 0$.
+- $\partial_{\xi_i}$: $C - \alpha_i - \mu_i = 0$, so with $\mu_i \ge 0$, $\alpha_i \le C$.
+
+Substituting back, the $\xi$ terms cancel, the $b$ term vanishes, and $\tfrac12\lVert w \rVert^2 - \sum_i\alpha_i y_i w^\top x_i = -\tfrac12\lVert w \rVert^2$, leaving the dual objective $\sum_i\alpha_i - \tfrac12\sum_{i, j}\alpha_i\alpha_j y_i y_j x_i^\top x_j$ with $0 \le \alpha_i \le C$ and $\sum_i\alpha_i y_i = 0$.
+
+Complementary slackness gives $\alpha_i\big[y_i f(x_i) - 1 + \xi_i\big] = 0$ and $\mu_i\xi_i = (C - \alpha_i)\xi_i = 0$.
+
+- $\alpha_i = 0$: then $\mu_i = C > 0$, so $\xi_i = 0$, and primal feasibility gives $y_i f(x_i) \ge 1$.
+- $0 < \alpha_i < C$: $\mu_i > 0$ forces $\xi_i = 0$, and $\alpha_i > 0$ forces $y_i f(x_i) = 1 - \xi_i = 1$.
+- $\alpha_i = C$: $\xi_i$ may be positive, and $y_i f(x_i) = 1 - \xi_i \le 1$.
+
+For any free support vector, $y_i(w^\top x_i + b) = 1$ gives $b = y_i - w^\top x_i$ (since $y_i = \pm1$); in practice average this over all free support vectors.
+
+## Problem 3
+
+For fixed $(w, b)$, the constraints say $\xi_i \ge 0$ and $\xi_i \ge 1 - y_i f(x_i)$, and the objective increases with each $\xi_i$, so the optimal slack is $\xi_i = \max(0, 1 - y_i f(x_i))$.
+Substituting gives $\tfrac12\lVert w \rVert^2 + C\sum_i \max(0, 1 - y_i f(x_i))$; dividing by $C$ does not change the minimizer.
+
+If $y_i f(x_i) \le 0$ (a mistake), the hinge loss is $1 - y_i f(x_i) \ge 1$; otherwise it is at least 0. Either way it is at least the 0-1 loss.
+
+## Problem 4
+
+Let $K_1, K_2$ be Gram matrices of $k_1, k_2$ on the same points; both are PSD.
+
+- Sum: $v^\top(K_1 + K_2)v \ge 0$. (Feature map: concatenate $\phi_1$ and $\phi_2$.)
+- Positive multiple: $v^\top(cK_1)v = c\,v^\top K_1 v \ge 0$.
+- $f(x)k_1(x, z)f(z)$: its Gram matrix is $D K_1 D$ with $D = \operatorname{diag}(f(x_i))$, and $v^\top DK_1Dv = (Dv)^\top K_1(Dv) \ge 0$. (Feature map: $f(x)\phi_1(x)$.)
+- Product: the feature map $\phi_1(x)\otimes\phi_2(x)$ works, since $\langle a\otimes b, c\otimes d\rangle = \langle a, c\rangle\langle b, d\rangle$. Equivalently, the Schur product theorem says $K_1 \odot K_2$ is PSD.
+
+For the RBF kernel, $e^{2\gamma x^\top z} = \sum_{m \ge 0}\frac{(2\gamma)^m}{m!}(x^\top z)^m$.
+Each $(x^\top z)^m$ is a product of linear kernels, so valid; positive combinations are valid; and a pointwise limit of PSD Gram matrices is PSD, so the series is a valid kernel.
+Multiplying by $f(x) = e^{-\gamma\lVert x \rVert^2}$ on both sides keeps it valid, and the product is $\exp(-\gamma\lVert x - z \rVert^2)$.
+
+## Problem 5
+
+By the multinomial theorem, $(x^\top z + 1)^p = (x_1z_1 + \cdots + x_dz_d + 1)^p$ is a sum over all monomials $x^\alpha z^\alpha$ with $\lvert\alpha\rvert \le p$, each with a positive multinomial coefficient $c_\alpha$.
+So $\phi(x) = (\sqrt{c_\alpha}\,x^\alpha)_\alpha$, one coordinate per monomial of degree at most $p$ in $d$ variables.
+Counting these is the same as distributing $p$ units among $d + 1$ slots (the extra slot absorbs the unused degree), which gives $\binom{d + p}{p}$.
+
+For $d = 784$ and $p = 3$, $\binom{787}{3} = \frac{787 \cdot 786 \cdot 785}{6} \approx 8.1 \times 10^7$ features, while evaluating the kernel takes one 784-dimensional inner product, an addition, and a cube.
+
+## Problem 6
+
+Let $S = \operatorname{span}\{k(x_i, \cdot)\}$, a closed (finite-dimensional) subspace of $\mathcal{H}$, and write any $f$ as $f = f_S + f_\perp$ with $f_\perp \perp S$.
+By the reproducing property, $f(x_i) = \langle f, k(x_i, \cdot)\rangle = \langle f_S, k(x_i, \cdot)\rangle + 0 = f_S(x_i)$, so the loss term is the same for $f$ and $f_S$.
+But $\lVert f \rVert^2 = \lVert f_S \rVert^2 + \lVert f_\perp \rVert^2$, so if $f_\perp \ne 0$, then $\lVert f_S \rVert < \lVert f \rVert$, and since $g$ is strictly increasing, $f_S$ has a strictly smaller objective.
+Hence every minimizer has $f_\perp = 0$, that is, $f \in S$.
+
+## Problem 7
+
+Expand both sides: $\Phi^\top(\Phi\Phi^\top + \lambda I) = \Phi^\top\Phi\Phi^\top + \lambda\Phi^\top = (\Phi^\top\Phi + \lambda I)\Phi^\top$.
+Multiply on the left by $(\Phi^\top\Phi + \lambda I)^{-1}$ and on the right by $(\Phi\Phi^\top + \lambda I)^{-1}$ (both invertible for $\lambda > 0$) to get the identity.
+
+Ridge on the features gives $w = (\Phi^\top\Phi + \lambda I)^{-1}\Phi^\top y = \Phi^\top(K + \lambda I)^{-1}y = \Phi^\top\alpha$, with $K = \Phi\Phi^\top$.
+The prediction at $x$ is $\phi(x)^\top w = \sum_i \alpha_i\,\phi(x)^\top\phi(x_i) = \sum_i\alpha_i k(x_i, x)$.
+
+The primal side solves a $D \times D$ system, costing $O(nD^2 + D^3)$; the dual side solves an $n \times n$ system, costing $O(n^3)$ plus forming $K$.
+Use the primal when $D \ll n$ (as with random features), and the dual when $D$ is large or infinite.
+
+## Problem 8
+
+(a) $2\cos A\cos B = \cos(A - B) + \cos(A + B)$. With $A = u + b$, $B = v + b$, this is $\cos(u - v) + \cos(u + v + 2b)$, and the second term averages to 0 over $b$ uniform on $[0, 2\pi]$.
+
+(b) $w^\top\delta$ is Gaussian with mean 0 and variance $\sigma^2 = 2\gamma\lVert\delta\rVert^2$. For $X \sim \mathcal{N}(0, \sigma^2)$, $\mathbb{E}[\cos X] = \operatorname{Re}\,\mathbb{E}[e^{iX}] = e^{-\sigma^2/2} = e^{-\gamma\lVert\delta\rVert^2}$.
+
+(c) By (a) with $u = w^\top x$, $v = w^\top x'$, and then (b) with $\delta = x - x'$, each term $2\cos(w_j^\top x + b_j)\cos(w_j^\top x' + b_j)$ has expectation $k(x, x')$.
+The estimate $z(x)^\top z(x')$ is the average of $D$ independent such terms, each in $[-2, 2]$.
+Hoeffding's inequality gives $P\big(\lvert z(x)^\top z(x') - k(x, x')\rvert \ge \epsilon\big) \le 2\exp(-D\epsilon^2/8)$, so the error is $O(1/\sqrt{D})$.
+A union bound over all pairs, or a covering argument over a compact set, gives uniform guarantees with a $\log$ factor.
+
+## Problem 9
+
+- **Influence.** The SVM solution depends only on the support vectors; points beyond the margin can be moved or deleted freely. Logistic regression's gradient $\sum_i(p_i - y_i)x_i$ gives every point a nonzero weight, though well-classified points have tiny weights.
+- **Probabilities.** Logistic regression maximizes a likelihood, so its outputs estimate $P(y = 1 \mid x)$ and are reasonably calibrated when the model fits. SVM scores are not probabilities; Platt scaling fits a one-dimensional logistic regression on the scores afterward (lesson 03.07).
+- **Separable data.** As $C \to \infty$, the soft-margin SVM becomes the hard-margin SVM. As logistic regression's L2 penalty goes to zero, its weight norm diverges and its direction converges to the hard-margin SVM direction (Rosset, Zhu, and Hastie, 2004; and for gradient descent without a penalty, Soudry et al., 2018). The two methods agree in the limit.
