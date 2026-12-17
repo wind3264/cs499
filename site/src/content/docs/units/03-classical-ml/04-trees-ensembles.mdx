@@ -1,0 +1,319 @@
+---
+title: Trees and ensembles
+description: Decision trees and impurity measures, bagging and random forests with out-of-bag estimates, gradient boosting as functional gradient descent, the second-order objective and split gain inside XGBoost, the histogram and leaf-wise tricks of LightGBM, and why tree ensembles still win on tabular data.
+sidebar:
+  label: 03.04 Trees and ensembles
+lesson:
+  id: '03.04'
+  hours: 5
+  accurateAsOf: '2026-12-17'
+  prereqs:
+    hard: ['03.01']
+    soft: ['01.10']
+  subskills:
+    - Growing CART trees greedily with impurity-reducing splits
+    - The variance of an average of correlated predictors, and why bagging works
+    - Random forests, feature subsampling, and out-of-bag error
+    - Gradient boosting as gradient descent in function space, and the role of shrinkage
+    - Deriving XGBoost's leaf weights and split gain from a second-order expansion
+    - Histogram split finding and leaf-wise growth in LightGBM
+    - Choosing between random forests and boosting, and knowing when trees beat neural networks
+---
+
+import TutorCheckpoint from '../../../../components/TutorCheckpoint.astro';
+import Lab from '../../../../components/Lab.astro';
+
+## Why this matters
+
+On tabular data (rows of mixed numeric and categorical features, the format of most business, medical, and scientific datasets), gradient-boosted trees are still the model to beat.
+They win most tabular machine learning competitions, they power ranking and fraud detection at large companies, and a 2022 benchmark found that they still outperform deep networks on medium-sized tables.
+You have used LightGBM; this lesson opens it up.
+You will derive the exact objective XGBoost optimizes, see why its split rule has the form it does, and see what the histogram and leaf-wise tricks buy.
+
+Trees also teach two ideas that matter well beyond them.
+**Bagging** reduces variance by averaging many unstable models, the same principle behind model ensembles and checkpoint averaging in deep learning.
+**Boosting** is gradient descent where each step adds a function rather than changing a parameter, the idea that also explains residual networks as stagewise refinement.
+
+**Buzzword decoder.**
+
+- **CART:** classification and regression trees, the standard recursive binary-splitting algorithm (Breiman et al., 1984).
+- **Impurity:** a measure of how mixed the labels in a node are (variance for regression; Gini or entropy for classification).
+- **Bagging:** bootstrap aggregating; train each model on a resample of the data drawn with replacement, then average.
+- **Random forest:** bagged trees that also consider a random subset of features at each split.
+- **Out-of-bag (OOB) error:** each point's error under the trees that did not see it in training; a free estimate of test error.
+- **Boosting:** building an additive model one weak learner at a time, each fit to correct the current model's errors.
+- **Shrinkage (learning rate):** scaling each new tree by a factor below 1.
+- **Histogram split finding:** bucketing each feature into a small number of bins so that split search costs time proportional to the number of bins, not the number of samples.
+
+## 1. Decision trees
+
+A regression tree partitions the input space into axis-aligned boxes and predicts a constant in each.
+CART grows it greedily: starting with all the data in one node, find the single split "$x_j \le t$" that most reduces the total squared error, apply it, and recurse on both children until a stopping rule fires (maximum depth, minimum samples per leaf, or no useful split).
+Each leaf predicts the mean of its training targets.
+
+**Finding the best split.**
+For a node with $n$ samples, sort them by feature $j$.
+A cut after the $k$-th sorted sample puts $n_L = k$ samples on the left, and with prefix sums $S_L$ of the targets, the total squared error of the two children is
+
+$$
+\text{SSE}_L + \text{SSE}_R = \sum_i y_i^2 - \frac{S_L^2}{n_L} - \frac{S_R^2}{n_R},
+$$
+
+so every cut point of one feature is evaluated in a single $O(n)$ pass after an $O(n \log n)$ sort (problem 4).
+Over $d$ features, one node costs $O(dn\log n)$.
+Finding the globally optimal tree is NP-hard, which is why everyone grows trees greedily.
+
+For classification, the leaf predicts class proportions, and splits reduce an **impurity**:
+
+- Gini impurity $1 - \sum_k p_k^2$, the probability that two random draws from the node disagree.
+- Entropy $-\sum_k p_k\log_2 p_k$, which makes the reduction the information gain of lesson 01.06.
+
+Both are strictly concave in $p$, which matters: the misclassification rate is not, and it often fails to reward a split that makes the children purer without changing their majority labels (problem 3).
+
+**Trees overfit.**
+On Friedman's benchmark (1,000 training points, 10 uniform features of which only 5 matter, noise standard deviation 1, so the best possible test error is 1.0), single trees gave:
+
+| Depth | 1 | 2 | 4 | 6 | 8 | 12 | unlimited |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Leaves | 2 | 4 | 16 | 64 | 210 | 758 | 1,000 |
+| Training error (RMSE) | 4.28 | 3.72 | 2.70 | 2.02 | 1.32 | 0.34 | 0.00 |
+| Test error (RMSE) | 4.32 | 3.86 | 3.13 | **2.90** | 2.95 | 3.01 | 3.03 |
+
+A fully grown tree memorizes the training set and still has test error 3.0, three times the noise floor.
+Trees have attractive properties: they handle mixed feature types, are unaffected by monotone transformations of the features (no scaling needed), ignore irrelevant features reasonably well, and capture interactions automatically.
+But a single tree is a poor predictor: piecewise constant, axis-aligned, and **unstable**, since a small change in the data can change the top split and everything below it.
+That instability, high variance, is exactly what ensembles fix.
+
+## 2. Bagging and random forests
+
+Suppose you average $B$ predictors, each with variance $\sigma^2$, and any two have correlation $\rho$.
+The variance of the average is (problem 1)
+
+$$
+\operatorname{Var}\Big(\frac1B\sum_{b=1}^B f_b(x)\Big) = \rho\sigma^2 + \frac{1 - \rho}{B}\sigma^2.
+$$
+
+As $B$ grows, the second term vanishes but the first does not: averaging removes the independent part of the variance, and the correlation sets a floor.
+Averaging does not change the bias.
+So the best models to average are low-bias, high-variance, and as decorrelated as possible: deep trees.
+
+**Bagging** (Breiman, 1996) trains each tree on a **bootstrap sample**: $n$ points drawn with replacement from the $n$ training points.
+Each bootstrap sample leaves out a given point with probability $(1 - 1/n)^n \approx 1/e \approx 0.37$ (problem 2), so every point is **out of bag** for about a third of the trees.
+Averaging only those trees' predictions for that point gives the **OOB error**, an estimate of test error that needs no held-out data.
+
+**Random forests** (Breiman, 2001) decorrelate the trees further: at each split, only a random subset of `max_features` features is considered.
+
+On Friedman's data, 100 fully grown bagged trees reached test error 1.96, against 3.03 for one tree, and the OOB estimate was 1.95.
+Forest size behaves like the formula predicts (with `max_features` = 3):
+
+| Trees | 1 | 2 | 5 | 10 | 20 | 50 | 100 | 200 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Test error (RMSE) | 3.98 | 3.14 | 2.52 | 2.29 | 2.19 | 2.11 | 2.08 | 2.08 |
+
+The error falls quickly and then flattens at the correlation floor.
+More trees never hurt; they only cost time.
+
+Feature subsampling is a trade-off, not a free win.
+Here, with all 10 features considered at each split (plain bagging), the average correlation between trees' errors was 0.30; with 3 features it dropped to 0.24, but each tree got much worse, since half the features are noise and a node that draws three noise features must split on one of them.
+The forest test errors were 1.96, 2.01, 2.10, and 2.74 for `max_features` = 10, 5, 3, and 1.
+Feature subsampling pays off when many features carry signal and are correlated with each other, which is common in practice; tune it like any hyperparameter.
+
+## 3. Boosting: gradient descent in function space
+
+Bagging builds independent models in parallel to reduce variance.
+**Boosting** builds them in sequence to reduce bias: each new weak learner, typically a shallow tree, corrects the mistakes of the ensemble so far.
+
+Friedman (2001) phrased this as gradient descent.
+The model is a sum $F_M(x) = F_0 + \sum_{m=1}^M \eta\, f_m(x)$, and the goal is to minimize $\sum_i \ell(y_i, F(x_i))$.
+Treat the vector of predictions $(F(x_1), \ldots, F(x_n))$ as the parameter: its negative gradient is $r_i = -\partial\ell(y_i, F)/\partial F$ evaluated at the current predictions.
+You cannot move the predictions arbitrarily, because the result must be a function that generalizes, so **fit a tree** $f_m$ to the pseudo-residuals $r_i$ and step along it:
+
+$$
+F_m(x) = F_{m-1}(x) + \eta\, f_m(x).
+$$
+
+For the squared loss $\tfrac12(y - F)^2$, the pseudo-residuals are the ordinary residuals $y_i - F(x_i)$, so each tree literally fits what the ensemble still gets wrong.
+For the logistic loss, they are $y_i - p_i$ (problem 6).
+AdaBoost (Freund and Schapire, 1997), the first practical boosting algorithm, turned out to be this procedure with the exponential loss $e^{-yF}$.
+
+The **learning rate** $\eta$ (shrinkage) is the most important hyperparameter.
+On Friedman's data, boosting depth-3 trees with 8 leaves gave:
+
+| Learning rate | 1.0 | 0.3 | 0.1 | 0.03 |
+| --- | --- | --- | --- | --- |
+| Best test error (RMSE) | 2.04 | 1.45 | 1.39 | 1.37 |
+| Round of the best test error | 24 | 89 | 288 | 1,000 |
+
+With $\eta = 1$, the model overfits within 24 rounds and never gets close to the others.
+Smaller steps give consistently better models at the price of more rounds, the same trade-off as step size in ordinary gradient descent, with early stopping on a validation set to choose the number of rounds.
+Unlike a random forest, boosting does overfit as rounds increase, because each round reduces training loss further (problem 7).
+The best boosted model, at 1.37, beat the best random forest (1.96) by a wide margin and came within 0.37 of the noise floor.
+
+## 4. Second-order boosting: inside XGBoost
+
+XGBoost (Chen and Guestrin, 2016) replaces the gradient step with a **Newton step** and adds explicit regularization on the trees.
+At round $m$, with $F$ the current predictions, approximate the loss of adding a tree $f$ by a second-order Taylor expansion:
+
+$$
+\sum_i \ell\big(y_i, F_i + f(x_i)\big) \approx \sum_i \Big[\ell(y_i, F_i) + g_i f(x_i) + \tfrac12 h_i f(x_i)^2\Big],
+$$
+
+with $g_i = \partial\ell/\partial F$ and $h_i = \partial^2\ell/\partial F^2$ at $F_i$.
+A tree with $T$ leaves assigns value $w_j$ to every point in leaf $j$, and XGBoost penalizes it by $\gamma T + \tfrac{\lambda}{2}\sum_j w_j^2$.
+Dropping the constant and grouping the points by leaf, with $G_j = \sum_{i \in \text{leaf } j} g_i$ and $H_j = \sum_{i \in \text{leaf } j} h_i$, the objective becomes
+
+$$
+\sum_{j=1}^T\Big[G_j w_j + \tfrac12(H_j + \lambda)w_j^2\Big] + \gamma T.
+$$
+
+Each leaf's term is a one-dimensional quadratic, minimized at
+
+$$
+w_j^* = -\frac{G_j}{H_j + \lambda}, \qquad \text{with minimum value} \quad -\frac12\sum_j \frac{G_j^2}{H_j + \lambda} + \gamma T.
+$$
+
+So the quality of a tree **structure** is $-\tfrac12\sum_j G_j^2/(H_j + \lambda)$, and splitting a leaf into left and right children improves the objective by
+
+$$
+\text{Gain} = \frac12\left[\frac{G_L^2}{H_L + \lambda} + \frac{G_R^2}{H_R + \lambda} - \frac{(G_L + G_R)^2}{H_L + H_R + \lambda}\right] - \gamma.
+$$
+
+That is the split rule inside XGBoost and LightGBM.
+Every hyperparameter you have tuned has a meaning in it:
+
+- $\lambda$ (`reg_lambda`) shrinks leaf values toward 0, as in ridge regression.
+- $\gamma$ (`gamma`, `min_split_gain`) is the minimum gain a split must achieve.
+- `min_child_weight` is a lower bound on $H_L$ and $H_R$. For squared loss $h_i = 1$, so it is a minimum sample count; for logistic loss $h_i = p_i(1 - p_i)$, so it also stops splits on nodes that are already confidently classified.
+
+For the squared loss with $\lambda = 0$, the gain is exactly half the SSE reduction of CART, and the leaf weight is the mean residual (problem 5); the lab checks this.
+For the logistic loss, $w^*$ is a Newton step on the log-odds of each leaf, which converges much faster than fitting the plain gradient.
+
+## 5. The systems tricks: histograms and leaf-wise growth
+
+The exact split search of section 1 sorts every feature at every node.
+On millions of rows, that dominates.
+
+**Histogram split finding.**
+Before training, bucket each feature into at most $B$ bins at its quantiles (XGBoost's `hist` method, LightGBM's default with $B = 255$), and store the bin indices as small integers.
+At a node, one pass over its samples builds a histogram of $G$ and $H$ per bin for each feature, and a cumulative sum over the $B$ bins evaluates every threshold.
+Split search then costs $O(n)$ to build histograms plus $O(B)$ to scan them, with no sorting, and the compact integer matrix is cache-friendly.
+LightGBM also uses the **subtraction trick**: build the histogram of the smaller child, and get the larger child's histogram as the parent's minus the smaller one.
+Coarse bins also act as regularization.
+In the lab, test error was 2.13 with 4 bins, 1.38 with 16, 1.39 with 64, and 1.39 with 256: beyond about 16 bins, nothing was lost.
+
+**Leaf-wise growth.**
+XGBoost traditionally grows trees **depth-wise**: split every node at one level before going deeper.
+LightGBM grows **leaf-wise** (best-first): always split the leaf with the largest gain anywhere in the tree, until the leaf budget `num_leaves` is used up.
+With the same number of leaves, leaf-wise growth reaches a lower training loss, since it never spends a split on a leaf where little gain is available (the lab tests this), but it produces deep, lopsided trees that can overfit, which is why LightGBM pairs it with `max_depth` and `min_child_samples`.
+On Friedman's data, whose additive structure suits shallow trees, the two policies were nearly identical: best test errors of 1.34 and 1.33 with 4 leaves, and 1.48 and 1.53 with 32, where leaf-wise growth overfit slightly more.
+Leaf-wise growth pays off on large datasets where a few regions need many splits.
+
+Other engineering in these libraries is worth knowing about:
+
+- **Sparsity-aware splits:** XGBoost learns a default direction for missing values at each split.
+- **GOSS and EFB:** LightGBM samples rows by gradient magnitude (gradient-based one-side sampling) and bundles mutually exclusive sparse features.
+- **CatBoost:** uses ordered target statistics for categorical features and symmetric (oblivious) trees.
+
+## 6. Trees versus neural networks on tables
+
+Grinsztajn, Oyallon, and Varoquaux (2022) benchmarked tree ensembles against deep networks on 45 medium-sized tabular datasets and found that trees still won.
+They traced the gap to three properties of tabular data:
+- The target functions are irregular, with sharp thresholds that trees fit naturally and networks smooth over.
+- Many features are uninformative, and trees ignore them more easily.
+- Tabular features have individual meanings, so the rotation invariance of a multilayer perceptron is a handicap rather than a help.
+
+The picture is shifting at small scale.
+TabPFN (Hollmann et al., 2025), a transformer pretrained on millions of synthetic datasets that predicts in a single forward pass by in-context learning, matched or beat tuned boosting on many tables of up to about 10,000 rows.
+For large tables, a well-tuned gradient-boosted model remains the baseline any other method must beat, and it costs minutes on a laptop.
+
+**Random forest or boosting?**
+Random forests are hard to get wrong: few hyperparameters, no overfitting in the number of trees, free OOB validation, and trivially parallel training.
+Boosting is usually more accurate, but needs a learning rate, early stopping, and some tuning of tree size and regularization.
+A sensible workflow fits a random forest as a quick baseline, then boosting with a small learning rate and early stopping.
+
+## Summary
+
+- CART grows axis-aligned trees greedily, choosing splits by impurity reduction found with a sort and prefix sums. Single trees are interpretable and robust to feature scaling but have high variance.
+- Averaging $B$ predictors with correlation $\rho$ leaves variance $\rho\sigma^2 + (1 - \rho)\sigma^2/B$. Bagging averages deep trees on bootstrap samples; random forests add feature subsampling to lower $\rho$; OOB error estimates test error for free; more trees never hurt.
+- Gradient boosting fits each new tree to the negative gradient of the loss and adds it with a small learning rate; smaller rates with more rounds generalize better, and early stopping picks the number of rounds.
+- XGBoost's second-order objective gives leaf weights $-G/(H + \lambda)$ and the split gain $\tfrac12[G_L^2/(H_L + \lambda) + G_R^2/(H_R + \lambda) - G^2/(H + \lambda)] - \gamma$; $\lambda$, $\gamma$, and `min_child_weight` all live in this formula.
+- Histograms replace sorting with $O(B)$ scans over quantile bins; leaf-wise growth spends splits where the gain is, at some risk of overfitting.
+- Tree ensembles remain the strongest general method for medium and large tabular data.
+
+## Readings
+
+- **Required:** [XGBoost documentation, "Introduction to Boosted Trees"](https://xgboost.readthedocs.io/en/stable/tutorials/model.html) (about 45 minutes): the second-order objective, leaf weights, and split gain, from the library's authors.
+- **Required:** Hastie, Tibshirani, and Friedman, [*The Elements of Statistical Learning*](https://hastie.su.domains/ElemStatLearn/), sections 9.2, 10.9 to 10.12, and 15.1 to 15.3 (about 2.5 hours): trees, gradient boosting with shrinkage, and random forests with the variance argument.
+- **Optional:** Chen and Guestrin, ["XGBoost: A Scalable Tree Boosting System"](https://arxiv.org/abs/1603.02754) (2016) and Ke et al., ["LightGBM: A Highly Efficient Gradient Boosting Decision Tree"](https://papers.nips.cc/paper/2017/hash/6449f44a102fde848669bdd9eb6b76fa-Abstract.html) (2017): the systems papers behind the two libraries.
+- **Optional:** Grinsztajn, Oyallon, and Varoquaux, ["Why do tree-based models still outperform deep learning on tabular data?"](https://arxiv.org/abs/2207.08815) (2022).
+
+## Tutor checkpoint
+
+<TutorCheckpoint />
+
+## Problem set
+
+Write your answers in `workspace/problems/03.04.md`.
+[Solutions](/units/03-classical-ml/04-trees-ensembles-solutions/) are on a separate page.
+
+**Problem 1 (averaging correlated predictors).**
+Let $f_1, \ldots, f_B$ each have variance $\sigma^2$ and pairwise correlation $\rho$.
+Show that their average has variance $\rho\sigma^2 + (1 - \rho)\sigma^2/B$.
+What does this say about averaging copies of the same model trained with the same data and seed?
+
+**Problem 2 (out of bag).**
+Show that a given point is missing from a bootstrap sample of size $n$ with probability $(1 - 1/n)^n \to 1/e$.
+With 25 trees, about what fraction of points have no OOB prediction at all?
+
+**Problem 3 (impurity).**
+A node has 400 points of class A and 400 of class B.
+Split 1 gives children (300 A, 100 B) and (100 A, 300 B); split 2 gives (200 A, 400 B) and (200 A, 0 B).
+Compute the misclassification rate, Gini impurity, and entropy reductions of both splits (weighting children by size).
+Which criterion fails to prefer the split that produces a pure node, and why does concavity matter?
+
+**Problem 4 (fast exact splits).**
+Prove the SSE formula of section 1, and explain how to evaluate all $n - 1$ cut points of a sorted feature in $O(n)$.
+How must the algorithm handle repeated feature values?
+
+**Problem 5 (XGBoost's objective).**
+(a) Derive $w_j^*$ and the split gain from the second-order objective.
+(b) Show that for squared loss with $\lambda = 0$, $\gamma = 0$, the gain equals half the reduction in SSE when the tree is fit to the residuals of the current model, and $w_j^*$ is the mean residual in the leaf.
+(c) For logistic loss, explain what happens to $w_j^*$ in a leaf whose points are all positive and already predicted with $p_i \approx 1$, and what $\lambda$ does about it.
+
+**Problem 6 (pseudo-residuals).**
+Compute the negative gradient of the loss with respect to $F$ for the squared loss, the absolute loss $\lvert y - F \rvert$, the logistic loss $\log(1 + e^F) - yF$, and the exponential loss $e^{-yF}$ ($y = \pm 1$).
+Which of these makes boosting robust to outliers?
+
+**Problem 7 (overfitting with more models).**
+Explain why adding trees to a random forest cannot increase its expected test error under the variance formula of problem 1, while adding rounds to boosting can.
+
+**Problem 8 (growth policies).**
+Give a small example where depth-wise growth with a budget of 4 leaves reaches a strictly higher training loss than leaf-wise growth with 4 leaves.
+Why does LightGBM recommend setting `num_leaves` well below $2^{\text{max\_depth}}$?
+
+## Lab
+
+<Lab dir="03.04-trees" compute="Laptop CPU" hours={3} />
+
+You will build CART trees with exact splits, bagged ensembles and random forests with OOB estimates, and a second-order gradient booster with quantile histograms, depth-wise and leaf-wise growth, and squared and logistic losses, all from scratch in NumPy.
+
+## Rabbit holes
+
+- **Optimal trees.**
+  Mixed-integer programming and dynamic programming over bitsets can now find provably optimal sparse trees for moderate datasets, a strong option when interpretability is required.
+- **Isolation forests.**
+  Random trees can also detect anomalies: points that are isolated after few random splits are outliers (lesson 03.06).
+- **Monotone constraints and SHAP.**
+  Boosting libraries can force a prediction to be monotone in chosen features, and TreeSHAP computes exact Shapley-value feature attributions for tree ensembles in polynomial time (lesson 03.07).
+- **Boosting theory.**
+  The original question, whether "weak" learners slightly better than chance can be combined into an arbitrarily accurate one, was answered yes by Schapire (1990) and led to the margin theory of AdaBoost.
+
+## External resources
+
+All free:
+
+- [StatQuest, "Gradient Boost" (four parts)](https://www.youtube.com/watch?v=3CC4N4z3GJc): a patient walkthrough of gradient boosting for regression and classification.
+- [StatQuest, "XGBoost" (four parts)](https://www.youtube.com/watch?v=OtD8wVaFm6E): the similarity score, gain, and regularization in XGBoost, worked by hand.
+- [Terence Parr and Jeremy Howard, "How to explain gradient boosting"](https://explained.ai/gradient-boosting/): an illustrated explanation of boosting as gradient descent.
+- [LightGBM documentation, "Features"](https://lightgbm.readthedocs.io/en/latest/Features.html): histograms, leaf-wise growth, and the other optimizations, briefly explained.
+- [Leo Breiman, "Random Forests"](https://www.stat.berkeley.edu/~breiman/randomforest2001.pdf) (2001): the original paper, including OOB estimates and variable importance.

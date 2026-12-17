@@ -1,0 +1,100 @@
+---
+title: 'Solutions: Trees and ensembles'
+description: Worked solutions to the lesson 03.04 problem set.
+sidebar:
+  hidden: true
+---
+
+Solutions to the [lesson 03.04](/units/03-classical-ml/04-trees-ensembles/) problem set.
+Try each problem seriously before reading its solution; the point is the reasoning, not the answer.
+
+## Problem 1
+
+$$
+\begin{aligned}
+\operatorname{Var}\Big(\frac1B\sum_b f_b\Big) &= \frac{1}{B^2}\Big(\sum_b \operatorname{Var} f_b + \sum_{b \ne b'}\operatorname{Cov}(f_b, f_{b'})\Big) \\
+&= \frac{1}{B^2}\big(B\sigma^2 + B(B - 1)\rho\sigma^2\big) = \rho\sigma^2 + \frac{1 - \rho}{B}\sigma^2.
+\end{aligned}
+$$
+
+Copies of the same model trained identically have $\rho = 1$, so averaging them leaves the variance at $\sigma^2$: averaging helps only to the extent that the models make different errors.
+This is why bagging injects randomness through bootstrap samples, random forests add feature subsampling, and deep-learning ensembles use different random seeds.
+
+## Problem 2
+
+Each of the $n$ draws misses the given point with probability $1 - 1/n$, independently, so the point is missing with probability $(1 - 1/n)^n$.
+Since $n\log(1 - 1/n) = n(-1/n - 1/(2n^2) - \cdots) \to -1$, this tends to $e^{-1} \approx 0.368$.
+
+A point has no OOB prediction if every tree's bootstrap sample contains it, which happens with probability about $(1 - 0.368)^{25} \approx 1.0 \times 10^{-5}$: essentially never.
+
+## Problem 3
+
+The parent has misclassification rate 0.5, Gini 0.5, and entropy 1 bit.
+
+**Split 1**: both children have 400 points with proportions $(0.75, 0.25)$.
+Misclassification 0.25, Gini $1 - 0.5625 - 0.0625 = 0.375$, entropy $H(0.25) \approx 0.811$.
+Reductions: 0.25, 0.125, 0.189.
+
+**Split 2**: a child of 600 points with proportions $(1/3, 2/3)$, weight 0.75, and a pure child of 200 points, weight 0.25.
+Misclassification $0.75 \cdot \tfrac13 = 0.25$; Gini $0.75 \cdot \tfrac49 = 0.333$; entropy $0.75\,H(1/3) \approx 0.75 \cdot 0.918 = 0.689$.
+Reductions: 0.25, 0.167, 0.311.
+
+The misclassification rate rates the two splits equally, while Gini and entropy prefer split 2, which creates a pure node that needs no further splitting.
+The weighted child impurity is an average of the impurity function at the children's class proportions, whose weighted average is the parent's proportion.
+For a strictly concave impurity, Jensen's inequality makes the weighted average strictly lower than the parent's impurity whenever the children's proportions differ, so every split that separates the classes at all is rewarded.
+The misclassification rate is piecewise linear, so it is flat whenever both children keep the parent's majority class.
+
+## Problem 4
+
+For a child with $m$ points and target sum $S$, $\text{SSE} = \sum y_i^2 - S^2/m$ (expand $\sum(y_i - S/m)^2$).
+Adding the two children's SSEs gives $\sum_i y_i^2 - S_L^2/n_L - S_R^2/n_R$, since the sums of squares together are those of the whole node.
+
+After sorting, compute the prefix sums $S_L(k) = \sum_{i \le k} y_{(i)}$ in one pass; then $S_R = S - S_L$, $n_L = k$, $n_R = n - k$, and each cut costs $O(1)$.
+
+With repeated feature values, a cut between two equal values cannot be realized by any threshold, so only evaluate cuts where the next sorted value is strictly larger, and place the threshold between the two distinct values (the lab uses the midpoint).
+
+## Problem 5
+
+(a) For leaf $j$, minimize $G_j w + \tfrac12(H_j + \lambda)w^2$ over $w$: the derivative $G_j + (H_j + \lambda)w$ vanishes at $w_j^* = -G_j/(H_j + \lambda)$, giving the value $-\tfrac12 G_j^2/(H_j + \lambda)$.
+Replacing one leaf by two changes the objective from $-\tfrac12 G^2/(H + \lambda) + \gamma$ to $-\tfrac12 G_L^2/(H_L + \lambda) - \tfrac12 G_R^2/(H_R + \lambda) + 2\gamma$; the decrease is the gain formula.
+
+(b) With $\ell = \tfrac12(y - F)^2$: $g_i = F_i - y_i = -r_i$ (minus the residual) and $h_i = 1$.
+So $G_j = -\sum_{\text{leaf}} r_i$, $H_j = n_j$, and $w_j^* = \sum r_i / n_j$, the mean residual.
+The gain becomes $\tfrac12\big[S_L^2/n_L + S_R^2/n_R - S^2/n\big]$ with $S$ the residual sums, and by problem 4 the bracket is exactly the SSE reduction of the residuals.
+
+(c) With all $y_i = 1$ and $p_i \approx 1$, each $g_i = p_i - 1 \approx 0$ and $h_i = p_i(1 - p_i) \approx 0$, so without regularization $w^* = -G/H$ is a ratio of two tiny numbers and can be huge and unstable.
+The $\lambda$ in the denominator keeps $w^*$ near $-G/\lambda \approx 0$, and `min_child_weight` forbids creating such leaves in the first place.
+
+## Problem 6
+
+With $r = -\partial\ell/\partial F$:
+
+- Squared loss $\tfrac12(y - F)^2$: $r = y - F$, the residual.
+- Absolute loss $\lvert y - F \rvert$: $r = \operatorname{sign}(y - F)$.
+- Logistic loss $\log(1 + e^F) - yF$: $r = y - \sigma(F)$, the label minus the predicted probability.
+- Exponential loss $e^{-yF}$: $r = y e^{-yF}$, which grows exponentially for badly misclassified points.
+
+The absolute loss (and the Huber loss) bound each pseudo-residual's magnitude, so a single outlier cannot dominate a tree's fit; the exponential loss is the least robust, which is a known weakness of AdaBoost with label noise.
+
+## Problem 7
+
+In a random forest, the trees are identically distributed given the data, so adding trees leaves the bias unchanged and, by problem 1, can only lower the variance toward $\rho\sigma^2$.
+The expected squared test error, bias squared plus variance plus noise, is therefore non-increasing in $B$.
+
+In boosting, each round fits the current training residuals and lowers the training loss further, so the model becomes steadily more complex.
+After it has captured the signal, the new trees fit the noise of the training set, and test error rises: the number of rounds is a capacity parameter, chosen by early stopping.
+
+## Problem 8
+
+Take six points at $x = 0, 1, \ldots, 5$ with targets $y = (0, 2, 10, 11, 30, 31)$ and a budget of 4 leaves.
+The root split separates $\{0, 2, 10, 11\}$ from $\{30, 31\}$.
+Both policies then split the left child into $\{0, 2\}$ and $\{10, 11\}$, since that has by far the largest gain.
+
+Now the open leaves are $\{0, 2\}$ (SSE 2, at depth 2), $\{10, 11\}$ (SSE 0.5, depth 2), and $\{30, 31\}$ (SSE 0.5, depth 1).
+Depth-wise growth splits the shallowest leaf, $\{30, 31\}$, ending with SSE $2 + 0.5 = 2.5$.
+Leaf-wise growth splits the leaf with the largest gain, $\{0, 2\}$, ending with SSE $0.5 + 0.5 = 1.0$.
+The lab's implementation produces exactly these trees.
+
+A depth-wise tree of depth $D$ has up to $2^D$ leaves, all at depth $D$.
+A leaf-wise tree with the same leaf count can be far deeper along one path, carving very small regions out of the data, so it overfits more easily.
+Setting `num_leaves` well below $2^{\text{max\_depth}}$ keeps leaf-wise trees from approaching that extreme.
