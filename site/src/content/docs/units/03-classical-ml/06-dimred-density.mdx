@@ -1,0 +1,379 @@
+---
+title: Dimensionality reduction and density estimation
+description: PCA derived two ways and computed by the SVD, probabilistic PCA and choosing the dimension by held-out likelihood, t-SNE from its objective and gradient (and how to misread it), UMAP in brief, kernel density estimation and bandwidth selection, and density-based anomaly detection.
+sidebar:
+  label: 03.06 Dimensionality reduction and density estimation
+lesson:
+  id: '03.06'
+  hours: 5
+  accurateAsOf: '2026-12-17'
+  prereqs:
+    hard: ['01.01', '01.03']
+    soft: ['01.06', '01.09', '03.05']
+  subskills:
+    - Deriving PCA as maximum variance and as minimum reconstruction error
+    - Computing PCA stably with the SVD and reading explained variance
+    - Probabilistic PCA as a latent-variable model, and choosing its dimension on held-out data
+    - The t-SNE objective, perplexity, the Student-t kernel, and the gradient
+    - What t-SNE and UMAP plots do and do not show
+    - Kernel density estimation and the bias-variance tradeoff in the bandwidth
+    - Scoring anomalies by density, and when a Gaussian model fails
+---
+
+import TutorCheckpoint from '../../../../components/TutorCheckpoint.astro';
+import Lab from '../../../../components/Lab.astro';
+
+## Why this matters
+
+Real data often has hundreds or thousands of features but far fewer real degrees of freedom.
+A 64 by 64 face image has 4,096 pixel values, yet faces vary along a much smaller number of directions such as pose, lighting, and expression.
+**Dimensionality reduction** finds those directions, to compress the data, to denoise it, to visualize it, or to feed a simpler model.
+
+You will use these tools constantly in the rest of the course.
+PCA is the first thing to try when you want to look inside a neural network's activations (Unit 21 does this for interpretability), and the low-rank idea behind it reappears in LoRA fine-tuning (Unit 8).
+t-SNE and UMAP plots of embeddings appear in nearly every representation-learning paper, and they are routinely misread.
+**Density estimation**, learning the probability distribution the data came from, is what every generative model in Unit 18 does, and the simplest version already gives a working anomaly detector.
+
+**Buzzword decoder.**
+
+- **Principal components:** orthogonal directions of greatest variance in the data.
+- **Explained variance:** the share of the total variance captured by a set of components.
+- **Probabilistic PCA (PPCA):** PCA restated as a Gaussian latent-variable model, so it has a likelihood.
+- **Manifold:** a lower-dimensional curved surface on which the data roughly lies.
+- **t-SNE:** t-distributed stochastic neighbor embedding, a nonlinear method for 2-D visualizations that preserves neighborhoods.
+- **Perplexity:** the t-SNE setting that controls the effective number of neighbors each point considers.
+- **UMAP:** uniform manifold approximation and projection, a faster neighbor-graph embedding method similar in spirit to t-SNE.
+- **Kernel density estimate (KDE):** a density built by placing a small bump on every data point.
+- **Bandwidth:** the width of those bumps.
+- **AUC:** area under the ROC curve, the probability that a random positive example scores higher than a random negative one.
+
+## 1. Principal component analysis
+
+Let $x_1, \ldots, x_n \in \mathbb{R}^d$ be centered, so $\sum_i x_i = 0$; in practice, subtract the mean first.
+Stack them as the rows of $X \in \mathbb{R}^{n \times d}$, and let $S = X^\top X/(n - 1)$ be the sample covariance.
+
+**Maximum variance.**
+Projecting onto a unit vector $u$ gives the numbers $x_i^\top u$, whose sample variance is $u^\top S u$.
+The direction of greatest variance maximizes $u^\top S u$ subject to $\lVert u \rVert = 1$.
+With a Lagrange multiplier, the stationarity condition is $Su = \lambda u$: $u$ must be an eigenvector, and the variance it achieves is its eigenvalue $\lambda$.
+So the best direction is the top eigenvector of $S$ (problem 1).
+The next direction, required to be orthogonal to the first, is the second eigenvector, and so on.
+These eigenvectors $u_1, \ldots, u_d$, with eigenvalues $\lambda_1 \ge \cdots \ge \lambda_d \ge 0$, are the **principal components**.
+
+**Minimum reconstruction error.**
+A different question gives the same answer.
+Approximate each point by its orthogonal projection onto a $k$-dimensional subspace with orthonormal basis $U_k \in \mathbb{R}^{d \times k}$: $\hat x_i = U_k U_k^\top x_i$.
+By Pythagoras, $\lVert x_i \rVert^2 = \lVert \hat x_i \rVert^2 + \lVert x_i - \hat x_i \rVert^2$, so minimizing the total squared reconstruction error is the same as maximizing the variance kept.
+The best subspace is spanned by the top $k$ principal components, and its error is $(n - 1)\sum_{j > k}\lambda_j$, the discarded variance (problem 2).
+This is the Eckart-Young theorem from lesson 01.01 in another form.
+
+**Computing it.**
+Take the SVD of the centered data, $X = U\Sigma V^\top$.
+Then $S = V\Sigma^2 V^\top/(n - 1)$, so the principal components are the columns of $V$, the eigenvalues are $\sigma_j^2/(n - 1)$, and the projected coordinates, the **scores**, are $XV_k = U_k\Sigma_k$.
+Use the SVD rather than forming $S$: forming $X^\top X$ squares the condition number and destroys the small eigenvalues (problem 3, lesson 01.09).
+
+**Explained variance.**
+The ratio $\lambda_j/\sum_l\lambda_l$ is the share of variance the $j$-th component explains.
+The lab's data are 500 points in $\mathbb{R}^{50}$ lying near a 5-dimensional subspace, plus noise of standard deviation 0.3 in every direction.
+The first eight ratios are
+
+| Component | Explained variance |
+| --- | --- |
+| 1 | 36.5% |
+| 2 | 22.3% |
+| 3 | 13.6% |
+| 4 | 8.9% |
+| 5 | 3.9% |
+| 6 | 0.55% |
+| 7 | 0.54% |
+| 8 | 0.50% |
+
+The **elbow** after component 5 marks the signal dimension; the remaining 45 components share the noise roughly equally.
+The first five explain 85.2% of the variance, and the rest is noise that you lose nothing by discarding.
+
+Two practical warnings.
+PCA depends on the units of the features: a feature measured in millimeters has a million times the variance of the same feature in kilometers, so standardize features with incomparable units first.
+And PCA only finds **linear** structure; data on a curved manifold, such as a spiral, need a nonlinear method.
+
+## 2. Probabilistic PCA
+
+PCA has no likelihood, so it cannot tell you how many components to keep, except by eye.
+**Probabilistic PCA** (Tipping and Bishop, 1999) turns it into a generative model.
+Draw a latent $z \in \mathbb{R}^k$ from $\mathcal{N}(0, I)$, map it linearly, and add isotropic noise:
+
+$$
+x = Wz + \mu + \varepsilon, \qquad \varepsilon \sim \mathcal{N}(0, \sigma^2 I).
+$$
+
+As a linear function of Gaussians, $x$ is Gaussian, with mean $\mu$ and covariance
+
+$$
+C = WW^\top + \sigma^2 I.
+$$
+
+The model says: the data vary a lot along $k$ directions (the columns of $W$) and a little, equally, in every direction.
+It uses about $dk$ covariance parameters instead of the $d(d + 1)/2$ of a full Gaussian.
+
+**The maximum-likelihood fit is PCA.**
+Let $\lambda_j$ and $u_j$ be the eigenvalues and eigenvectors of the covariance with $1/n$ normalization.
+Tipping and Bishop showed that the likelihood is maximized by
+
+$$
+\sigma^2 = \frac{1}{d - k}\sum_{j > k}\lambda_j, \qquad W = U_k\,(\Lambda_k - \sigma^2 I)^{1/2} R,
+$$
+
+where $R$ is any $k \times k$ rotation.
+The noise variance is the average discarded variance, and $W$ spans the principal subspace.
+The rotation is genuinely free: $WR(WR)^\top = WW^\top$, so rotated latent spaces give the same distribution, and the lab checks that the likelihood does not change.
+As $\sigma^2 \to 0$, the posterior mean of $z$ given $x$ becomes the PCA projection (problem 4).
+
+**Choosing $k$ on held-out data.**
+Training likelihood always increases with $k$, because a bigger model can mimic a smaller one.
+Likelihood on held-out data does not: extra components start fitting the noise of the training set.
+The lab fits PPCA on 500 points from the 5-dimensional data above and scores another 500:
+
+| $k$ | $\sigma^2$ | Train log-lik. | Test log-lik. |
+| --- | --- | --- | --- |
+| 0 | 0.528 | −27,491 | −27,994 |
+| 2 | 0.245 | −19,585 | −19,522 |
+| 4 | 0.110 | −11,662 | −11,939 |
+| **5** | 0.086 | −9,541 | **−10,200** |
+| 6 | 0.085 | −9,507 | −10,255 |
+| 10 | 0.081 | −9,383 | −10,347 |
+| 20 | 0.071 | −9,191 | −10,543 |
+| 40 | 0.054 | −9,030 | −10,784 |
+
+The test likelihood peaks at the true dimension, and $\sigma^2$ settles near the true noise variance $0.3^2 = 0.09$.
+Beyond $k = 5$, each extra component improves the training fit by about 35 and worsens the test fit.
+
+**Relatives.**
+**Factor analysis** replaces $\sigma^2 I$ with a diagonal matrix, allowing a different noise level per feature; it has no closed form and is fit by EM (lesson 03.05).
+A variational autoencoder (Unit 18) keeps the same picture, a low-dimensional Gaussian latent and a noisy decoder, but makes the decoder a neural network.
+
+## 3. Nonlinear embeddings: t-SNE
+
+PCA keeps the directions of large variance, which are often not the ones a person wants to see.
+Clusters that differ in many small directions are mashed together in the top two components.
+For visualization, we usually want something else: points that are neighbors in the original space should be neighbors in the picture.
+
+**t-SNE** (van der Maaten and Hinton, 2008) does this in three steps.
+
+**Step 1: neighbor probabilities in the original space.**
+For each point $i$, define a distribution over the other points that favors near ones:
+
+$$
+p_{j \mid i} = \frac{\exp(-\lVert x_i - x_j \rVert^2/2\sigma_i^2)}{\sum_{l \ne i}\exp(-\lVert x_i - x_l \rVert^2/2\sigma_i^2)}.
+$$
+
+Each point gets its own width $\sigma_i$: narrow in dense regions, wide in sparse ones.
+The widths are set by a single user parameter, the **perplexity**, through the requirement $e^{H(p_{\cdot \mid i})} = \text{perplexity}$, where $H$ is the entropy in nats.
+A uniform distribution over $m$ neighbors has perplexity exactly $m$, so perplexity is an effective number of neighbors; typical values are 5 to 50.
+The entropy decreases monotonically as $\sigma_i$ shrinks (problem 6), so each $\sigma_i$ is found by bisection.
+The conditional probabilities are then symmetrized: $p_{ij} = (p_{j \mid i} + p_{i \mid j})/2n$, which sums to 1 over all pairs.
+
+**Step 2: neighbor probabilities in the picture.**
+Place points $y_1, \ldots, y_n \in \mathbb{R}^2$ and define
+
+$$
+q_{ij} = \frac{(1 + \lVert y_i - y_j \rVert^2)^{-1}}{\sum_{k \ne l}(1 + \lVert y_k - y_l \rVert^2)^{-1}},
+$$
+
+using a Student-t kernel with one degree of freedom instead of a Gaussian.
+Its heavy tails solve the **crowding problem**.
+In 50 dimensions, a point can have many neighbors all at nearly the same moderate distance; in 2 dimensions there is not enough room for them (at most three points can be mutually equidistant in the plane).
+With a heavy-tailed kernel, moderately far points can be placed much farther away in the picture at little cost, which leaves room for clusters to separate (problem 7).
+
+**Step 3: match them.**
+Minimize $\operatorname{KL}(P \Vert Q) = \sum_{i \ne j} p_{ij}\log(p_{ij}/q_{ij})$ over the $y_i$ by gradient descent.
+The gradient has a clean form (problem 5):
+
+$$
+\frac{\partial\,\operatorname{KL}}{\partial y_i} = 4\sum_j (p_{ij} - q_{ij})\,\frac{y_i - y_j}{1 + \lVert y_i - y_j \rVert^2}.
+$$
+
+Read it as springs: pairs with $p_{ij} > q_{ij}$ (too far apart in the picture) attract, and pairs with $p_{ij} < q_{ij}$ repel.
+The KL divergence is asymmetric in a useful way: placing true neighbors (large $p_{ij}$) far apart costs a lot, while placing non-neighbors close costs little.
+So t-SNE preserves **local** structure and is free to distort global structure.
+
+**Optimization details.**
+Start from tiny random positions, use momentum, and for the first 100 or so iterations multiply $P$ by about 12.
+This **early exaggeration** makes the attractive forces dominate, so clusters form tight clumps that can move past each other before settling.
+Exact t-SNE costs $O(n^2)$ per iteration; practical implementations approximate the repulsive forces with Barnes-Hut trees or interpolation to reach $O(n\log n)$ or $O(n)$.
+
+**In the lab.**
+Six clusters of 80 points each in $\mathbb{R}^{50}$; exact t-SNE with 750 iterations took 10 seconds.
+A good summary of how well a 2-D picture keeps neighborhoods is the fraction of each point's 10 nearest neighbors in the original space that are also among its 10 nearest in the picture:
+
+| Method | Neighbors kept (of 10) |
+| --- | --- |
+| PCA, top 2 components | 18.7% |
+| t-SNE, perplexity 2 | 28.9% |
+| t-SNE, perplexity 5 | 32.5% |
+| t-SNE, perplexity 30 | 38.6% |
+| t-SNE, perplexity 100 | 24.0% |
+
+Both methods separated these well-spaced clusters, but t-SNE kept twice as many neighborhoods.
+Perplexity matters: too small and the picture fragments clusters into specks, too large and it starts to blur the local structure it was built to keep.
+
+**How to misread a t-SNE plot.**
+The lab's `two_spreads` data have two clusters, one with ten times the spread of the other (the measured ratio is 9.6).
+In the t-SNE embedding, the ratio of their spreads is 0.98: they look the same size.
+This is by design, since each point's $\sigma_i$ adapts to the local density.
+The lessons from Wattenberg, Viégas, and Johnson's interactive article (see Readings) are worth memorizing:
+
+- Cluster **sizes** in a t-SNE plot mean nothing.
+- **Distances between** clusters may mean nothing.
+- Random noise can look clustered, especially at low perplexity.
+- Always look at several perplexities and several random seeds before believing a shape.
+
+**UMAP** (McInnes, Healy, and Melville, 2018) works similarly.
+It builds a weighted $k$-nearest-neighbor graph in the original space and lays it out in 2-D by minimizing a cross-entropy between edge weights in the two spaces, with sampled repulsions instead of a global normalization.
+It is much faster than exact t-SNE and often keeps more global arrangement, though much of that difference comes from initialization (UMAP starts from a spectral layout), and all of the warnings above still apply.
+
+## 4. Density estimation with kernels
+
+Given samples $x_1, \ldots, x_n$ from an unknown density $f$, how do we estimate $f$?
+A histogram is the oldest answer, but it depends on where the bins start and is not smooth.
+A **kernel density estimate** places a Gaussian bump of width $h$ on every sample:
+
+$$
+\hat f_h(x) = \frac1n\sum_{i=1}^n \mathcal{N}(x \mid x_i, h^2 I).
+$$
+
+It is a mixture of $n$ Gaussians with equal weights and fixed shapes, so it integrates to 1 automatically.
+Evaluate it in log space with log-sum-exp; far from the data every bump underflows.
+
+**The bandwidth is everything.**
+Small $h$ gives a spiky estimate that tracks individual samples (high variance).
+Large $h$ blurs real structure away (high bias).
+In one dimension, the bias at $x$ is about $\tfrac{h^2}{2}f''(x)$ and the variance about $f(x)/(2\sqrt\pi\,nh)$, so the best $h$ shrinks like $n^{-1/5}$ and the mean squared error falls like $n^{-4/5}$ (problem 8).
+In $d$ dimensions the error falls like $n^{-4/(d + 4)}$: with $d = 1$, halving the error needs about 2.4 times as much data, with $d = 10$ about 11 times, and with $d = 50$ more than 10,000 times.
+This is the curse of dimensionality (lesson 01.11) in its most direct form, and it is why KDE is only used in low dimensions.
+
+**Choosing $h$.**
+You cannot pick $h$ by maximizing the likelihood of the training data: as $h \to 0$, each point's own bump makes the likelihood go to infinity, the same collapse you saw for Gaussian mixtures in lesson 03.05.
+Instead use the **leave-one-out** likelihood, scoring each point under the estimate built from the others.
+**Silverman's rule of thumb**, $h = \big(n(d + 2)/4\big)^{-1/(d + 4)}\cdot\hat\sigma$, is the formula that would be optimal if the data were Gaussian.
+
+The lab's data are 500 points on a noisy ring of radius 3:
+
+| Bandwidth $h$ | Leave-one-out log-lik. |
+| --- | --- |
+| 0.05 | −2,530 |
+| 0.1 | −1,700 |
+| **0.2** | **−1,591** |
+| 0.3 | −1,613 |
+| 0.5 | −1,715 |
+| 1.0 | −1,960 |
+| 2.0 | −2,246 |
+
+Silverman's rule gives $h = 0.76$, nearly four times too wide, because a ring is far from one Gaussian bump.
+Use rules of thumb as starting points, and cross-validate when you can.
+
+## 5. Anomaly detection
+
+An **anomaly** is a point that is unlikely under the distribution of normal data.
+The cleanest recipe follows directly: estimate the density of normal data and flag points with low density.
+
+The simplest density is a single Gaussian.
+Its negative log-density is, up to constants, the squared **Mahalanobis distance** $(x - \mu)^\top\Sigma^{-1}(x - \mu)$, which measures distance from the mean in units of the data's own spread.
+It works well for roughly elliptical data, and fails completely when the data are not.
+
+The lab puts 50 anomalies uniformly inside the hole of the ring:
+
+| Detector | AUC |
+| --- | --- |
+| Mahalanobis distance | 0.000 |
+| KDE, $h$ from 0.1 to 1.0 | 1.000 |
+| KDE, $h = 3$ | 0.000 |
+
+An AUC of 0.5 is random guessing; 0 means the scores are perfectly backwards.
+The Gaussian's density peaks at the mean, which is exactly where the anomalies sit, so it ranks every anomaly as more normal than every normal point.
+The KDE sees the hole and gets every pair right, for every reasonable bandwidth.
+A KDE with $h = 3$ oversmooths the ring into one blob centered on the hole and fails just as badly.
+
+Other common detectors follow the same idea with different density proxies: PCA reconstruction error (points far from the principal subspace are unusual), distance to the $k$-th nearest neighbor, isolation forests (anomalies are isolated by few random splits), and the reconstruction error or likelihood of a deep generative model.
+In high dimensions, deep generative models can assign **higher** likelihood to some out-of-distribution data than to their training data, so "low likelihood means anomalous" is less reliable there than it looks.
+
+## Summary
+
+- PCA keeps the top eigenvectors of the covariance; it maximizes retained variance and minimizes squared reconstruction error, and the error equals the discarded variance. Compute it with the SVD of the centered data, and standardize features with different units.
+- Probabilistic PCA is the Gaussian latent-variable model $x = Wz + \mu + \varepsilon$; its maximum-likelihood fit is PCA plus a noise variance equal to the average discarded eigenvalue. Held-out likelihood chooses the dimension.
+- t-SNE matches neighbor probabilities set by perplexity to Student-t probabilities in 2-D by minimizing $\operatorname{KL}(P \Vert Q)$. It keeps local neighborhoods; cluster sizes and between-cluster distances in its plots are not meaningful.
+- KDE estimates a density with one bump per point. Choose the bandwidth by leave-one-out likelihood; its error rate degrades quickly with dimension.
+- Low density flags anomalies, but only if the density model can represent the shape of normal data.
+
+## Readings
+
+- **Required:** Bishop, [*Pattern Recognition and Machine Learning*](https://www.microsoft.com/en-us/research/publication/pattern-recognition-machine-learning/) (free PDF), sections 12.1-12.2 (about 1.5 hours): PCA both ways and probabilistic PCA, with its EM algorithm.
+- **Required:** Wattenberg, Viégas, and Johnson, ["How to Use t-SNE Effectively"](https://distill.pub/2016/misread-tsne/) (Distill, 2016; about 30 minutes): interactive examples of every misreading in section 3.
+- **Optional:** van der Maaten and Hinton, ["Visualizing Data using t-SNE"](https://www.jmlr.org/papers/volume9/vandermaaten08a/vandermaaten08a.pdf) (JMLR, 2008): the original paper, with the crowding argument and the gradient derivation.
+- **Optional:** Shlens, ["A Tutorial on Principal Component Analysis"](https://arxiv.org/abs/1404.1100) (2014): a slow, careful derivation of PCA and the SVD connection.
+
+## Tutor checkpoint
+
+<TutorCheckpoint />
+
+## Problem set
+
+Write your answers in `workspace/problems/03.06.md`.
+[Solutions](/units/03-classical-ml/06-dimred-density-solutions/) are on a separate page.
+
+**Problem 1 (maximum variance).**
+Prove that the unit vector maximizing $u^\top Su$ is a top eigenvector of $S$, using a Lagrange multiplier and then, separately, by expanding $u$ in the eigenbasis of $S$.
+
+**Problem 2 (reconstruction error).**
+Show that for an orthonormal $U_k \in \mathbb{R}^{d \times k}$ the total reconstruction error of the centered data is $\sum_i\lVert x_i\rVert^2 - (n - 1)\operatorname{tr}(U_k^\top SU_k)$.
+Conclude that the error is minimized by the top $k$ eigenvectors, with minimum value $(n - 1)\sum_{j > k}\lambda_j$.
+You may use Ky Fan's inequality: $\operatorname{tr}(U_k^\top SU_k) \le \sum_{j \le k}\lambda_j$ for orthonormal $U_k$.
+
+**Problem 3 (SVD versus covariance).**
+Show how the principal components, eigenvalues, and scores follow from the SVD $X = U\Sigma V^\top$.
+If $X$ has condition number $10^6$, what is the condition number of $X^\top X$, and what does that imply in float64 for the smallest eigenvalues computed from $X^\top X$?
+
+**Problem 4 (PPCA).**
+(a) Derive the marginal covariance $C = WW^\top + \sigma^2I$.
+(b) Show that the posterior of $z$ given $x$ is Gaussian with mean $M^{-1}W^\top(x - \mu)$, where $M = W^\top W + \sigma^2I$.
+(c) With the maximum-likelihood $W$ and $R = I$, show that as $\sigma^2 \to 0$ this mean tends to $\Lambda_k^{-1/2}U_k^\top(x - \mu)$: the PCA scores, rescaled to unit variance.
+
+**Problem 5 (the t-SNE gradient).**
+Derive the gradient of $\operatorname{KL}(P \Vert Q)$ given in section 3.
+Write $w_{ij} = (1 + \lVert y_i - y_j \rVert^2)^{-1}$ and $Z = \sum_{k \ne l}w_{kl}$, and expand $\operatorname{KL} = \sum p_{ij}\log p_{ij} - \sum p_{ij}\log w_{ij} + \log Z$.
+
+**Problem 6 (perplexity calibration).**
+For $p_j \propto e^{-\beta d_j}$, show that $\frac{dH}{d\beta} = -\beta\operatorname{Var}_p(d)$, so the entropy decreases in $\beta$ and bisection is valid.
+What is the perplexity when all $d_j$ are equal, and when one $d_j$ is much smaller than the rest?
+
+**Problem 7 (crowding).**
+Show that at most $m + 1$ points in $\mathbb{R}^m$ can be mutually equidistant.
+Use this to explain why a Gaussian kernel in the embedding forces moderately distant points too close together, and how a heavy-tailed kernel helps.
+
+**Problem 8 (KDE bandwidth).**
+In one dimension, show that $\mathbb{E}\hat f_h(x) = f(x) + \tfrac{h^2}{2}f''(x) + O(h^4)$ and $\operatorname{Var}\hat f_h(x) \approx f(x)/(2\sqrt\pi\,nh)$ for a smooth $f$.
+Find the $h$ that minimizes the approximate mean squared error, and how that error scales with $n$.
+
+## Lab
+
+<Lab dir="03.06-dimred" compute="Laptop CPU" hours={3} />
+
+You will build PCA, probabilistic PCA with held-out model selection, exact t-SNE with a finite-difference-checked gradient, and kernel density estimates with leave-one-out bandwidths, and catch anomalies that a Gaussian model ranks as the most normal points of all.
+
+## Rabbit holes
+
+- **Kernel PCA.**
+  Run PCA on the kernel matrix of lesson 03.02 instead of the covariance, which finds nonlinear components; Isomap and Laplacian eigenmaps are close relatives built on neighbor graphs.
+- **Random projections.**
+  The Johnson-Lindenstrauss lemma (lesson 01.11) says a random linear map to $O(\log n/\epsilon^2)$ dimensions preserves all pairwise distances within $1 \pm \epsilon$, with no learning at all.
+- **Sparse and robust PCA.**
+  Variants that force sparse loadings (interpretable components) or separate a low-rank matrix from sparse corruption, by convex optimization.
+- **Normalizing flows and diffusion models.**
+  The modern density estimators of Unit 18 scale to images, where KDE is hopeless.
+
+## External resources
+
+All free:
+
+- [StatQuest, "Principal Component Analysis (PCA), Step-by-Step"](https://www.youtube.com/watch?v=FgakZw6K1QQ): a gentle visual walk through PCA and explained variance.
+- [StatQuest, "t-SNE, Clearly Explained"](https://www.youtube.com/watch?v=NEaUSP4YerM): the intuition behind neighbor probabilities and the t-distribution.
+- [Coenen and Pearce, "Understanding UMAP"](https://pair-code.github.io/understanding-umap/): an interactive comparison of UMAP and t-SNE, and how their parameters change the picture.
+- [McInnes, Healy, and Melville, "UMAP"](https://arxiv.org/abs/1802.03426) (2018): the UMAP paper, for its algorithm section.
