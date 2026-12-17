@@ -1,0 +1,299 @@
+---
+title: Game-tree search with chance
+description: Minimax and alpha-beta reviewed with the Knuth-Moore analysis, the machinery of practical engines (iterative deepening, transposition tables with Zobrist hashing, evaluation functions, quiescence), expectimax and pruning with chance nodes, and solving a dice game with cycles by value iteration.
+sidebar:
+  label: 02.02 Game-tree search with chance
+lesson:
+  id: '02.02'
+  hours: 6
+  accurateAsOf: '2026-12-17'
+  prereqs:
+    hard: ['02.01']
+    soft: []
+  subskills:
+    - Minimax and negamax values of zero-sum games
+    - Alpha-beta correctness, fail-soft bounds, and the Knuth-Moore minimal tree
+    - Move ordering and iterative deepening
+    - Transposition tables, Zobrist hashing, and storing bounds correctly
+    - Evaluation functions, the horizon effect, and quiescence search
+    - Expectimax and expectiminimax, and why evaluation scale matters with chance
+    - Pruning at chance nodes (Star1)
+    - Games with cycles and solving them by value iteration
+---
+
+import TutorCheckpoint from '../../../../components/TutorCheckpoint.astro';
+import Lab from '../../../../components/Lab.astro';
+
+## Why this matters
+
+Game-tree search is the oldest success story of AI, from Shannon's 1950 paper on chess programs to Deep Blue in 1997 and today's engines, which combine alpha-beta search with neural network evaluations.
+AlphaZero (Unit 13) replaced alpha-beta with Monte Carlo tree search, but kept the central idea: look ahead through the tree of possible futures and back up values.
+
+You have built an alpha-beta engine, so the first half of this lesson moves quickly and concentrates on what is easy to miss: exactly how much alpha-beta saves and why move ordering decides it, and how to make transposition tables correct when the stored values are only bounds.
+The second half is new ground: games with **chance**.
+Dice, shuffled cards, and the random next piece of a falling-block puzzle all add nodes where nature, not a player, chooses.
+The agent of Unit 12 looks ahead exactly this way, over the possible next pieces.
+Chance changes what search can prune, what an evaluation function must mean, and, when positions can repeat, whether search terminates at all.
+
+**Buzzword decoder.**
+
+- **Zero-sum game:** one player's gain is the other's loss, so a single number describes the outcome.
+- **Ply:** one move by one player. "Depth 6" means 6 plies, three moves each.
+- **Minimax value:** the outcome under best play by both sides.
+- **Negamax:** minimax written with one function, using "my value is minus my opponent's value".
+- **Alpha-beta pruning:** skipping branches that provably cannot change the decision.
+- **Transposition:** the same position reached by different move orders.
+- **Zobrist hashing:** a fast incremental hash of a board position built from XORs of random keys.
+- **Horizon effect:** a depth-limited search failing to see a consequence just beyond its depth.
+- **Expectimax:** search where chance nodes take the probability-weighted average of their children.
+
+## 1. Minimax and negamax, briefly
+
+A two-player, zero-sum game with perfect information has a **game tree**: nodes are positions, edges are moves, and leaves are finished games with a payoff for the first player (MAX), which the second player (MIN) wants to minimize.
+The **minimax value** of a node is its payoff under best play:
+
+$$
+V(s) = \begin{cases} \text{payoff}(s) & s \text{ terminal}, \\ \max_{s'} V(s') & \text{MAX to move}, \\ \min_{s'} V(s') & \text{MIN to move}. \end{cases}
+$$
+
+In **negamax** form, every value is from the point of view of the player to move, and $V(s) = \max_{s'} -V(s')$, which removes the case split.
+
+Tic-tac-toe is small enough to search completely.
+Its full game tree has 549,946 nodes, but only 5,478 distinct positions, and its value is a draw; you will compute all three numbers in the lab.
+Chess is different: Shannon estimated about $10^{120}$ possible games, so real programs search to a limited depth and **evaluate** the positions at the frontier with a heuristic, as in section 3.
+
+## 2. Alpha-beta and the Knuth-Moore analysis
+
+Alpha-beta search carries a window $(\alpha, \beta)$: $\alpha$ is the value MAX can already guarantee elsewhere, and $\beta$ the value MIN can already guarantee.
+Once a node's value is known to lie outside the window, the rest of its children cannot affect the decision at the root, and the search stops there.
+Precisely, a **fail-soft** alpha-beta search of node $s$ with window $(\alpha, \beta)$ returns a number $v$ such that (problem 1):
+
+- if $\alpha < v < \beta$, then $v = V(s)$ exactly;
+- if $v \le \alpha$, then $V(s) \le v$ (it **failed low**: $v$ is an upper bound);
+- if $v \ge \beta$, then $V(s) \ge v$ (it **failed high**: $v$ is a lower bound).
+
+With the window $(-\infty, \infty)$ at the root, the result is exact.
+
+How much does it save?
+That depends entirely on the order in which children are searched.
+**Knuth and Moore (1975)** showed that on a uniform tree with branching factor $b$ and depth $d$, if the best move is always searched first, alpha-beta examines exactly
+
+$$
+b^{\lceil d/2 \rceil} + b^{\lfloor d/2 \rfloor} - 1
+$$
+
+leaves, and that no algorithm can prove the minimax value by examining fewer.
+That is roughly $2b^{d/2}$ instead of $b^d$: with the same budget, alpha-beta with perfect ordering searches **twice as deep**.
+The idea behind the count: to prove a value, one player must show one good move at each of their nodes (a single child), while the other player must refute every alternative (all children), and these roles alternate down the tree (problem 2).
+
+The lab measured leaf counts on random trees with leaf values uniform in $[-1, 1]$:
+
+| $b$, $d$ | Minimax | Alpha-beta, natural order | Alpha-beta, worst-first | Alpha-beta, best-first | Knuth-Moore formula |
+| --- | --- | --- | --- | --- | --- |
+| 6, 6 | 46,656 | 5,841 | 39,606 | 431 | 431 |
+| 8, 5 | 32,768 | 4,415 | - | 575 | 575 |
+| 4, 8 | 65,536 | 8,233 | - | 511 | 511 |
+
+"Natural order" here is the arbitrary order in which the tree lists children, so it behaves like random ordering; best-first used an oracle that knows the exact values.
+Real engines approach the best-first column with cheap ordering signals:
+
+- **Iterative deepening:** search to depth 1, then 2, then 3, and so on, and search the best move from the previous iteration first. As with IDA* (lesson 02.01), the repeated shallow searches cost little, and they also give an answer whenever time runs out.
+- **The transposition-table move:** the best move stored for this position from an earlier search.
+- **Captures first**, ordered by the value of the captured piece, and **killer moves** and the **history heuristic**, which remember moves that caused cutoffs elsewhere at the same depth.
+
+Good ordering brings the effective branching factor toward $\sqrt{35} \approx 6$, down from the 35 or so legal moves in a typical chess position; modern engines go far below that by also searching unpromising moves less deeply (null-move pruning, late-move reductions), which gives up the exactness of pure alpha-beta.
+Refinements like **principal variation search** (search the first move with the full window, then try to prove each other move is worse with a cheap zero-width window) and **aspiration windows** (start the root search with a narrow window around the previous iteration's value) build on the fail-soft guarantees above.
+
+## 3. Practical engines: evaluation, horizons, and transpositions
+
+**Evaluation functions.**
+At the depth limit, the search calls an evaluation function that estimates the value of the position.
+For decades these were hand-written weighted sums of features (material, mobility, king safety, pawn structure), with weights tuned by hand, by self-play, or by a genetic algorithm, as you did.
+Since 2020, the strongest engine, Stockfish, uses a small neural network evaluation called NNUE, designed to be updated incrementally as moves are made so that it is fast enough for alpha-beta's millions of nodes per second.
+Unit 12 trains a value function for the falling-block puzzle in the same spirit.
+
+**The horizon effect and quiescence search.**
+A depth-limited search can stop in the middle of an exchange, for example right after capturing a pawn with a queen that will be recaptured next move, and badly misjudge the position.
+**Quiescence search** extends the search at the frontier with captures (and sometimes checks) only, until the position is quiet, and evaluates only quiet positions.
+A related trick is to let a player "stand pat" (decline to capture) in quiescence search, so the extension cannot force bad captures.
+
+**Transposition tables and Zobrist hashing.**
+Different move orders often reach the same position: in tic-tac-toe, the 549,946 nodes of the game tree are only 5,478 positions.
+A **transposition table** is a hash table from positions to search results, consulted before searching a node.
+**Zobrist hashing** (Zobrist, 1970) makes the key cheap: assign a random 64-bit number to each (square, piece) pair, and hash a position as the XOR of the numbers of its occupied squares (plus one for the side to move, in games where that is not determined by the board).
+Making or unmaking a move updates the hash with one or two XORs, because XOR is its own inverse.
+Distinct positions collide with probability about $2^{-64}$ per pair, so the chance of any collision among $N$ stored positions is about $N^2/2^{65}$ by the birthday bound (problem 4).
+
+The subtle part is what to store.
+An alpha-beta search often returns only a bound (section 2), so each entry needs a flag:
+
+- **EXACT** if the value was inside the window;
+- **LOWER** if it failed high, so the true value is at least the stored value;
+- **UPPER** if it failed low, so the true value is at most the stored value.
+
+On a later visit with a different window, an EXACT entry can be returned at once, while a bound can only tighten the window, and is returned only if it alone causes a cutoff.
+Storing a bound as if it were exact is a classic bug: it gives correct results for most searches and wrong ones for a few, depending on which windows happen to visit each position first.
+The lab's tests reuse one table across 1,500 searches with different windows to catch it.
+
+On tic-tac-toe, the lab measured:
+
+| Search of the empty board | Nodes visited |
+| --- | --- |
+| Plain minimax (the full game tree) | 549,946 |
+| Alpha-beta, no table | 18,297 |
+| Alpha-beta with a transposition table | 4,777 |
+
+## 4. Chance nodes and expectimax
+
+In games with dice or random draws, the tree also contains **chance nodes**, whose children are the possible random outcomes, each with a probability.
+The natural value of a chance node is the expected value of its children, which gives **expectiminimax**:
+
+$$
+V(s) = \begin{cases} \max_{s'} V(s') & \text{MAX to move}, \\ \min_{s'} V(s') & \text{MIN to move}, \\ \sum_{s'} P(s' \mid s)\, V(s') & \text{chance node}. \end{cases}
+$$
+
+With a single player against chance, as in a falling-block puzzle (choose a placement, then the next piece is random), it is called **expectimax**.
+
+**Evaluation must be on the right scale.**
+In minimax, only the **order** of leaf values matters: applying any increasing function to every leaf value does not change which move is chosen.
+With chance nodes that is false: the average of transformed values is not the transformed average, so a transformation can change the decision (problem 6).
+Expectimax needs leaf values that are proportional to what you actually care about in expectation, such as the probability of winning or the expected score.
+This is one reason the value functions of reinforcement learning (Unit 11) are defined as expected returns.
+
+**Pruning with chance.**
+At a chance node, one bad outcome does not settle the value, because the other outcomes still count, so plain alpha-beta cutoffs do not apply.
+But if leaf values are known to lie in an interval $[L, U]$, partial information still bounds the average.
+After seeing the first $i$ of $n$ equally likely children, with sum $S_i$, the node's value lies between $\frac{S_i + (n - i)L}{n}$ and $\frac{S_i + (n - i)U}{n}$, and once one of these bounds is outside the window, the node can be cut off.
+**Star1** (Ballard, 1983) goes one step further and passes each child a window computed so that the child's own search stops as soon as the parent's cutoff is guaranteed (problem 7).
+
+The savings are real but much smaller than in deterministic games.
+On random trees whose levels alternate between decision and chance nodes, the lab measured:
+
+| Tree | Expectiminimax leaves | Star1 leaves |
+| --- | --- | --- |
+| $b = 4$, $d = 6$, max and chance | 4,096 | 3,270 |
+| $b = 5$, $d = 6$, max, chance, min, chance | 15,625 | 11,910 |
+| $b = 3$, $d = 10$, max and chance | 59,049 | 43,578 |
+
+Star2 adds a cheap probing phase that searches one child of each successor first to get tighter bounds, and does better with good move ordering.
+In practice, chance multiplies the branching factor, so games with chance are searched only a few plies deep: backgammon programs look two or three plies ahead, and a falling-block agent typically looks at the current piece and one random next piece, with the rest of the future summarized by a learned evaluation.
+
+## 5. When positions repeat: Pig and value iteration
+
+**Pig** is a simple dice game.
+On your turn, you repeatedly roll one die.
+A roll of 1 ends your turn and loses everything rolled during it; any other roll adds to your **turn total**.
+At any time you may instead **hold**, adding the turn total to your banked score and ending your turn.
+The first player to reach 100 points wins.
+
+A position is (your banked score $i$, the opponent's score $j$, your turn total $k$), with you to move.
+Let $P(i, j, k)$ be your probability of winning under optimal play by both sides.
+Holding passes the turn to an opponent who faces $(j, i + k, 0)$, and rolling a 1 passes the turn with nothing banked, so
+
+$$
+\begin{aligned}
+P_{\text{hold}}(i, j, k) &= 1 - P(j, i + k, 0), \\
+P_{\text{roll}}(i, j, k) &= \tfrac{1}{6}\left(1 - P(j, i, 0)\right) + \tfrac{1}{6}\sum_{r=2}^{6} P(i, j, k + r), \\
+P(i, j, k) &= \max\left(P_{\text{hold}}, P_{\text{roll}}\right),
+\end{aligned}
+$$
+
+where any position with $i + k \ge 100$ counts as a win (probability 1).
+
+This is expectimax, but the game graph has **cycles**: if both players roll a 1 on their first roll, the game returns to $(0, 0, 0)$.
+A recursive search would never terminate, and there is no bottom from which to back values up.
+Instead, treat the equations as a fixed-point problem: start from $P = 0$ everywhere and repeatedly apply the right-hand side to all positions at once.
+This is **value iteration**, the central algorithm of Unit 11.
+For Pig it converges to the true win probabilities, although that is less automatic than in Unit 11's single-agent setting, because the opponent's value enters with a minus sign.
+Vectorized with NumPy, it solves Pig to 100 points (a million positions) in under a minute.
+
+What the lab found:
+
+- Under optimal play, the first player wins with probability 0.5306, the 53.06% that Neller and Presser (2004) computed.
+- At the start of the game, the optimal policy keeps rolling until the turn total reaches 21. The popular rule "hold at 20" is close at the start but ignores the scores, and the optimal policy beat it in 57.8% of 20,000 games when moving first and 51.4% when moving second.
+- The goal changes the strategy qualitatively. In a race to 20 it is **never** optimal to hold: always rolling wins the most. In a race to 40, the optimal player at the start holds at 18.
+
+Pig is a small example of a **stochastic game**: a two-player game played on a Markov chain.
+Unit 11 develops value iteration for Markov decision processes, where convergence is guaranteed by a contraction argument, and Unit 13 returns to stochastic and imperfect-information games, where the right solution concept is subtler.
+
+## Summary
+
+- Minimax backs up values through a game tree; negamax writes it as $V(s) = \max -V(s')$.
+- Fail-soft alpha-beta returns the exact value inside the window and a valid bound outside it. With best-first ordering it examines exactly $b^{\lceil d/2 \rceil} + b^{\lfloor d/2 \rfloor} - 1$ leaves (Knuth and Moore), doubling the reachable depth; iterative deepening, transposition-table moves, and killer and history heuristics approximate that ordering.
+- Depth-limited engines need evaluation functions (now often small neural networks) and quiescence search against the horizon effect. Transposition tables with Zobrist hashing remove duplicate work, but must store whether each value is exact, a lower bound, or an upper bound.
+- Chance nodes average their children (expectimax). Leaf values must then be on a meaningful scale such as win probability, pruning needs bounded values (Star1) and saves much less, and search depth is small.
+- When positions can repeat, as in Pig, recursion fails, and the value equations are solved as a fixed point by value iteration: the first player wins 53.06% of optimal games to 100.
+
+## Readings
+
+- **Required:** Berkeley CS188 textbook notes, ["Games"](https://inst.eecs.berkeley.edu/~cs188/textbook/games/), including ["Minimax"](https://inst.eecs.berkeley.edu/~cs188/textbook/games/minimax.html) and ["Expectimax"](https://inst.eecs.berkeley.edu/~cs188/textbook/games/expectimax.html) (about 1 hour): a quick second pass over sections 1, 2, and 4.
+- **Required:** Chess Programming Wiki, ["Alpha-Beta"](https://www.chessprogramming.org/Alpha-Beta) and ["Transposition Table"](https://www.chessprogramming.org/Transposition_Table) (about 1 hour): how real engines implement section 2 and 3, including bound flags and replacement schemes.
+- **Optional:** Chess Programming Wiki, ["Zobrist Hashing"](https://www.chessprogramming.org/Zobrist_Hashing): details such as hashing the side to move, castling rights, and en passant.
+- **Optional:** Neller and Presser's [Pig project page](https://cs.gettysburg.edu/projects/pig/): visualizations of the optimal Pig strategy computed in section 5.
+
+## Tutor checkpoint
+
+<TutorCheckpoint />
+
+## Problem set
+
+Write your answers in `workspace/problems/02.02.md`.
+[Solutions](/units/02-classical-ai/02-game-tree-search-solutions/) are on a separate page.
+
+**Problem 1 (fail-soft guarantees).**
+Prove by induction on the height of the tree that fail-soft alpha-beta, called with $\alpha < \beta$, returns $v$ with: $v = V(s)$ if $\alpha < v < \beta$; $V(s) \le v$ if $v \le \alpha$; $V(s) \ge v$ if $v \ge \beta$.
+
+**Problem 2 (the minimal tree).**
+(a) For $d = 2$ and branching factor $b$, show that with best-first ordering alpha-beta examines $2b - 1$ leaves, and explain why any algorithm must examine at least that many to prove the root's value.
+(b) Check that the formula $b^{\lceil d/2 \rceil} + b^{\lfloor d/2 \rfloor} - 1$ gives $2b - 1$ for $d = 2$ and $b^2 + b - 1$ for $d = 3$, and explain the $d = 3$ count in terms of which nodes need all their children examined.
+
+**Problem 3 (depth for a budget).**
+A chess engine can examine $10^9$ leaves per move, and the branching factor is about 35.
+How deep can minimax search? How deep can alpha-beta search with perfect ordering?
+
+**Problem 4 (hash collisions).**
+(a) Use the birthday bound to estimate the probability that some pair among $N$ positions shares a 64-bit Zobrist key, for $N = 5{,}478$ and for $N = 10^9$.
+(b) Real tables have far fewer slots than $2^{64}$ and use the low bits of the key as the index, storing other bits to verify a match. What goes wrong if only the index bits are used to identify a position?
+
+**Problem 5 (storing bounds).**
+Construct a small tree and a sequence of two searches of the same position with different windows such that storing a fail-low result with an EXACT flag leads the second search to a wrong value.
+
+**Problem 6 (scale matters with chance).**
+Give a tree with one MAX node choosing between two chance nodes (each with two equally likely leaves) and leaf values such that expectimax prefers the left move, but after applying the increasing transformation $x \mapsto x^3$ to every leaf it prefers the right move.
+Then show that for a tree with only MAX and MIN nodes, no increasing transformation can change the minimax decision.
+
+**Problem 7 (deriving Star1's window).**
+A chance node has $n$ equally likely children with values in $[L, U]$, and the sum of the first $i$ children's values is $S_i$.
+Child $i + 1$ is about to be searched; the parent's window is $(\alpha, \beta)$.
+Find the largest value $a$ such that, if child $i + 1$'s value is at most $a$, the parent's value is guaranteed to be at most $\alpha$ whatever the remaining children are, and the analogous $b$ for $\beta$.
+Check your answer against the formulas in the lab.
+
+**Problem 8 (Pig).**
+(a) Explain why a naive recursive expectimax for Pig never terminates.
+(b) In a race to 20, the solver never holds. Let $p$ be the probability that a player who always rolls reaches 20 in a single turn. Show that if both players always roll, the first player wins with probability $\frac{1}{2 - p}$.
+(c) Compute $p$ with a short recursion over the turn total, and check that $\frac{1}{2 - p}$ matches the solver's value 0.61556.
+(d) Give an intuitive reason why holding is never worthwhile in a race to 20 but is in a race to 100.
+
+## Lab
+
+<Lab dir="02.02-games" compute="Laptop CPU" hours={4} />
+
+You will verify the Knuth-Moore count exactly, solve tic-tac-toe with a Zobrist-hashed transposition table that stores bounds correctly, implement expectiminimax and Star1 pruning, and solve Pig by value iteration, checking the result against simulated games.
+
+## Rabbit holes
+
+- **Proof-number search.**
+  For proving wins and losses rather than estimating values, proof-number search grows the tree toward the nodes that are cheapest to prove; it was central to solving checkers (Schaeffer et al., 2007) and many smaller games.
+- **Retrograde analysis and endgame tablebases.**
+  Working backward from all checkmates, chess endgames with up to seven pieces have been solved completely, and engines look up perfect play in these tables; it is value iteration on a deterministic game.
+- **Neural evaluation in alpha-beta.**
+  The NNUE design (an efficiently updatable network whose first layer is recomputed incrementally after each move) shows how to fit a neural network inside a search that visits millions of nodes per second; compare it with AlphaZero's much slower network inside MCTS in lesson 02.03 and Unit 13.
+
+## External resources
+
+All free:
+
+- [UC Berkeley CS188 lecture videos (Fall 2018)](https://www.youtube.com/playlist?list=PLsOUugYMBBJENfZ3XAToMsg44W7LeUVhF): the lectures on adversarial search and on expectimax and utilities.
+- [Sebastian Lague, "Coding Adventure: Chess"](https://www.youtube.com/watch?v=U4ogK0MIzqk): building a chess engine with alpha-beta, move ordering, and transposition tables, with clear visualizations.
+- [Sebastian Lague, "Algorithms Explained: minimax and alpha-beta pruning"](https://www.youtube.com/watch?v=l-hh51ncgDI): a short refresher on section 2.
+- [Chess Programming Wiki](https://www.chessprogramming.org/Alpha-Beta): the reference for every engine technique in this lesson and many more.
