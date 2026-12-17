@@ -1,0 +1,159 @@
+---
+title: 'Solutions: Linear algebra for ML'
+description: Worked solutions to the lesson 01.01 problem set.
+sidebar:
+  hidden: true
+---
+
+Solutions to the [lesson 01.01](/units/01-math/01-linear-algebra/) problem set.
+Try each problem seriously before reading its solution; the point is the reasoning, not the answer.
+
+## Problem 1
+
+(a) $A^\top A = \begin{pmatrix} 3 & 4 \\ 0 & 5 \end{pmatrix} \begin{pmatrix} 3 & 0 \\ 4 & 5 \end{pmatrix} = \begin{pmatrix} 25 & 20 \\ 20 & 25 \end{pmatrix}$.
+Its eigenvalues are $25 \pm 20$, that is, 45 (eigenvector $(1, 1)/\sqrt{2}$) and 5 (eigenvector $(1, -1)/\sqrt{2}$).
+So $\sigma_1 = \sqrt{45} = 3\sqrt{5} \approx 6.708$ and $\sigma_2 = \sqrt{5} \approx 2.236$.
+
+(b) The semi-axes have lengths $\sigma_1 \approx 6.708$ and $\sigma_2 \approx 2.236$.
+
+(c) $\sigma_1 \sigma_2 = \sqrt{45 \cdot 5} = 15$, and $\det A = 3 \cdot 5 - 0 \cdot 4 = 15$.
+In general, $|\det A| = |\det U| \cdot |\det \Sigma| \cdot |\det V^\top| = 1 \cdot \prod_i \sigma_i \cdot 1$, since orthogonal matrices have determinant $\pm 1$.
+Geometrically: the unit square's image has area $|\det A|$, and the unit disk's image is an ellipse of area $\pi \sigma_1 \sigma_2$; both scale areas by the same factor.
+
+## Problem 2
+
+Orthogonal $Q$ preserves vector lengths, $\lVert Q x \rVert = \lVert x \rVert$, and therefore Frobenius norms too, since $\lVert QM \rVert_F^2 = \sum_j \lVert Q m_j \rVert^2 = \sum_j \lVert m_j \rVert^2$ over the columns $m_j$ (and similarly for multiplication on the right, applied to rows).
+
+**Spectral norm.**
+$\lVert A x \rVert = \lVert U \Sigma V^\top x \rVert = \lVert \Sigma y \rVert$ with $y = V^\top x$, and $\lVert y \rVert = \lVert x \rVert$.
+As $x$ ranges over unit vectors, so does $y$, and $\lVert \Sigma y \rVert^2 = \sum_i \sigma_i^2 y_i^2 \le \sigma_1^2 \sum_i y_i^2 = \sigma_1^2$, with equality at $y = e_1$.
+So $\lVert A \rVert_2 = \sigma_1$.
+
+**Frobenius norm.**
+$\lVert A \rVert_F = \lVert U \Sigma V^\top \rVert_F = \lVert \Sigma \rVert_F = \sqrt{\sum_i \sigma_i^2}$.
+
+## Problem 3
+
+The two columns are almost equal: they differ only in the last entry (0 versus 0.1).
+If that entry were 0.05 in both, the matrix would be exactly $(2, 1, 0.05)^\top (1, 1)$, which has rank 1.
+So a good guess for the best rank-1 approximation is $\begin{pmatrix} 2 & 2 \\ 1 & 1 \\ 0.05 & 0.05 \end{pmatrix}$, and the residual is $\begin{pmatrix} 0 & 0 \\ 0 & 0 \\ -0.05 & 0.05 \end{pmatrix}$, with Frobenius norm $0.05 \sqrt{2} \approx 0.0707$.
+Since the residual of the best rank-1 approximation has Frobenius norm $\sigma_2$ (for a $3 \times 2$ matrix there are only two singular values), and our guess is a rank-1 matrix, $\sigma_2 \le 0.0707$.
+
+Numerically, $\sigma_1 \approx 3.163$ and $\sigma_2 \approx 0.0707$, and the best rank-1 approximation is
+$\begin{pmatrix} 1.999 & 2.001 \\ 0.9995 & 1.0005 \\ 0.0500 & 0.0501 \end{pmatrix}$, extremely close to the guess.
+
+## Problem 4
+
+Write $A = U \Sigma V^\top$ with rank $r$, and change coordinates: $y = V^\top x$, $c = U^\top b$.
+Because $U$ is orthogonal, $\lVert A x - b \rVert = \lVert U^\top (A x - b) \rVert = \lVert \Sigma y - c \rVert$, and $\lVert x \rVert = \lVert y \rVert$.
+
+(a) $\lVert \Sigma y - c \rVert^2 = \sum_{i \le r} (\sigma_i y_i - c_i)^2 + \sum_{i > r} c_i^2$.
+The second sum does not depend on $y$, and the first is minimized (to zero) exactly when $y_i = c_i / \sigma_i$ for $i \le r$; the coordinates $y_i$ with $i > r$ are free.
+$x^* = A^+ b = V \Sigma^+ U^\top b$ corresponds to $y_i = c_i / \sigma_i$ for $i \le r$ and $y_i = 0$ for $i > r$, so it is a minimizer.
+
+(b) Every minimizer has the same $y_i$ for $i \le r$ and arbitrary $y_i$ for $i > r$, so its squared norm is $\lVert x^* \rVert^2 + \sum_{i > r} y_i^2$.
+This is larger than $\lVert x^* \rVert^2$ unless all the extra coordinates are zero, in which case it is $x^*$ itself.
+
+(c) The gradient is $A^\top (A x - b)$, which lies in the row space of $A$, spanned by $v_1, \ldots, v_r$.
+Starting from $x_0 = 0$, every iterate is a sum of such gradients, so it stays in this span: $y_i = 0$ for $i > r$ at every step.
+In the remaining coordinates, the iteration is $y_i \leftarrow y_i - \eta \sigma_i (\sigma_i y_i - c_i)$, which for $0 < \eta < 2 / \sigma_1^2$ converges to $c_i / \sigma_i$ (the error is multiplied by $1 - \eta \sigma_i^2$ each step, as in section 3).
+The limit is therefore $x^*$.
+Gradient descent picks out the minimum-norm solution, not because anything in the loss prefers it, but because it never moves in directions the data cannot see.
+
+## Problem 5
+
+(a) $v^\top X^\top X v = \lVert X v \rVert^2 \ge 0$, so $X^\top X$ is PSD.
+It is PD exactly when $\lVert Xv \rVert > 0$ for every $v \ne 0$, that is, when $X$ has trivial null space, which means full column rank.
+
+(b) $L(w) = \frac{1}{2N} (Xw - y)^\top (Xw - y)$, so $\nabla L = \frac{1}{N} X^\top (Xw - y)$ and $\nabla^2 L = \frac{1}{N} X^\top X$.
+Its eigenvalues are $\sigma_i(X)^2 / N$, so its condition number is $\left( \sigma_{\max}(X) / \sigma_{\min}(X) \right)^2 = \kappa(X)^2$.
+The square is why solving least squares through $X^\top X$ (the "normal equations") loses twice as many digits as a QR-based solve.
+
+(c) If features have wildly different scales, say one is measured in meters and another in micrometers, the columns of $X$ have very different norms, and $X^\top X$ has a diagonal with entries spread over many orders of magnitude, giving a huge condition number.
+Standardizing removes this source of ill-conditioning (and centering removes the large eigenvalue that a big shared mean creates).
+It does not help with **correlated** features.
+If $x_2 = x_1 + \text{small noise}$, both standardized, then $\frac{1}{N} X^\top X \approx \begin{pmatrix} 1 & 1 - \varepsilon \\ 1 - \varepsilon & 1 \end{pmatrix}$, with eigenvalues $2 - \varepsilon$ and $\varepsilon$, and the condition number is about $2 / \varepsilon$ regardless of scaling.
+Fixing that needs a rotation (decorrelation, as in PCA whitening), not a rescaling.
+
+## Problem 6
+
+(a) The function $\eta \mapsto \max_i |1 - \eta \lambda_i|$ only depends on the extreme eigenvalues, since $1 - \eta \lambda$ is monotone in $\lambda$: it is $\max(|1 - \eta \lambda_{\min}|, |1 - \eta \lambda_{\max}|)$.
+For small $\eta$, the first term dominates and decreases with $\eta$; for large $\eta$, the second term ($\eta \lambda_{\max} - 1$) dominates and increases with $\eta$.
+The minimum is where they are equal: $1 - \eta \lambda_{\min} = \eta \lambda_{\max} - 1$, so $\eta = 2 / (\lambda_{\min} + \lambda_{\max})$.
+The rate is $1 - \frac{2 \lambda_{\min}}{\lambda_{\min} + \lambda_{\max}} = \frac{\lambda_{\max} - \lambda_{\min}}{\lambda_{\max} + \lambda_{\min}} = \frac{\kappa - 1}{\kappa + 1}$.
+
+(b) About $\frac{\kappa}{2} \ln 10^6 = 5000 \times 13.8 \approx 69{,}000$ steps.
+
+(c) The factor for the steepest direction is $1 - \eta \lambda_{\max} < -1$.
+That coordinate flips sign every step and grows in magnitude by the factor $|1 - \eta \lambda_{\max}|$, so the iterate zigzags back and forth across the valley with ever-larger swings, and the loss eventually blows up, even though the other coordinates are still converging.
+In a neural network this looks like a loss that is fine for a while and then explodes.
+(Lesson 01.07 discusses the "edge of stability", where real networks train in a regime close to this boundary.)
+
+## Problem 7
+
+(a) Each map is Lipschitz with the stated constant: $x \mapsto W x$ with $\lVert W \rVert_2$, and ReLU with 1, since $|\max(a, 0) - \max(b, 0)| \le |a - b|$ coordinatewise.
+A composition of Lipschitz maps is Lipschitz with the product of the constants: $\lVert f(g(x)) - f(g(y)) \rVert \le L_f \lVert g(x) - g(y) \rVert \le L_f L_g \lVert x - y \rVert$.
+Applying this five times gives the bound.
+
+(b) Let $W_1 = 10\, e_1 e_1^\top$ and $W_2 = 10\, e_2 e_2^\top$, with any $W_3$.
+Then $\mathrm{relu}(W_1 x)$ lies along $e_1$, and $W_2$ maps it to zero, so $f$ is constant: its Lipschitz constant is 0, while the bound is $100 \lVert W_3 \rVert_2$.
+More generally, the bound is loose whenever the direction a layer stretches most is not the direction the previous layer outputs.
+
+(c) The bound grows like $2^L$ with depth, which suggests that activations or gradients explode.
+They do not, for two reasons.
+First, the spectral norm is the stretch in the **worst** direction; a typical vector $x$ is stretched by a random Gaussian matrix with $N(0, 1/d)$ entries by a factor of about 1, since $\mathbb{E} \lVert W x \rVert^2 = \lVert x \rVert^2$.
+Second, the worst directions of consecutive layers are unrelated, so they do not line up.
+ReLU then zeros out about half of the coordinates, which halves the squared norm, so with this scaling activations actually **shrink** with depth.
+That is why He initialization uses variance $2/d$ for ReLU networks (Unit 4).
+
+## Problem 8
+
+(a) $x^\top A x$ is a scalar, so it equals its trace, and by the cyclic property $\operatorname{tr}(x^\top A x) = \operatorname{tr}(A x x^\top)$.
+Trace and expectation are both linear, so they commute: $\mathbb{E}[x^\top A x] = \operatorname{tr}(A\, \mathbb{E}[x x^\top])$.
+Finally, $\mathbb{E}[x x^\top] = \Sigma + \mu \mu^\top$, so the result is $\operatorname{tr}(A \Sigma) + \operatorname{tr}(A \mu \mu^\top) = \operatorname{tr}(A \Sigma) + \mu^\top A \mu$.
+
+(b) Such a $z$ has mean 0 and covariance $I$ (each entry has variance 1, and distinct entries are independent), so $\mathbb{E}[z^\top A z] = \operatorname{tr}(A)$.
+For a neural network, the Hessian $H$ has as many rows as there are parameters, possibly billions, so it can never be formed.
+But a Hessian-vector product $H z$ costs about as much as a couple of gradient computations (lesson 01.02 shows how), so averaging $z^\top H z$ over a few random $z$ estimates $\operatorname{tr}(H)$, a measure of the curvature of the loss, at the cost of a few backward passes.
+
+## Problem 9
+
+(a) Let $x_k$ denote column $k$ of $X$, so $\operatorname{vec}(X)$ is $x_1, x_2, \ldots$ stacked.
+Column $j$ of $B X A^\top$ is $B X$ times column $j$ of $A^\top$, which is row $j$ of $A$: $B X (A_{j1}, \ldots, A_{jq})^\top = \sum_k A_{jk} B x_k$.
+Block row $j$ of $A \otimes B$ consists of the blocks $A_{j1} B, A_{j2} B, \ldots, A_{jq} B$, so block $j$ of $(A \otimes B) \operatorname{vec}(X)$ is $\sum_k A_{jk} B x_k$.
+The two agree for every $j$.
+
+(b) Directly: $A \otimes B$ has $n^4$ entries, so forming it takes $n^4$ memory and the matrix-vector product $n^4$ multiply-adds.
+With the identity: two $n \times n$ matrix products, about $2 n^3$ multiply-adds and $O(n^2)$ memory.
+For $n = 300$, as in the lab's speed test, that is $8.1 \times 10^9$ entries (about 65 GB in `float64`) versus $5.4 \times 10^7$ multiply-adds, which takes milliseconds.
+
+(c) Each factor is $4096 \times 4096$, so the two take $2 \times 4096^2 \times 4$ bytes $\approx 134$ MB.
+The full curvature matrix would be $(4096^2)^2 \times 4$ bytes $\approx 1.1 \times 10^{15}$ bytes, about 1.1 petabytes.
+
+## Problem 10
+
+(a) Each adapted matrix adds $r(d + k) = 8 \times 8192 = 65{,}536$ parameters.
+Two matrices per layer and 32 layers give $2 \times 32 \times 65{,}536 = 4{,}194{,}304$, about 4.2 million.
+
+(b) The attention projections have $4 \times 4096^2 \times 32 \approx 2.15$ billion parameters.
+Weights, gradients, and two Adam moments in `float32` take $4 \times 4 = 16$ bytes per parameter: about 34 GB.
+LoRA's 4.2 million trainable parameters need $16$ bytes each, about 67 MB.
+The frozen weights still have to be stored for the forward pass (about 8.6 GB in `float32`, half that in BF16), but they need no gradients or optimizer state.
+
+(c) The gradients of the loss $L$ with respect to the factors are $\nabla_B L = G A^\top$ and $\nabla_A L = B^\top G$, where $G = \nabla_W L$ is the gradient with respect to the full weight change.
+With $B = 0$ and $A$ random, $\nabla_A L = 0$ at step 0, but $\nabla_B L \ne 0$, so $B$ starts moving, and once $B \ne 0$, $A$ does too.
+The mirror choice, $A = 0$ and $B$ random, also starts at $BA = 0$ and also escapes, by the same argument with the roles swapped, so it works too.
+The two are not exactly equivalent once learning rates are considered: Hayou, Ghosh, and Yu, ["The Impact of Initialization on LoRA Finetuning Dynamics"](https://arxiv.org/abs/2406.08447) (2024), argue that the standard choice ($B = 0$) tolerates larger learning rates and tends to perform better.
+What does **not** work is initializing both to zero: then both gradients are zero forever.
+
+## Problem 11
+
+(a) The exact SVD of an $m \times n$ matrix with $m \ge n$ costs on the order of $m n^2 = 10^5 \times 10^8 = 10^{13}$ multiply-adds.
+The randomized SVD multiplies $A$ (or $A^\top$) by a matrix with $k + p = 60$ columns: once for the sketch, twice per power iteration, and once for $Q^\top A$, so 6 products of $m n \times 60 = 6 \times 10^{10}$ multiply-adds each, about $3.6 \times 10^{11}$ in total.
+The QR factorizations ($m \times 60$) and the small SVD ($60 \times n$) cost about $m \cdot 60^2 \approx 4 \times 10^8$ each, which is negligible.
+So the randomized SVD is roughly 30 times cheaper, and more when $k$ is smaller relative to $n$; it also only needs to stream over $A$ a few times, which matters when $A$ does not fit in memory.
+
+(b) With $q$ power iterations, the sketch is effectively taken of $(A A^\top)^q A$, which has the same singular vectors as $A$ but singular values $\sigma_i^{2q+1}$.
+What spoils the sketch is the mass in the unwanted directions $i > k$ relative to the wanted ones, which depends on ratios like $\sigma_{k+1} / \sigma_k$.
+After power iterations, those ratios become $(\sigma_{k+1} / \sigma_k)^{2q+1}$: a ratio of $0.9$ becomes $0.9^5 \approx 0.59$ after two iterations and $0.9^{7} \approx 0.48$ after three, so the unwanted directions are suppressed far more strongly.
+The lab's power-iteration test shows this on a matrix whose singular values decay by only 1% per index.

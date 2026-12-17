@@ -1,0 +1,355 @@
+---
+title: Linear algebra for machine learning
+description: The parts of linear algebra that ML leans on hardest - the SVD and low-rank approximation, positive semidefinite matrices and conditioning, matrix norms, trace and Kronecker identities, LoRA, and randomized SVD.
+sidebar:
+  label: 01.01 Linear algebra for ML
+lesson:
+  id: '01.01'
+  hours: 8
+  accurateAsOf: '2026-12-17'
+  prereqs:
+    hard: ['00.02']
+    soft: ['00.04']
+  subskills:
+    - The SVD, its geometry, and its relation to eigendecompositions of A^T A and A A^T
+    - Eckart-Young low-rank approximation and singular value "energy"
+    - Pseudoinverse and least squares
+    - Positive semidefinite matrices, quadratic forms, and the condition number's effect on gradient descent
+    - Matrix norms (spectral, Frobenius, nuclear) and Lipschitz bounds for networks
+    - Trace, vec, and Kronecker identities (and why K-FAC and Shampoo rely on them)
+    - Why low-rank adaptation (LoRA) works and what it costs
+    - Randomized SVD and random sketches
+---
+
+import TutorCheckpoint from '../../../../components/TutorCheckpoint.astro';
+import Lab from '../../../../components/Lab.astro';
+
+## Why this matters
+
+You already know linear algebra well: vector spaces, eigenvalues, the spectral theorem.
+This lesson does not reteach it.
+It picks out the handful of results that machine learning leans on hardest and shows where each one appears:
+
+- The **singular value decomposition** explains low-rank fine-tuning (LoRA), model compression, PCA, and the "effective rank" of learned weights.
+- **Positive semidefinite matrices** and the **condition number** explain why some loss landscapes are easy to optimize and others are slow.
+- **Matrix norms**, especially the spectral norm, bound how much a layer can amplify its input, which matters for stability, robustness, and newer optimizers such as Muon (lesson 01.08).
+- **Kronecker products** make second-order optimizers such as K-FAC and Shampoo affordable.
+- **Random sketches** let you factor matrices far too large for an exact SVD.
+
+**Buzzword decoder.**
+
+- **SVD (singular value decomposition):** writing any matrix as a rotation, then an axis-aligned scaling, then another rotation.
+- **Rank:** the dimension of a matrix's column space; **low rank** means it can be written as a product of thin matrices.
+- **PSD (positive semidefinite):** a symmetric matrix $H$ with $x^\top H x \ge 0$ for all $x$.
+- **Condition number:** the ratio of a matrix's largest to smallest singular value, a measure of how distorted it is.
+- **Spectral norm:** the largest factor by which a matrix stretches any vector.
+- **Kronecker product:** a way of combining two matrices into a big block matrix, $A \otimes B$.
+- **LoRA (low-rank adaptation):** fine-tuning a model by learning a low-rank change $BA$ to each weight matrix instead of changing the whole matrix.
+
+## 1. The singular value decomposition
+
+**Theorem.**
+Every real $m \times n$ matrix $A$ can be written as
+
+$$
+A = U \Sigma V^\top ,
+$$
+
+where $U$ ($m \times m$) and $V$ ($n \times n$) are orthogonal, and $\Sigma$ ($m \times n$) is zero except for nonnegative diagonal entries $\sigma_1 \ge \sigma_2 \ge \cdots \ge 0$, the **singular values**.
+
+Equivalently, $A = \sum_{i=1}^{r} \sigma_i u_i v_i^\top$, where $r$ is the rank, $u_i$ are the columns of $U$, and $v_i$ the columns of $V$.
+Every matrix is a sum of rank-1 matrices, ordered by importance.
+
+**Where it comes from.**
+$A^\top A$ is symmetric and PSD (since $x^\top A^\top A x = \lVert Ax \rVert^2 \ge 0$), so by the spectral theorem it has an orthonormal eigenbasis $v_1, \ldots, v_n$ with eigenvalues $\lambda_i \ge 0$.
+Set $\sigma_i = \sqrt{\lambda_i}$, and for $\sigma_i > 0$ define $u_i = A v_i / \sigma_i$.
+These $u_i$ are orthonormal: $u_i^\top u_j = v_i^\top A^\top A v_j / (\sigma_i \sigma_j) = \lambda_j v_i^\top v_j / (\sigma_i \sigma_j)$, which is 1 if $i = j$ and 0 otherwise.
+Extend them to an orthonormal basis of $\mathbb{R}^m$, and $A V = U \Sigma$ by construction.
+So the singular values are the square roots of the eigenvalues of $A^\top A$ (and of $A A^\top$), the $v_i$ are eigenvectors of $A^\top A$, and the $u_i$ are eigenvectors of $A A^\top$.
+
+**Geometry.**
+Read $A x = U \Sigma V^\top x$ right to left: rotate (or reflect) $x$ with $V^\top$, stretch coordinate $i$ by $\sigma_i$, then rotate with $U$.
+The unit sphere maps to an ellipsoid whose semi-axes have lengths $\sigma_i$ and point along the $u_i$.
+Directions $v_i$ with $\sigma_i = 0$ are crushed to zero: they span the null space.
+
+**Eigenvalues versus singular values.**
+For a symmetric PSD matrix they coincide.
+For other matrices they can be very different: $\begin{pmatrix} 0 & 100 \\ 0 & 0 \end{pmatrix}$ has both eigenvalues 0 but largest singular value 100.
+When the question is "how much can this matrix stretch a vector?", which is the usual question in ML, singular values are the right tool.
+
+### The pseudoinverse and least squares
+
+For $A = U \Sigma V^\top$ with rank $r$, the **pseudoinverse** is $A^+ = V \Sigma^+ U^\top$, where $\Sigma^+$ inverts the nonzero singular values and leaves the zeros.
+Then $x = A^+ b$ solves the least-squares problem $\min_x \lVert Ax - b \rVert$, and among all solutions it has the smallest norm (problem 4).
+Two facts make this relevant to deep learning.
+Gradient descent on least squares started from $x = 0$ converges to exactly this minimum-norm solution, an early example of an optimizer's **implicit bias** toward simple solutions (lesson 01.10 returns to this).
+And tiny singular values become huge entries of $\Sigma^+$, so least squares with a nearly rank-deficient $A$ amplifies noise enormously, which is why practical methods add regularization.
+
+## 2. Low-rank approximation
+
+Truncating the sum to its first $k$ terms gives $A_k = \sum_{i=1}^{k} \sigma_i u_i v_i^\top$.
+
+**Theorem (Eckart-Young-Mirsky).**
+Among all matrices of rank at most $k$, $A_k$ is closest to $A$, both in the spectral norm and in the Frobenius norm:
+
+$$
+\min_{\operatorname{rank}(B) \le k} \lVert A - B \rVert_2 = \sigma_{k+1}, \qquad \min_{\operatorname{rank}(B) \le k} \lVert A - B \rVert_F = \sqrt{\textstyle\sum_{i > k} \sigma_i^2}.
+$$
+
+**Proof for the spectral norm.**
+$A - A_k = \sum_{i > k} \sigma_i u_i v_i^\top$, whose largest singular value is $\sigma_{k+1}$, so $A_k$ achieves the bound.
+Now let $B$ be any matrix of rank at most $k$.
+Its null space has dimension at least $n - k$, and the span of $v_1, \ldots, v_{k+1}$ has dimension $k + 1$.
+Since $(n - k) + (k + 1) > n$, the two subspaces share a unit vector $w = \sum_{i \le k+1} c_i v_i$ with $\sum c_i^2 = 1$.
+Then $Bw = 0$, and
+
+$$
+\lVert (A - B) w \rVert^2 = \lVert A w \rVert^2 = \sum_{i \le k+1} \sigma_i^2 c_i^2 \ge \sigma_{k+1}^2 \sum_i c_i^2 = \sigma_{k+1}^2 .
+$$
+
+So $\lVert A - B \rVert_2 \ge \sigma_{k+1}$. $\square$
+
+The Frobenius case follows from Weyl's inequality for singular values, $\sigma_{i+j-1}(X + Y) \le \sigma_i(X) + \sigma_j(Y)$, applied with $X = A - B$ and $Y = B$, $j = k + 1$ (so $\sigma_j(B) = 0$): it gives $\sigma_{k+i}(A) \le \sigma_i(A - B)$ for every $i$, and squaring and summing gives the bound.
+
+**Energy.**
+$\lVert A \rVert_F^2 = \sum_i \sigma_i^2$ (problem 2), so the fraction of "energy" captured by $A_k$ is $\sum_{i \le k} \sigma_i^2 / \sum_i \sigma_i^2$.
+How fast this approaches 1 depends entirely on the matrix:
+
+| 500 x 500 matrix | Rank for 90% | Rank for 99% | Rank for 99.9% |
+|---|---|---|---|
+| Random Gaussian entries | 256 | 385 | 447 |
+| A smooth function sampled on a grid | 5 | 7 | 7 |
+
+Random matrices are as far from low rank as possible: their singular values spread out evenly (for an $n \times n$ Gaussian matrix scaled by $1/\sqrt{n}$, they fill the interval $[0, 2]$, a result known as the Marchenko-Pastur law).
+Structured data, such as images, smooth functions, word co-occurrence counts, and, as it turns out, the **changes** made to a network's weights during fine-tuning, often have rapidly decaying spectra.
+That is what makes low-rank methods work.
+
+## 3. Positive semidefinite matrices and conditioning
+
+A symmetric matrix $H$ is **positive semidefinite** if $x^\top H x \ge 0$ for all $x$, equivalently if all its eigenvalues are nonnegative, and **positive definite** if the inequality is strict for $x \ne 0$.
+They appear constantly:
+
+- Covariance matrices $\Sigma = \mathbb{E}[(x - \mu)(x - \mu)^\top]$ are PSD, since $a^\top \Sigma a = \operatorname{Var}(a^\top x) \ge 0$.
+- Gram matrices $X^\top X$ are PSD.
+- The Hessian (matrix of second derivatives) of a convex function is PSD everywhere, and the Hessian at a local minimum of any smooth function is PSD.
+- Every PD matrix has a **Cholesky factorization** $H = L L^\top$ with $L$ lower triangular, the cheapest way to solve systems with $H$ or sample from a Gaussian with covariance $H$ (lesson 01.03).
+
+### Quadratics: the model of every loss landscape
+
+Near a minimum, any smooth loss looks like a quadratic $f(x) = \frac{1}{2} x^\top H x$ (taking the minimum at 0) with $H$ PD.
+Its level sets are ellipsoids whose axes point along the eigenvectors of $H$, with lengths proportional to $1/\sqrt{\lambda_i}$: steep directions (large $\lambda$) are short, flat directions (small $\lambda$) long.
+
+Gradient descent with step size $\eta$ gives $x_{t+1} = x_t - \eta H x_t = (I - \eta H) x_t$.
+In the eigenbasis of $H$, every coordinate evolves independently: coordinate $i$ is multiplied by $1 - \eta \lambda_i$ at every step.
+For convergence, every factor must have absolute value below 1, which requires $\eta < 2 / \lambda_{\max}$: the steepest direction limits the step size.
+But the flattest direction then shrinks by only $1 - \eta \lambda_{\min}$ per step.
+Choosing $\eta = 2 / (\lambda_{\min} + \lambda_{\max})$ balances the two, and the error shrinks per step by
+
+$$
+\frac{\kappa - 1}{\kappa + 1}, \qquad \kappa = \frac{\lambda_{\max}}{\lambda_{\min}} ,
+$$
+
+where $\kappa$ is the **condition number** of $H$.
+Since $\ln \frac{\kappa - 1}{\kappa + 1} \approx -\frac{2}{\kappa}$ for large $\kappa$, reducing the error by a factor $\varepsilon$ takes about $\frac{\kappa}{2} \ln \frac{1}{\varepsilon}$ steps.
+Measured on a two-dimensional quadratic, reducing the error to $10^{-6}$ took 71 steps for $\kappa = 10$, 709 for $\kappa = 100$, and 7082 for $\kappa = 1000$: linear in $\kappa$.
+
+This one calculation motivates much of deep learning practice.
+Normalizing inputs and activations (Unit 4), adaptive optimizers that rescale each coordinate (lesson 01.08), and preconditioners such as K-FAC and Shampoo (section 5) are all attempts to make the effective $\kappa$ smaller.
+
+## 4. Matrix norms
+
+For vectors, $\lVert x \rVert_2 = \sqrt{\sum x_i^2}$ unless stated otherwise.
+For matrices, three norms matter, each a different function of the singular values:
+
+| Norm | Definition | In terms of singular values |
+|---|---|---|
+| Spectral (operator 2-norm) | $\lVert A \rVert_2 = \max_{\lVert x \rVert = 1} \lVert A x \rVert$ | $\sigma_1$ |
+| Frobenius | $\lVert A \rVert_F = \sqrt{\sum_{ij} A_{ij}^2}$ | $\sqrt{\sum_i \sigma_i^2}$ |
+| Nuclear | $\lVert A \rVert_*$ | $\sum_i \sigma_i$ |
+
+They satisfy $\lVert A \rVert_2 \le \lVert A \rVert_F \le \sqrt{r}\, \lVert A \rVert_2$ and $\lVert A \rVert_F \le \lVert A \rVert_* \le \sqrt{r}\, \lVert A \rVert_F$ for rank $r$.
+The nuclear norm is to rank what the $\ell_1$ norm is to sparsity: minimizing it encourages low-rank solutions.
+
+**Lipschitz bounds.**
+A linear layer $x \mapsto Wx$ satisfies $\lVert Wx - Wy \rVert \le \lVert W \rVert_2 \lVert x - y \rVert$, so its Lipschitz constant is $\sigma_1(W)$.
+ReLU and most other activations are 1-Lipschitz, so an MLP's Lipschitz constant is at most $\prod_\ell \lVert W_\ell \rVert_2$.
+This bound is usually very loose, but it explains why controlling spectral norms (**spectral normalization**, used in GANs) stabilizes training and why the spectral norm, not the Frobenius norm, is the natural measure of a weight update's size (lesson 01.08's discussion of Muon).
+
+**Conditioning of linear systems.**
+For an invertible matrix, $\kappa(A) = \sigma_1 / \sigma_n$.
+Solving $Ax = b$ can amplify a relative error in $b$ by up to $\kappa(A)$, and in floating point you lose roughly $\log_{10} \kappa$ digits of accuracy.
+With $\kappa = 10^8$, a `float32` solve has essentially no correct digits.
+
+## 5. Trace, vec, and Kronecker identities
+
+These identities turn up in matrix calculus (lesson 01.02), in statistics, and in optimizer design.
+
+**Trace.**
+$\operatorname{tr}(AB) = \operatorname{tr}(BA)$ whenever both products are defined, and so the trace of a product is invariant under cyclic permutations: $\operatorname{tr}(ABC) = \operatorname{tr}(CAB)$.
+Useful consequences:
+
+- $\lVert A \rVert_F^2 = \operatorname{tr}(A^\top A)$.
+- A scalar equals its own trace, so $x^\top A x = \operatorname{tr}(x^\top A x) = \operatorname{tr}(A x x^\top)$. Taking expectations, $\mathbb{E}[x^\top A x] = \operatorname{tr}(A\, \mathbb{E}[x x^\top])$, the starting point of many variance calculations (problem 8).
+- $\operatorname{tr}(A) = \sum_i \lambda_i$, and $\operatorname{tr}(A^\top B) = \sum_{ij} A_{ij} B_{ij}$ is the Frobenius inner product.
+
+**vec and Kronecker.**
+$\operatorname{vec}(X)$ stacks the columns of $X$ into one long vector.
+The **Kronecker product** of $A$ ($p \times q$) and $B$ ($m \times n$) is the $pm \times qn$ block matrix whose $(i, j)$ block is $A_{ij} B$.
+The key identity connects them:
+
+$$
+\operatorname{vec}(B X A^\top) = (A \otimes B)\, \operatorname{vec}(X).
+$$
+
+Along with the **mixed-product rule** $(A \otimes B)(C \otimes D) = AC \otimes BD$, it implies $(A \otimes B)^{-1} = A^{-1} \otimes B^{-1}$ and that the eigenvalues of $A \otimes B$ are all products $\lambda_i(A) \lambda_j(B)$.
+
+**Why optimizers care.**
+For a layer with weight matrix $W$ of shape $(d_\text{out}, d_\text{in})$, the gradient for one example is $g a^\top$, where $a$ is the layer's input and $g$ is the gradient with respect to its output.
+An ideal second-order method would precondition the gradient with the inverse of a $(d_\text{in} d_\text{out}) \times (d_\text{in} d_\text{out})$ curvature matrix: for a layer with $d_\text{in} = d_\text{out} = 4096$, that matrix has $2.8 \times 10^{14}$ entries.
+**K-FAC** (Martens and Grosse, 2015) approximates it as a Kronecker product $\mathbb{E}[a a^\top] \otimes \mathbb{E}[g g^\top]$ of two $4096 \times 4096$ matrices.
+By the identities above, applying its inverse to the gradient is just $\mathbb{E}[g g^\top]^{-1}\, \nabla W\, \mathbb{E}[a a^\top]^{-1}$: two small solves instead of one astronomically large one.
+**Shampoo** (Gupta, Koren, and Singer, 2018) uses the same structure with different factors.
+In the lab you implement multiplication and solving with $A \otimes B$ without ever forming it.
+
+## 6. Low rank in neural networks: LoRA
+
+Fine-tuning a large pretrained model on a new task normally updates every weight, which requires storing gradients and optimizer state for every parameter: for Adam, about three extra copies of the model.
+**LoRA** (Hu et al., 2021) instead freezes each pretrained weight matrix $W_0 \in \mathbb{R}^{d \times k}$ and learns a low-rank change:
+
+$$
+W = W_0 + \frac{\alpha}{r} B A, \qquad B \in \mathbb{R}^{d \times r},\; A \in \mathbb{R}^{r \times k},\; r \ll \min(d, k).
+$$
+
+Details that matter:
+
+- **Initialization.** $A$ is random and $B = 0$, so $BA = 0$ at the start: fine-tuning begins exactly at the pretrained model. (Initializing both randomly would perturb the model before it has learned anything. Initializing both to zero would leave both stuck, since the gradient with respect to each factor is proportional to the other.)
+- **Scaling.** The factor $\alpha / r$ keeps the size of the update roughly independent of the chosen rank, so the learning rate does not need retuning when $r$ changes.
+- **Cost.** The trainable parameters drop from $dk$ to $r(d + k)$: for a $4096 \times 4096$ matrix and $r = 8$, from 16.8 million to 65,536, or 0.4%. Gradients and optimizer state shrink by the same factor. The original paper reports that for GPT-3 (175B parameters), LoRA cut trainable parameters by a factor of 10,000 and GPU memory during training by a factor of 3, with quality on par with full fine-tuning.
+- **No inference cost.** After training, $W_0 + \frac{\alpha}{r} BA$ can be computed once and stored as a single matrix.
+
+**Why does a tiny rank suffice?**
+The empirical answer comes from measuring the **intrinsic dimension** of fine-tuning.
+Aghajanyan, Zettlemoyer, and Gupta (2020) restricted fine-tuning to a random low-dimensional subspace of parameter space and found that optimizing only about 200 parameters, randomly projected back into the full space, reached 90% of full fine-tuning's performance on one benchmark task.
+Fine-tuning a pretrained model is a small adjustment in a few directions, and a low-rank update can represent such adjustments.
+Eckart-Young tells you the best a rank-$r$ update can do; LoRA finds it by gradient descent on the factors, and in the lab you will see it reach that optimum.
+
+## 7. Randomized linear algebra
+
+An exact SVD of an $m \times n$ matrix costs $O(mn \min(m, n))$ time, too much when the matrix is huge and you need only the top $k$ singular vectors.
+Halko, Martinsson, and Tropp (2011) popularized a simple, reliable alternative:
+
+1. **Sketch.** Multiply $A$ by a random Gaussian matrix $\Omega$ with $k + p$ columns ($p \approx 10$ extra for safety): $Y = A \Omega$. Each column of $Y$ is a random combination of $A$'s columns, so with high probability $Y$'s columns span (nearly) the same space as $A$'s top $k$ left singular vectors.
+2. **Orthonormalize.** Compute $Q$ with orthonormal columns spanning $Y$ (a QR factorization).
+3. **Project and decompose.** $B = Q^\top A$ is only $(k + p) \times n$. Take its exact SVD, $B = \tilde{U} \Sigma V^\top$, and set $U = Q \tilde{U}$.
+
+The cost is dominated by a few products with $A$, $O(mn(k + p))$.
+When singular values decay slowly, the sketch mixes in too much of the unwanted directions; applying $A A^\top$ a few times before orthonormalizing (**power iterations**) raises every singular value to an odd power, which widens the gaps and fixes this.
+
+The underlying idea, that multiplying by a random matrix preserves the important geometry of a dataset while shrinking it, is the **Johnson-Lindenstrauss** phenomenon, which lesson 01.11 proves.
+
+## Summary
+
+- Every matrix is $U \Sigma V^\top$: rotate, scale by the singular values, rotate. Singular values are square roots of the eigenvalues of $A^\top A$.
+- The truncated SVD $A_k$ is the best rank-$k$ approximation in spectral and Frobenius norm (Eckart-Young). Random matrices have flat spectra; structured matrices and fine-tuning updates often decay fast.
+- For a PD quadratic, gradient descent converges at rate $(\kappa - 1)/(\kappa + 1)$ per step, so the number of steps grows linearly with the condition number. Much of optimizer and architecture design aims to reduce effective conditioning.
+- Spectral, Frobenius, and nuclear norms are $\sigma_1$, $\sqrt{\sum \sigma_i^2}$, and $\sum \sigma_i$. A linear layer's Lipschitz constant is its spectral norm.
+- $\operatorname{vec}(B X A^\top) = (A \otimes B) \operatorname{vec}(X)$ lets Kronecker-factored preconditioners (K-FAC, Shampoo) work with small matrices.
+- LoRA learns $W_0 + \frac{\alpha}{r} BA$ with $B$ initialized to zero, cutting trainable parameters to $r(d + k)$; it works because fine-tuning updates have low intrinsic dimension.
+- Randomized SVD finds the top singular vectors from a few products with a random sketch.
+
+## Readings
+
+- **Required:** Hu et al., ["LoRA: Low-Rank Adaptation of Large Language Models"](https://arxiv.org/abs/2106.09685) (2021), sections 1 to 4 (about 1 hour).
+- **Required:** Deisenroth, Faisal, and Ong, [*Mathematics for Machine Learning*](https://mml-book.github.io/) (free PDF), sections 4.4 to 4.6 (eigendecomposition, SVD, matrix approximation), as a refresher in ML notation. Skim what you know.
+- **Optional:** Halko, Martinsson, and Tropp, ["Finding structure with randomness"](https://arxiv.org/abs/0909.4061) (2011), sections 1 and 4: the randomized SVD and why it works.
+- **Optional:** Martens and Grosse, ["Optimizing Neural Networks with Kronecker-factored Approximate Curvature"](https://arxiv.org/abs/1503.05671) (2015), sections 1 to 3, for the K-FAC approximation.
+- **Reference:** [The Matrix Cookbook](https://www.math.uwaterloo.ca/~hwolkowi/matrixcookbook.pdf) (free PDF): look up identities here instead of rederiving them.
+
+## Tutor checkpoint
+
+<TutorCheckpoint />
+
+## Problem set
+
+Write your answers in `workspace/problems/01.01.md`.
+[Solutions](/units/01-math/01-linear-algebra-solutions/) are on a separate page.
+
+**Problem 1 (SVD by hand).**
+Let $A = \begin{pmatrix} 3 & 0 \\ 4 & 5 \end{pmatrix}$.
+(a) Compute $A^\top A$, its eigenvalues, and the singular values of $A$.
+(b) What are the lengths of the semi-axes of the ellipse that $A$ maps the unit circle to?
+(c) Verify that $\sigma_1 \sigma_2 = |\det A|$, and explain why this holds for every square matrix.
+
+**Problem 2 (norms from singular values).**
+Prove that $\lVert A \rVert_2 = \sigma_1$ and $\lVert A \rVert_F^2 = \sum_i \sigma_i^2$. (Hint: orthogonal matrices preserve both norms.)
+
+**Problem 3 (best rank 1).**
+Let $A = \begin{pmatrix} 2 & 2 \\ 1 & 1 \\ 0 & 0.1 \end{pmatrix}$.
+Without a computer, argue that $A$ is close to rank 1, guess the best rank-1 approximation, and estimate $\sigma_2$. Then check numerically.
+
+**Problem 4 (least squares and the pseudoinverse).**
+(a) Show that $x^* = A^+ b$ minimizes $\lVert Ax - b \rVert$. (Write everything in the bases given by the SVD.)
+(b) Show that every other minimizer has a larger norm than $x^*$.
+(c) Show that gradient descent on $\frac{1}{2} \lVert Ax - b \rVert^2$ started from $x_0 = 0$ (with a small enough step size) converges to $x^*$. (Hint: in which subspace do the iterates stay?)
+
+**Problem 5 (PSD facts).**
+(a) Show that $X^\top X$ is PSD for any $X$, and PD exactly when $X$ has full column rank.
+(b) Show that the Hessian of the least-squares loss $\frac{1}{2N} \lVert Xw - y \rVert^2$ is $\frac{1}{N} X^\top X$. What is its condition number in terms of the singular values of $X$?
+(c) Explain why standardizing features (subtracting means, dividing by standard deviations) usually reduces this condition number, and give an example where it does not help.
+
+**Problem 6 (gradient descent on a quadratic).**
+For $f(x) = \frac{1}{2} x^\top H x$ with eigenvalues $\lambda_{\min} \le \cdots \le \lambda_{\max}$:
+(a) Show that the step size minimizing $\max_i |1 - \eta \lambda_i|$ is $\eta = 2 / (\lambda_{\min} + \lambda_{\max})$, and compute the resulting rate.
+(b) With $\kappa = 10^4$, how many steps does it take to reduce the error by a factor of $10^6$?
+(c) What happens with $\eta$ slightly larger than $2 / \lambda_{\max}$? Describe the trajectory.
+
+**Problem 7 (Lipschitz bounds).**
+(a) Show that an MLP $f(x) = W_3\, \mathrm{relu}(W_2\, \mathrm{relu}(W_1 x))$ satisfies $\lVert f(x) - f(y) \rVert \le \lVert W_3 \rVert_2 \lVert W_2 \rVert_2 \lVert W_1 \rVert_2 \lVert x - y \rVert$.
+(b) Give an example where the bound is very loose.
+(c) For a $d \times d$ matrix with i.i.d. $N(0, 1/d)$ entries, the spectral norm is about 2 for large $d$ (section 2). What does this suggest about the bound for a deep randomly initialized network with this scaling, and why do real networks not blow up the way the bound suggests?
+
+**Problem 8 (trace tricks).**
+(a) Let $x$ be a random vector with mean $\mu$ and covariance $\Sigma$. Show that $\mathbb{E}[x^\top A x] = \operatorname{tr}(A \Sigma) + \mu^\top A \mu$.
+(b) Use (a) to show that for $z$ with independent entries that are $\pm 1$ with equal probability, $\mathbb{E}[z^\top A z] = \operatorname{tr}(A)$. This is **Hutchinson's trace estimator**, used to estimate traces of Hessians you can only multiply by. Why is that useful?
+
+**Problem 9 (Kronecker).**
+(a) Prove $\operatorname{vec}(B X A^\top) = (A \otimes B) \operatorname{vec}(X)$ by comparing the $j$-th column of $B X A^\top$ with the $j$-th block of $(A \otimes B) \operatorname{vec}(X)$.
+(b) For $A, B$ both $n \times n$, compare the cost (in floating-point operations and memory) of computing $(A \otimes B) x$ directly and with the identity.
+(c) For K-FAC on a layer with $d_\text{in} = d_\text{out} = 4096$, how much memory do the two Kronecker factors take in `float32`, compared to the full curvature matrix?
+
+**Problem 10 (LoRA arithmetic).**
+A transformer has 32 layers, model width $d = 4096$, and in each layer four $d \times d$ attention projection matrices.
+(a) How many trainable parameters does LoRA add when adapting only the query and value projections with $r = 8$?
+(b) Full fine-tuning of the attention projections alone with Adam in `float32` needs memory for the weights, gradients, and two Adam moments. How much is that, and how much does LoRA need for its trainable parameters?
+(c) Why does LoRA initialize $B = 0$ and not $A = 0$? Would $A = 0$, $B$ random also work? (Think about the gradients at step 0.)
+
+**Problem 11 (randomized SVD).**
+(a) Compare the cost of an exact SVD and a randomized SVD ($k = 50$, $p = 10$, two power iterations) for a $10^5 \times 10^4$ matrix, counting multiply-adds roughly.
+(b) Why does each power iteration make the result more accurate when singular values decay slowly? Answer in terms of $\sigma_i^{2q+1}$.
+
+## Lab
+
+<Lab dir="01.01-lowrank" compute="Laptop CPU" hours={3} />
+
+You will compute singular values by power iteration, verify Eckart-Young numerically, implement the randomized SVD, fit a LoRA update by gradient descent and watch it reach the truncated-SVD optimum, and multiply and solve with Kronecker products without forming them.
+
+## Rabbit holes
+
+- **Random matrix theory.**
+  The Marchenko-Pastur law describes the singular values of random matrices exactly, and deviations from it in trained weights reveal what a network has learned.
+  Martin and Mahoney's "heavy-tailed self-regularization" work analyzes trained networks this way.
+- **Nuclear norm minimization.**
+  Matrix completion (the Netflix prize problem) recovers a low-rank matrix from a few entries by minimizing the nuclear norm, with provable guarantees.
+- **Beyond LoRA.**
+  DoRA, LoRA+, and PiSSA modify LoRA's parametrization or initialization (PiSSA initializes from the top singular vectors of $W_0$).
+  Read one and decide whether its argument is convincing.
+
+## External resources
+
+All free:
+
+- [3Blue1Brown, "Essence of linear algebra"](https://www.youtube.com/playlist?list=PLZHQObOWTQDPD3MizzM2xVFitgF8hE_ab): beautiful geometric intuition; skim at 1.5x speed for the visual pictures, even if you know the algebra.
+- [MIT 18.065, Gilbert Strang, "Matrix Methods in Data Analysis, Signal Processing, and Machine Learning"](https://ocw.mit.edu/courses/18-065-matrix-methods-in-data-analysis-signal-processing-and-machine-learning-spring-2018/): full lecture videos on exactly this lesson's topics, from the SVD to randomized linear algebra and deep learning.
+- [*Mathematics for Machine Learning*](https://mml-book.github.io/): free textbook; chapters 2 to 4 cover the linear algebra used across this unit.
+- [Boyd and Vandenberghe, *Introduction to Applied Linear Algebra*](https://web.stanford.edu/~boyd/vmls/): free book on least squares and its applications, with many worked examples.
+- [The Matrix Cookbook](https://www.math.uwaterloo.ca/~hwolkowi/matrixcookbook.pdf): the standard reference for identities.

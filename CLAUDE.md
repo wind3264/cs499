@@ -27,7 +27,7 @@ There are no grades, exams, or deadlines, and none should ever be added.
 ## Current state
 
 - Phase: building content (owner authorized continuous building on 2026-12-17; keep going until told to stop).
-- Published lessons: all of Unit 0 (00.01-00.06). Next: Unit 1.
+- Published lessons: all of Unit 0 (00.01-00.06), and 01.01. Next: 01.02 (matrix calculus).
 - Not yet verified end to end: completing GitHub sign-in (needs the owner to click "Authorize" on GitHub once); everything up to that redirect works locally and in production.
 
 ## Infrastructure
@@ -47,6 +47,7 @@ There are no grades, exams, or deadlines, and none should ever be added.
 ## Authoring conventions
 
 - Units are listed in `site/src/data/units.mjs`; a unit appears in the sidebar once `site/src/content/docs/units/<dir>/` exists.
+- A unit's `index.mdx` lists its planned lessons with numbers; published lessons already cross-reference planned ones (for example 01.07 covers the edge of stability, 01.08 covers Muon), so keep the numbering or update those references.
 - Each unit has `index.mdx` (overview, `sidebar.order: 0`, label "Overview"); update its lesson list when publishing a lesson.
 - Lesson: `units/<dir>/<NN>-<slug>.mdx` with `sidebar.label: "UU.LL Title"` and the `lesson:` frontmatter (id, hours, accurateAsOf, subskills 4-10, optional prereqs/steps); schema in `site/src/content.config.ts`.
   Body sections in order: Why this matters (with buzzword decoder), numbered content sections, Summary, Readings, `## Tutor checkpoint` + `<TutorCheckpoint />`, Problem set, Lab (`<Lab dir=... compute=... hours=... />`), Rabbit holes, External resources (free only).
