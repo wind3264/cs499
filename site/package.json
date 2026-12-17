@@ -16,7 +16,7 @@
     "@astrojs/vercel": "^12.0.2",
     "astro": "^7.3.6",
     "better-auth": "^1.7.30",
-    "katex": "^0.19.1",
+    "katex": "^0.16.47",
     "pg": "^8.23.1",
     "rehype-katex": "^7.0.1",
     "remark-math": "^6.0.0",

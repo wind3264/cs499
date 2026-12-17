@@ -1,0 +1,222 @@
+---
+title: 'Solutions: NumPy and the array programming model'
+description: Worked solutions to the lesson 00.02 problem set.
+sidebar:
+  hidden: true
+---
+
+Solutions to the [lesson 00.02](/units/00-orientation/02-numpy/) problem set.
+Try each problem seriously before reading its solution; the point is the reasoning, not the answer.
+Every answer here was checked in NumPy 2.
+
+## Problem 1
+
+(a) `float32` is 4 bytes.
+In C order, the last axis has stride 4, the middle axis skips 5 elements (20 bytes), and the first axis skips $3 \cdot 5 = 15$ elements (60 bytes).
+So `a.strides == (60, 20, 4)`.
+
+(b) `transpose(2, 0, 1)` reorders the axes, and the shape and strides are reordered the same way.
+Axis 2 comes first, then 0, then 1: shape `(5, 2, 3)`, strides `(4, 60, 20)`.
+No data moves.
+
+(c) The first axis is untouched: 60.
+`::-1` on the middle axis negates its stride: $-20$.
+`::2` on the last axis doubles its stride: 8.
+So the strides are `(60, -20, 8)`.
+The first element of the result is `a[0, 2, 0]` (the reversed middle axis starts at its last index), which is $2 \cdot 20 = 40$ bytes after `a[0, 0, 0]`.
+So the data pointer moves forward by 40 bytes.
+
+(d) In Fortran order the first axis varies fastest: stride 4 for axis 0, $2 \cdot 4 = 8$ for axis 1, and $2 \cdot 3 \cdot 4 = 24$ for axis 2, so `(4, 8, 24)`.
+
+## Problem 2
+
+(a) **Shares memory.** Basic slicing is always a view: strides `(48, 16)` with a moved data pointer.
+
+(b) **Copy.** Integer-array indexing always copies, even when the chosen rows happen to be adjacent.
+
+(c) **Copy.** `a.T` is a view with strides `(8, 48)`.
+Flattening it in C order means reading `a` column by column: 0, 6, 12, 18, 1, 7, and so on.
+Those positions are not evenly spaced in memory (the step is 48 bytes within a column, then jumps back), so no single stride describes them and NumPy must copy.
+
+(d) **Shares memory.** `a` is C-contiguous, so any C-order reshape is a view.
+
+(e) **Shares memory.** An integer index on one axis plus a slice is basic indexing: a 1-D view with stride 48.
+
+(f) **Copy.** Boolean indexing always copies.
+
+(g) **Shares memory.** `None` inserts an axis of size 1, which is basic indexing.
+
+(h) **No sharing.** `a.T.copy()` allocates new memory, and `.T` of that is a view of the new memory, not of `a`.
+(Its values and layout are the same as `a`'s, which is a common way to get a C-contiguous copy in two steps.)
+
+## Problem 3
+
+`col = X[:, 0]` is a view into `X`.
+`col -= col.mean()` and `col /= col.std()` modify that view in place, so they overwrite the first column of the caller's `X`.
+The function promises not to modify its input but does.
+
+Notice that the output is still correct: by the time `out = X.copy()` runs, `X` already holds the standardized column, and `out[:, 0] = col` writes the same values again.
+That is what makes this bug dangerous: every test that only checks the return value passes.
+
+There is a second, smaller problem.
+If `X` has an integer dtype, `col -= col.mean()` raises an error, because NumPy refuses to write a float result into an integer array in place.
+
+A fix that copies first and then works only on the copy:
+
+```python
+def standardize_first_feature(X):
+    out = X.astype(np.float64)  # always a new array
+    col = out[:, 0]             # a view into out, which is ours to modify
+    col -= col.mean()
+    col /= col.std()
+    return out
+```
+
+## Problem 4
+
+Align from the right and compare each pair of sizes.
+
+(a) `(5, 1, 3)` and `(_, 4, 3)`: 3 with 3, 1 with 4, 5 with (missing).
+Result: `(5, 4, 3)`.
+
+(b) `(5, 2)` and `(_, 5)`: the last sizes are 2 and 5, neither is 1.
+**Error.** Broadcasting aligns from the right, so a length-5 vector lines up with the length-2 axis, not the length-5 one.
+To divide each row by a per-row value, you need shape `(5, 1)`: `v[:, None]`.
+
+(c) `(_, _, 1)` and `(7, 1, 1)`: result `(7, 1, 1)`.
+
+(d) `(3, 4, 5)` and `(_, 4, 1)`: 5 with 1, 4 with 4, 3 with (missing).
+Result: `(3, 4, 5)`.
+
+(e) `(6, 0)` and `(_, 1)`: 0 with 1. A size-1 axis stretches to any size, including 0.
+Result: `(6, 0)`, an empty array.
+
+## Problem 5
+
+`X.sum(axis=1)` has shape `(100,)`: entry `j` is the sum of row `j`.
+Broadcasting aligns it with the **last** axis of `X`, as if it had shape `(1, 100)`.
+So the code computes `X[i, j] / rowsum[j]`: every entry in **column** `j` is divided by the sum of **row** `j`.
+That is meaningless, and the rows do not sum to 1.
+
+There is no error because the shapes `(100, 100)` and `(100,)` happen to be compatible.
+With `X` of shape `(100, 50)`, the sums have shape `(100,)`, which must line up with the last axis of size 50, and NumPy raises an error.
+
+This is why square test matrices are dangerous: they hide axis mistakes.
+Test shape-handling code with a distinct size on every axis, and use `keepdims=True` for any reduction you will broadcast back: `X / X.sum(axis=1, keepdims=True)` has shape `(100, 1)` and does the right thing.
+
+## Problem 6
+
+Recall the rule: the index arrays are broadcast together, and their broadcast shape replaces the indexed axes, unless the index arrays are separated by a slice, in which case it goes first.
+A scalar integer counts as an index array of shape `()` when it appears together with other index arrays.
+
+(a) `z[i]`: one index array of shape `(3,)` on axis 0; the other axes stay. `(3, 6, 7)`.
+
+(b) `z[i, i]`: two index arrays broadcast to `(3,)`, picking pairs `(0, 0), (1, 1), (2, 2)` on axes 0 and 1. `(3, 7)`.
+
+(c) `z[:, i, :2]`: axis 1 is replaced by `(3,)`, and `:2` keeps 2 of axis 2. `(5, 3, 2)`.
+
+(d) `z[j, i]`: `j` has shape `(2, 1)` and `i` has shape `(3,)`; they broadcast to `(2, 3)`. This picks all combinations, as in `np.ix_`. `(2, 3, 7)`.
+
+(e) `z[i, :, i]`: the index arrays are separated by a slice, so their broadcast shape `(3,)` goes first, followed by the sliced axis. `(3, 6)`.
+
+(f) `z[1, :, i]`: the scalar 1 and `i` broadcast to `(3,)`, and they are separated by the slice. `(3, 6)`, not `(6, 3)`.
+If you wanted `(6, 3)`, write `z[1][:, i]`: the first indexing step removes axis 0, and then `i` is the only index array.
+
+(g) `z[z > 0]` is 1-D with one element for each `True` in the mask, shape `(k,)`, where $k$ is the number of positive entries.
+For this all-zeros `z`, $k = 0$.
+
+## Problem 7
+
+(a) `[0., 2., 0., 2.]`.
+The right side `x[idx] + 2` is `[2, 2, 2, 2]`, and assigning it writes 2 to position 1 three times and to position 3 once.
+
+(b) `np.add.at(x, idx, 2)`, which gives `[0., 6., 0., 2.]`.
+(Since every increment is the same, `x += 2 * np.bincount(idx, minlength=4)` also works.)
+
+(c) Let $y_k = x_{\text{idx}_k}$ and let $L$ be a loss that depends on $y$.
+By the chain rule,
+
+$$
+\frac{\partial L}{\partial x_j} = \sum_k \frac{\partial L}{\partial y_k} \frac{\partial y_k}{\partial x_j} = \sum_{k \,:\, \text{idx}_k = j} \frac{\partial L}{\partial y_k} .
+$$
+
+With `idx = [1, 3, 1, 1]`, $x_1$ was read three times (into $y_0, y_2, y_3$), so its gradient is $g_0 + g_2 + g_3$, where $g = \partial L / \partial y$.
+$x_3$ gets $g_1$, and $x_0, x_2$ get 0.
+That is exactly `grad_x = np.zeros(4); np.add.at(grad_x, idx, g)`.
+Using `grad_x[idx] += g` instead would keep only one of the three contributions to $x_1$, a silent gradient bug.
+This is why the backward pass of an embedding lookup is a scatter-add.
+
+## Problem 8
+
+(a) `100000000.0`.
+`float32` has a 24-bit significand, so between $2^{26}$ and $2^{27}$ (which contains $10^8$) consecutive representable numbers are $2^{26-23} = 8$ apart.
+$10^8 + 1$ rounds back to $10^8$.
+
+(b) `mean()` gives `150.0`, because NumPy computes the mean of an integer array with a `float64` accumulator.
+`sum(dtype=np.uint8)` forces the accumulator to be `uint8`, so $200 + 100 = 300$ wraps to $300 - 256 = 44$.
+(A plain `.sum()` would be safe: NumPy sums small integer types in the default 64-bit integer type.)
+
+(c) `inf`, with a `RuntimeWarning: overflow encountered in exp`.
+The largest `float32` is about $3.4 \times 10^{38}$, while $e^{100} \approx 2.7 \times 10^{43}$.
+In `float32`, `exp` already overflows once its argument passes about 88.7.
+
+(d) `float32`.
+Under NumPy 2's rules, the Python float `2.5` is "weak" and adapts to the array's dtype.
+
+## Problem 9
+
+(a) $N \cdot M \cdot d = 50{,}000 \cdot 50{,}000 \cdot 768 = 1.92 \times 10^{12}$ floats, times 4 bytes, is about **7.7 TB**.
+
+(b) $N \cdot M = 2.5 \times 10^9$ floats, times 4 bytes, is **10 GB**.
+That might technically fit in 16 GB, but along with the inputs and the temporaries of the expression (`2 * X @ Y.T` creates more than one $N \times M$ array), it will not.
+
+(c) Process the test points in **chunks** of $B$ rows.
+For each chunk, compute its $B \times M$ distance block with the expansion trick, keep only what you need (for k-nearest neighbors, the indices of the $k$ smallest entries per row, via `np.argpartition(D, k, axis=1)[:, :k]`), and discard the block.
+Peak memory is about:
+
+- the data: $X$ and $Y$ are each $50{,}000 \cdot 768 \cdot 4 \approx 154$ MB;
+- the precomputed squared norms of $Y$: negligible;
+- one block plus its temporaries: with $B = 1000$, each $B \times M$ array is $1000 \cdot 50{,}000 \cdot 4 = 200$ MB, and the expression creates two or three of them at once, so around 600 MB.
+
+That totals well under 1 GB.
+The Python loop runs only $N / B = 50$ times, so its overhead is negligible, and each iteration is dominated by a large matrix multiplication.
+
+## Problem 10
+
+(a) `(scores.argmax(axis=1) == labels).mean()`.
+The comparison gives a boolean array, and the mean of booleans is the fraction that are `True`.
+
+(b) `np.maximum.accumulate(x)`.
+Every binary ufunc has an `accumulate` method that applies it as a running operation, just as `np.cumsum` is `np.add.accumulate`.
+
+(c) `np.bincount(t, minlength=V)`.
+`minlength` makes sure ids that never appear still get a 0 at the end.
+
+(d) `np.argmin((P ** 2).sum(axis=1))`.
+There is no need to take the square root: it is increasing, so it does not change which entry is smallest.
+
+## Problem 11
+
+(a) `x` is $10^8 \cdot 8 = 0.8$ GB, read once: $0.8 / 16 = 0.05$ s.
+This matches the measurement, so `sum` runs at full memory bandwidth.
+
+(b) The first pass reads `x` (0.8 GB) and writes the temporary `2 * x` (0.8 GB).
+The second pass reads the temporary (0.8 GB) and writes `y` (0.8 GB).
+That is 3.2 GB in total, about $3.2 / 16 = 0.2$ s.
+
+(c) All three versions move 3.2 GB, but they allocate different amounts of **new** memory: two fresh 800 MB arrays for `2 * x + 1`, one for `y = 2 * x; y += 1`, and none for the preallocated version.
+
+When a program allocates a large block, the operating system only reserves addresses.
+It provides physical memory lazily: the first time each 4 KB page is touched, the CPU raises a **page fault**, and the kernel finds a free physical page, zeroes it for security, and maps it in.
+For 800 MB, that is about 200,000 page faults, plus writing 800 MB of zeros.
+Each fresh array therefore costs roughly an extra 0.1 to 0.2 s here, which accounts for the gaps: 0.53 s with two fresh arrays, 0.28 s with one, 0.17 s with none.
+The last version runs at $3.2 / 0.17 \approx 19$ GB/s, right at the hardware's bandwidth.
+NumPy can sometimes reuse a temporary in place (an optimization called "temporary elision"), but it is not available on every platform, and on this machine it did not happen.
+
+The practical lessons: in a hot loop, reuse preallocated buffers with `out=` and in-place operators; and when timing code, run it more than once, because the first run often pays one-time costs like these.
+PyTorch's GPU caching allocator exists for the same reason: asking the GPU driver for fresh memory is slow, so PyTorch keeps freed blocks and reuses them.
+
+(d) One pass would read `x` and write `y`, 1.6 GB, taking about 0.1 s, twice as fast as the best NumPy version.
+Combining several elementwise operations into one loop is called **operator fusion**, and it is one of the main things ML compilers do: `jax.jit` (via the XLA compiler), `torch.compile`, and smaller tools like Numba and numexpr all fuse elementwise operations.
+On GPUs, where elementwise operations are almost always limited by memory bandwidth, fusion often gives the biggest speedups.
+You will see this again in lesson 00.05 (JAX) and in depth in Unit 8 (ML compilers).

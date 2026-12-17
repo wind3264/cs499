@@ -27,7 +27,7 @@ There are no grades, exams, or deadlines, and none should ever be added.
 ## Current state
 
 - Phase: building content (owner authorized continuous building on 2026-12-17; keep going until told to stop).
-- Published lessons: 00.01.
+- Published lessons: 00.01, 00.02.
 - Not yet verified end to end: completing GitHub sign-in (needs the owner to click "Authorize" on GitHub once); everything up to that redirect works locally and in production.
 
 ## Infrastructure
@@ -55,6 +55,8 @@ There are no grades, exams, or deadlines, and none should ever be added.
   `uv run cs499 verify <id>` must print `ok` (tests fail on skeleton, pass on solution).
 - Before publishing: `npm run build` in `site/` with no errors, check pages in a browser (dev server: `npx astro dev --background`), check external links return 200.
 - Astro 7 gotchas: math needs `markdown.processor: unified({...})` from `@astrojs/markdown-remark`; Starlight sidebar groups need `items: [{ autogenerate }]`; in `.astro` components put inline `<code>` on the same line as surrounding text or use `{' '}` to keep spaces.
+  Keep the top-level `katex` package on the same version as the one `rehype-katex` bundles (`npm ls katex`), or the CSS class names drift and subscripts render full-size.
+  The dev server can serve stale content after new pages are added; restart it (`npx astro dev stop`, then `--background`).
 
 ## Learner profile (owner)
 
