@@ -1,0 +1,72 @@
+---
+// Records reading activity for a lesson page or its solutions page:
+// the lesson becomes "last viewed" (with the section in view, for the continue link),
+// and a minute of visible reading counts it as studied today, for the activity heatmap.
+interface Props {
+	id: string;
+	solutions?: boolean;
+}
+const { id, solutions = false } = Astro.props;
+---
+
+<span hidden data-track-lesson={id} data-track-solutions={solutions ? '' : undefined}></span>
+
+<script>
+	import { recordStudy, recordView } from '../scripts/progress';
+
+	const STUDY_MS = 60_000;
+	const el = document.querySelector<HTMLElement>('[data-track-lesson]');
+	if (el) {
+		const id = el.dataset.trackLesson!;
+		if (el.hasAttribute('data-track-solutions')) {
+			// Solutions belong to the problem set, so continuing returns there.
+			recordView(id, { id: 'problem-set', text: 'Problem set' });
+		} else {
+			const headings = [...document.querySelectorAll<HTMLElement>('.sl-markdown-content h2[id]')];
+			let current: HTMLElement | null | undefined;
+			const check = () => {
+				const line = window.innerHeight * 0.3;
+				const h = headings.filter((x) => x.getBoundingClientRect().top < line).at(-1) ?? null;
+				if (h === current) return;
+				current = h;
+				recordView(id, h ? { id: h.id, text: h.textContent!.trim() } : undefined);
+			};
+			let queued = false;
+			window.addEventListener(
+				'scroll',
+				() => {
+					if (queued) return;
+					queued = true;
+					setTimeout(() => {
+						queued = false;
+						check();
+					}, 250);
+				},
+				{ passive: true },
+			);
+			// After the browser has jumped to any #section in the URL.
+			requestAnimationFrame(() => requestAnimationFrame(check));
+		}
+
+		// Count visible time only.
+		let visibleMs = 0;
+		let since = document.visibilityState === 'visible' ? performance.now() : null;
+		const timer = window.setInterval(() => {
+			if (since !== null) {
+				visibleMs += performance.now() - since;
+				since = performance.now();
+			}
+			if (visibleMs >= STUDY_MS) {
+				recordStudy(id);
+				window.clearInterval(timer);
+			}
+		}, 5000);
+		document.addEventListener('visibilitychange', () => {
+			if (document.visibilityState === 'visible') since = performance.now();
+			else if (since !== null) {
+				visibleMs += performance.now() - since;
+				since = null;
+			}
+		});
+	}
+</script>

@@ -20,3 +20,25 @@
 .sl-markdown-content td code {
 	white-space: nowrap;
 }
+
+/* Progress and activity colors: one blue ramp, stepped separately for each theme (validated for contrast). */
+:root {
+	--cs-progress-done: #6aabf1;
+	--cs-progress-started: #1757ac;
+	--cs-progress-track: var(--sl-color-gray-5);
+	--cs-heat-0: #2a2d35;
+	--cs-heat-1: #0f4a96;
+	--cs-heat-2: #1b64be;
+	--cs-heat-3: #338ced;
+	--cs-heat-4: #84b9f3;
+}
+:root[data-theme='light'] {
+	--cs-progress-done: #2370cd;
+	--cs-progress-started: #84b9f3;
+	--cs-progress-track: #dcdcdc;
+	--cs-heat-0: #ececec;
+	--cs-heat-1: #b6d5f8;
+	--cs-heat-2: #6aabf1;
+	--cs-heat-3: #2370cd;
+	--cs-heat-4: #0e3d7e;
+}

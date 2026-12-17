@@ -1,0 +1,645 @@
+---
+// The learner's dashboard: where to continue, an activity heatmap, statistics, and progress by unit and lesson.
+// Everything is computed client-side from the progress store (local, and synced when signed in).
+import ContinueCard from './ContinueCard.astro';
+import { units } from '../data/units.mjs';
+import { getLessons, unitTitle } from '../lib/lessons';
+
+const lessons = await getLessons();
+const byUnit = Map.groupBy(lessons, (l) => l.unit);
+const unitRows = units.filter((u) => byUnit.has(u.n));
+---
+
+<div class="dashboard not-content" data-dashboard>
+	<p class="sync" data-sync></p>
+
+	<ContinueCard always />
+
+	<h2>Activity</h2>
+	<div class="card">
+		<div class="heatmap" data-heatmap></div>
+		<div class="heat-foot">
+			<p class="heat-summary" data-heat-summary></p>
+			<p class="legend" aria-hidden="true">
+				Less
+				<span style="background: var(--cs-heat-0)"></span>
+				<span style="background: var(--cs-heat-1)"></span>
+				<span style="background: var(--cs-heat-2)"></span>
+				<span style="background: var(--cs-heat-3)"></span>
+				<span style="background: var(--cs-heat-4)"></span>
+				More
+			</p>
+		</div>
+		<p class="note">
+			A day counts lessons you read for at least a minute (or whose solutions you read) plus lesson steps you
+			checked off.
+		</p>
+		<details class="day-list">
+			<summary>Activity as a list</summary>
+			<ul data-day-list></ul>
+		</details>
+		<div class="tooltip" data-tooltip hidden></div>
+	</div>
+
+	<h2>Statistics</h2>
+	<div class="tiles">
+		<div class="tile"><span class="label">Lessons completed</span><span class="value" data-stat="lessons"></span><span class="sub" data-stat="lessons-sub"></span></div>
+		<div class="tile"><span class="label">Steps checked off</span><span class="value" data-stat="steps"></span><span class="sub" data-stat="steps-sub"></span></div>
+		<div class="tile"><span class="label">Hours of lessons completed</span><span class="value" data-stat="hours"></span><span class="sub" data-stat="hours-sub"></span></div>
+		<div class="tile"><span class="label">Current streak</span><span class="value" data-stat="streak"></span><span class="sub" data-stat="streak-sub"></span></div>
+	</div>
+	<div class="card progress-card">
+		<div>
+			<h3>Lessons</h3>
+			<div class="seg" data-seg role="img"></div>
+			<ul class="seg-legend">
+				<li><span class="swatch" style="background: var(--cs-progress-done)"></span>Completed <b data-seg-n="done"></b></li>
+				<li><span class="swatch" style="background: var(--cs-progress-started)"></span>In progress <b data-seg-n="started"></b></li>
+				<li><span class="swatch" style="background: var(--cs-progress-track)"></span>Not started <b data-seg-n="todo"></b></li>
+			</ul>
+		</div>
+		<div>
+			<h3>Steps</h3>
+			<ul class="meters">
+				{
+					[
+						['read', 'Read the notes'],
+						['tutor', 'Tutor session'],
+						['problems', 'Problem set'],
+						['lab', 'Lab'],
+					].map(([step, label]) => (
+						<li data-meter={step}>
+							<span>{label}</span>
+							<span class="meter-n" data-meter-n />
+							<span class="meter">
+								<span data-meter-fill />
+							</span>
+						</li>
+					))
+				}
+			</ul>
+		</div>
+	</div>
+
+	<h2>Units</h2>
+	<div class="card">
+		<ul class="units">
+			{
+				unitRows.map((u) => (
+					<li data-unit-row={u.n}>
+						<a href={`/units/${u.dir}/`}>
+							{u.n}. {u.title}
+						</a>
+						<span class="meter-n" data-unit-n />
+						<span class="meter wide">
+							<span class="fill-done" data-unit-done />
+							<span class="fill-started" data-unit-started />
+						</span>
+					</li>
+				))
+			}
+		</ul>
+	</div>
+
+	<h2>All lessons</h2>
+	{
+		[...byUnit].map(([unit, items]) => (
+			<details class="unit-lessons">
+				<summary>
+					Unit {unit}: {unitTitle(unit)}
+				</summary>
+				<ul>
+					{items.map((l) => (
+						<li data-lesson={l.id} data-steps={l.steps.join(',')}>
+							<span class="status" data-status />
+							<a href={l.href}>
+								{l.id} {l.title}
+							</a>
+							<span class="count" data-count />
+						</li>
+					))}
+				</ul>
+			</details>
+		))
+	}
+	<div class="actions">
+		<button type="button" data-export>Export progress to a file</button>
+		<label class="import">
+			Import from a file
+			<input type="file" accept="application/json" data-import />
+		</label>
+	</div>
+</div>
+
+<script>
+	import { activity, dayKey, lessonState, loadLessons, shiftDay, stepsDone, streaks, type Day } from '../scripts/course';
+	import { currentUser, exportFile, importFile, isDone, loadLocal, onChange, type Step } from '../scripts/progress';
+
+	const root = document.querySelector<HTMLElement>('[data-dashboard]');
+	const SVG = 'http://www.w3.org/2000/svg';
+	const CELL = 11;
+	const GAP = 3;
+	const LEFT = 28;
+	const TOP = 16;
+	const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+	const level = (score: number) => (score === 0 ? 0 : Math.min(4, Math.ceil(score / 2)));
+	const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
+	const longDate = (key: string) => {
+		const [y, m, d] = key.split('-').map(Number);
+		return new Date(y, m - 1, d).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' });
+	};
+	const describe = (day: Day | undefined) =>
+		!day
+			? 'No activity'
+			: [day.studied.length && `studied ${day.studied.join(', ')}`, day.steps && `checked off ${plural(day.steps, 'step')}`]
+					.filter(Boolean)
+					.join('; ');
+
+	function drawHeatmap(days: Map<string, Day>) {
+		const host = root!.querySelector<HTMLElement>('[data-heatmap]')!;
+		const tooltip = root!.querySelector<HTMLElement>('[data-tooltip]')!;
+		const today = dayKey();
+		const [y, m, d] = today.split('-').map(Number);
+		const weekday = new Date(y, m - 1, d).getDay(); // 0 = Sunday
+		const weeks = 53;
+		const start = shiftDay(today, -(weekday + 7 * (weeks - 1)));
+		const width = LEFT + weeks * (CELL + GAP);
+		const height = TOP + 7 * (CELL + GAP);
+		const svg = document.createElementNS(SVG, 'svg');
+		svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
+		svg.setAttribute('role', 'img');
+		const text = (x: number, yy: number, s: string, anchor = 'start') => {
+			const t = document.createElementNS(SVG, 'text');
+			t.setAttribute('x', String(x));
+			t.setAttribute('y', String(yy));
+			t.setAttribute('text-anchor', anchor);
+			t.textContent = s;
+			svg.append(t);
+		};
+		for (const [row, label] of [[1, 'Mon'], [3, 'Wed'], [5, 'Fri']] as const) {
+			text(LEFT - 6, TOP + row * (CELL + GAP) + CELL - 2, label, 'end');
+		}
+		let lastMonth = -1;
+		for (let w = 0; w < weeks; w++) {
+			const first = shiftDay(start, 7 * w);
+			const month = Number(first.split('-')[1]) - 1;
+			if (month !== lastMonth && w < weeks - 2) text(LEFT + w * (CELL + GAP), TOP - 5, MONTHS[month]);
+			lastMonth = month;
+			for (let r = 0; r < 7; r++) {
+				const key = shiftDay(start, 7 * w + r);
+				if (key > today) break;
+				const rect = document.createElementNS(SVG, 'rect');
+				rect.setAttribute('x', String(LEFT + w * (CELL + GAP)));
+				rect.setAttribute('y', String(TOP + r * (CELL + GAP)));
+				rect.setAttribute('width', String(CELL));
+				rect.setAttribute('height', String(CELL));
+				rect.setAttribute('rx', '2');
+				rect.setAttribute('fill', `var(--cs-heat-${level(days.get(key)?.score ?? 0)})`);
+				rect.dataset.day = key;
+				svg.append(rect);
+			}
+		}
+		const active = [...days.keys()].filter((k) => k >= start);
+		svg.setAttribute('aria-label', `Activity heatmap: ${plural(active.length, 'active day')} in the last year`);
+		host.replaceChildren(svg);
+		host.scrollLeft = host.scrollWidth;
+
+		const show = (target: Element | null) => {
+			const key = (target as SVGElement | null)?.dataset?.day;
+			if (!key) return (tooltip.hidden = true);
+			for (const r of svg.querySelectorAll('.hover')) r.classList.remove('hover');
+			target!.classList.add('hover');
+			tooltip.replaceChildren();
+			const strong = document.createElement('strong');
+			strong.textContent = longDate(key);
+			tooltip.append(strong, document.createElement('br'), describe(days.get(key)));
+			tooltip.hidden = false;
+			const box = tooltip.parentElement!.getBoundingClientRect();
+			const cell = target!.getBoundingClientRect();
+			const x = Math.min(cell.left - box.left, box.width - tooltip.offsetWidth - 8);
+			tooltip.style.left = `${Math.max(8, x)}px`;
+			tooltip.style.top = `${cell.top - box.top - tooltip.offsetHeight - 6}px`;
+		};
+		svg.addEventListener('pointermove', (e) => show(e.target as Element));
+		svg.addEventListener('pointerleave', () => {
+			tooltip.hidden = true;
+			for (const r of svg.querySelectorAll('.hover')) r.classList.remove('hover');
+		});
+
+		root!.querySelector('[data-heat-summary]')!.textContent =
+			`${plural(active.length, 'active day')} in the last year`;
+		const list = root!.querySelector<HTMLElement>('[data-day-list]')!;
+		list.replaceChildren(
+			...active
+				.sort()
+				.reverse()
+				.map((k) => {
+					const li = document.createElement('li');
+					li.textContent = `${longDate(k)}: ${describe(days.get(k))}`;
+					return li;
+				}),
+		);
+		if (!active.length) {
+			const li = document.createElement('li');
+			li.textContent = 'No activity yet.';
+			list.append(li);
+		}
+	}
+
+	async function render() {
+		const lessons = await loadLessons();
+		const doc = loadLocal();
+		const days = activity(doc, lessons);
+		drawHeatmap(days);
+
+		const states = lessons.map((l) => lessonState(doc, l));
+		const n = { done: 0, started: 0, todo: 0 };
+		for (const s of states) n[s]++;
+		const stepsTotal = lessons.reduce((a, l) => a + l.steps.length, 0);
+		const stepsDoneTotal = lessons.reduce((a, l) => a + stepsDone(doc, l), 0);
+		const hoursDone = lessons.reduce((a, l, i) => a + (states[i] === 'done' ? l.hours : 0), 0);
+		const hoursTotal = lessons.reduce((a, l) => a + l.hours, 0);
+		const st = streaks(new Set(days.keys()));
+		const set = (key: string, value: string) => (root!.querySelector(`[data-stat="${key}"]`)!.textContent = value);
+		set('lessons', String(n.done));
+		set('lessons-sub', `of ${lessons.length} published`);
+		set('steps', String(stepsDoneTotal));
+		set('steps-sub', `of ${stepsTotal}`);
+		set('hours', String(hoursDone));
+		set('hours-sub', `of ${hoursTotal} (lesson estimates)`);
+		set('streak', plural(st.current, 'day'));
+		set('streak-sub', `Longest: ${plural(st.longest, 'day')}`);
+
+		const seg = root!.querySelector<HTMLElement>('[data-seg]')!;
+		seg.replaceChildren(
+			...(['done', 'started', 'todo'] as const)
+				.filter((k) => n[k] > 0)
+				.map((k) => {
+					const s = document.createElement('span');
+					s.className = `seg-${k}`;
+					s.style.flexGrow = String(n[k]);
+					return s;
+				}),
+		);
+		seg.setAttribute('aria-label', `${n.done} completed, ${n.started} in progress, ${n.todo} not started`);
+		for (const k of ['done', 'started', 'todo'] as const) {
+			root!.querySelector(`[data-seg-n="${k}"]`)!.textContent = String(n[k]);
+		}
+
+		for (const li of root!.querySelectorAll<HTMLElement>('[data-meter]')) {
+			const step = li.dataset.meter as Step;
+			const having = lessons.filter((l) => l.steps.includes(step));
+			const done = having.filter((l) => isDone(doc, l.id, step)).length;
+			li.querySelector('[data-meter-n]')!.textContent = `${done}/${having.length}`;
+			li.querySelector<HTMLElement>('[data-meter-fill]')!.style.width = `${having.length ? (100 * done) / having.length : 0}%`;
+		}
+
+		for (const li of root!.querySelectorAll<HTMLElement>('[data-unit-row]')) {
+			const idx = lessons.map((l, i) => [l, i] as const).filter(([l]) => l.unit === Number(li.dataset.unitRow));
+			const done = idx.filter(([, i]) => states[i] === 'done').length;
+			const started = idx.filter(([, i]) => states[i] === 'started').length;
+			li.querySelector('[data-unit-n]')!.textContent = `${done}/${idx.length}`;
+			for (const [sel, k] of [['[data-unit-done]', done], ['[data-unit-started]', started]] as const) {
+				const el = li.querySelector<HTMLElement>(sel)!;
+				el.style.width = `${(100 * k) / idx.length}%`;
+				el.hidden = k === 0;
+			}
+		}
+
+		for (const li of root!.querySelectorAll<HTMLElement>('[data-lesson]')) {
+			const steps = li.dataset.steps!.split(',') as Step[];
+			const done = steps.filter((s) => isDone(doc, li.dataset.lesson!, s)).length;
+			li.dataset.state = done === steps.length ? 'done' : done > 0 ? 'started' : 'todo';
+			li.querySelector('[data-count]')!.textContent = `${done}/${steps.length}`;
+		}
+		// Open the units that are under way.
+		for (const det of root!.querySelectorAll<HTMLDetailsElement>('.unit-lessons')) {
+			if (!det.dataset.touched) det.open = !!det.querySelector('[data-state="started"]');
+		}
+	}
+
+	if (root) {
+		for (const det of root.querySelectorAll<HTMLDetailsElement>('.unit-lessons')) {
+			det.querySelector('summary')!.addEventListener('click', () => (det.dataset.touched = '1'));
+		}
+		onChange(() => render().catch(console.warn));
+		render().catch(console.warn);
+		currentUser().then((user) => {
+			root.querySelector('[data-sync]')!.textContent = user
+				? `Signed in as ${user.name}: progress is saved to your account and syncs across devices.`
+				: 'Not signed in: progress is saved only in this browser. Sign in with GitHub (top right) to back it up and sync it across devices.';
+		});
+		root.querySelector('[data-export]')!.addEventListener('click', exportFile);
+		const input = root.querySelector<HTMLInputElement>('[data-import]')!;
+		input.addEventListener('change', async () => {
+			if (input.files?.[0]) await importFile(input.files[0]);
+			input.value = '';
+		});
+	}
+</script>
+
+<style>
+	.dashboard h2 {
+		font-size: var(--sl-text-h3);
+		margin: 2rem 0 0.75rem;
+		color: var(--sl-color-white);
+	}
+	.sync {
+		color: var(--sl-color-gray-3);
+		font-size: var(--sl-text-sm);
+		margin: 0 0 1rem;
+	}
+	.card {
+		position: relative;
+		padding: 1.25rem 1.5rem;
+		border: 1px solid var(--sl-color-gray-5);
+		border-radius: 0.75rem;
+		background: var(--sl-color-bg-nav);
+	}
+	h3 {
+		margin: 0 0 0.75rem;
+		font-size: var(--sl-text-base);
+		color: var(--sl-color-white);
+	}
+	/* On narrow screens the year scrolls sideways (starting at the most recent weeks) instead of shrinking. */
+	.heatmap {
+		overflow-x: auto;
+	}
+	.heatmap :global(svg) {
+		display: block;
+		width: 100%;
+		min-width: 40rem;
+		height: auto;
+	}
+	.heatmap :global(text) {
+		font-size: 9px;
+		fill: var(--sl-color-gray-3);
+	}
+	.heatmap :global(rect.hover) {
+		stroke: var(--sl-color-white);
+		stroke-width: 1.5;
+	}
+	.heat-foot {
+		display: flex;
+		flex-wrap: wrap;
+		justify-content: space-between;
+		gap: 0.5rem 1rem;
+		margin-top: 0.5rem;
+		font-size: var(--sl-text-sm);
+		color: var(--sl-color-gray-2);
+	}
+	.heat-foot p {
+		margin: 0;
+	}
+	.legend {
+		display: flex;
+		align-items: center;
+		gap: 3px;
+		color: var(--sl-color-gray-3);
+		font-size: var(--sl-text-xs);
+	}
+	.legend span {
+		width: 11px;
+		height: 11px;
+		border-radius: 2px;
+	}
+	.legend span:first-child {
+		margin-left: 0.3rem;
+	}
+	.legend span:last-child {
+		margin-right: 0.3rem;
+	}
+	.note {
+		margin: 0.5rem 0 0;
+		font-size: var(--sl-text-xs);
+		color: var(--sl-color-gray-3);
+	}
+	.day-list {
+		margin-top: 0.5rem;
+		font-size: var(--sl-text-sm);
+	}
+	.day-list summary {
+		cursor: pointer;
+		color: var(--sl-color-text-accent);
+	}
+	.day-list ul {
+		margin: 0.5rem 0 0;
+		padding-left: 1.25rem;
+		color: var(--sl-color-gray-2);
+	}
+	.tooltip {
+		position: absolute;
+		z-index: 2;
+		pointer-events: none;
+		max-width: 20rem;
+		padding: 0.4rem 0.6rem;
+		font-size: var(--sl-text-xs);
+		color: var(--sl-color-gray-1);
+		background: var(--sl-color-bg);
+		border: 1px solid var(--sl-color-gray-5);
+		border-radius: 0.375rem;
+		box-shadow: var(--sl-shadow-md);
+	}
+	.tooltip[hidden] {
+		display: none;
+	}
+	.tiles {
+		display: grid;
+		grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr));
+		gap: 1rem;
+	}
+	.tile {
+		display: flex;
+		flex-direction: column;
+		gap: 0.15rem;
+		padding: 1rem 1.25rem;
+		border: 1px solid var(--sl-color-gray-5);
+		border-radius: 0.75rem;
+		background: var(--sl-color-bg-nav);
+	}
+	.tile .label {
+		font-size: var(--sl-text-sm);
+		color: var(--sl-color-gray-2);
+	}
+	.tile .value {
+		font-size: var(--sl-text-3xl);
+		font-weight: 600;
+		line-height: 1.2;
+		color: var(--sl-color-white);
+	}
+	.tile .sub {
+		font-size: var(--sl-text-xs);
+		color: var(--sl-color-gray-3);
+	}
+	.progress-card {
+		display: grid;
+		gap: 1.5rem;
+		margin-top: 1rem;
+	}
+	.progress-card .meters {
+		grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
+		gap: 0.75rem 2rem;
+	}
+	.seg {
+		display: flex;
+		gap: 2px;
+		height: 8px;
+		border-radius: 4px;
+		overflow: hidden;
+		background: var(--cs-progress-track);
+	}
+	.seg :global(span) {
+		border-radius: 4px;
+	}
+	.seg :global(.seg-done) {
+		background: var(--cs-progress-done);
+	}
+	.seg :global(.seg-started) {
+		background: var(--cs-progress-started);
+	}
+	.seg :global(.seg-todo) {
+		background: var(--cs-progress-track);
+	}
+	.seg-legend {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.25rem 1.25rem;
+		list-style: none;
+		margin: 0.75rem 0 0;
+		padding: 0;
+		font-size: var(--sl-text-sm);
+		color: var(--sl-color-gray-2);
+	}
+	.seg-legend li {
+		display: flex;
+		align-items: center;
+		gap: 0.4rem;
+	}
+	.seg-legend b {
+		color: var(--sl-color-white);
+		font-weight: 600;
+	}
+	.swatch {
+		width: 10px;
+		height: 10px;
+		border-radius: 2px;
+	}
+	.meters,
+	.units {
+		list-style: none;
+		margin: 0;
+		padding: 0;
+		display: grid;
+		gap: 0.6rem;
+	}
+	.meters li,
+	.units li {
+		display: grid;
+		grid-template-columns: 1fr auto;
+		gap: 0.25rem 0.75rem;
+		align-items: center;
+		font-size: var(--sl-text-sm);
+		color: var(--sl-color-gray-2);
+	}
+	.units a {
+		color: var(--sl-color-gray-1);
+		text-decoration: none;
+	}
+	.units a:hover {
+		color: var(--sl-color-text-accent);
+		text-decoration: underline;
+	}
+	.meter-n {
+		font-variant-numeric: tabular-nums;
+		color: var(--sl-color-gray-2);
+	}
+	.meter {
+		grid-column: 1 / -1;
+		display: flex;
+		gap: 2px;
+		height: 6px;
+		border-radius: 3px;
+		background: var(--cs-progress-track);
+		overflow: hidden;
+	}
+	.meter > span {
+		border-radius: 3px;
+	}
+	.meter [data-meter-fill],
+	.meter .fill-done {
+		background: var(--cs-progress-done);
+	}
+	.meter .fill-started {
+		background: var(--cs-progress-started);
+	}
+	.unit-lessons {
+		border-bottom: 1px solid var(--sl-color-hairline);
+		padding: 0.5rem 0;
+	}
+	.unit-lessons summary {
+		cursor: pointer;
+		font-weight: 600;
+		color: var(--sl-color-white);
+	}
+	.unit-lessons ul {
+		list-style: none;
+		padding: 0;
+		margin: 0.5rem 0 0.25rem;
+	}
+	.unit-lessons li {
+		display: flex;
+		align-items: center;
+		gap: 0.6rem;
+		padding: 0.2rem 0;
+	}
+	.unit-lessons a {
+		color: var(--sl-color-gray-1);
+		text-decoration: none;
+	}
+	.unit-lessons a:hover {
+		color: var(--sl-color-text-accent);
+		text-decoration: underline;
+	}
+	.status {
+		width: 0.75rem;
+		height: 0.75rem;
+		border-radius: 50%;
+		border: 2px solid var(--sl-color-gray-4);
+		flex: none;
+	}
+	.unit-lessons li[data-state='started'] .status {
+		border-color: var(--cs-progress-done);
+		background: linear-gradient(90deg, var(--cs-progress-done) 50%, transparent 50%);
+	}
+	.unit-lessons li[data-state='done'] .status {
+		border-color: var(--cs-progress-done);
+		background: var(--cs-progress-done);
+	}
+	.count {
+		margin-left: auto;
+		color: var(--sl-color-gray-3);
+		font-size: var(--sl-text-sm);
+		font-variant-numeric: tabular-nums;
+	}
+	.actions {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.75rem;
+		margin-top: 2rem;
+	}
+	.actions button,
+	.import {
+		font: inherit;
+		font-size: var(--sl-text-sm);
+		color: var(--sl-color-text-accent);
+		background: none;
+		border: 1px solid var(--sl-color-gray-5);
+		border-radius: 0.375rem;
+		padding: 0.35rem 0.8rem;
+		cursor: pointer;
+	}
+	.import input {
+		display: none;
+	}
+</style>

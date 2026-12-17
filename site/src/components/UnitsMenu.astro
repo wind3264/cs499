@@ -1,0 +1,274 @@
+---
+// The "Units" button in the header: a compact panel with every unit grouped by topic,
+// the learner's progress in each, and a link back to where they left off.
+import { parts, units } from '../data/units.mjs';
+import { getLessons } from '../lib/lessons';
+
+const lessons = await getLessons();
+const counts = new Map<number, number>();
+for (const l of lessons) counts.set(l.unit, (counts.get(l.unit) ?? 0) + 1);
+const current = Astro.url.pathname.match(/^\/units\/([^/]+)\//)?.[1];
+const groups = parts.map((p) => ({
+	title: p.title,
+	units: p.units.map((n) => {
+		const u = units.find((x) => x.n === n)!;
+		return { ...u, lessons: counts.get(n) ?? 0, href: `/units/${u.dir}/`, current: u.dir === current };
+	}),
+}));
+---
+
+<div class="units-menu">
+	<button type="button" class="units-btn" popovertarget="units-panel" aria-haspopup="dialog">
+		Units
+		<svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12"
+			><path d="M2.5 4.5 6 8l3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.5"></path></svg
+		>
+	</button>
+	<div id="units-panel" class="units-panel" popover role="dialog" aria-label="Units">
+		<p class="continue" data-units-continue hidden></p>
+		<div class="parts">
+			{
+				groups.map((g) => (
+					<section>
+						<h2>{g.title}</h2>
+						<ul>
+							{g.units.map((u) =>
+								u.lessons > 0 ? (
+									<li>
+										<a href={u.href} aria-current={u.current ? 'page' : undefined} data-unit={u.n}>
+											<span class="num">{u.n}</span>
+											<span class="name">{u.short}</span>
+											<span class="count" data-unit-count>
+												{u.lessons} {u.lessons === 1 ? 'lesson' : 'lessons'}
+											</span>
+											<span class="bar" aria-hidden="true">
+												<span class="done" data-unit-done />
+												<span class="started" data-unit-started />
+											</span>
+										</a>
+									</li>
+								) : (
+									<li class="soon">
+										<span class="num">{u.n}</span>
+										<span class="name">{u.short}</span>
+										<span class="count">Soon</span>
+									</li>
+								),
+							)}
+						</ul>
+					</section>
+				))
+			}
+		</div>
+		<p class="foot">
+			<a href="/dashboard/">Dashboard</a>
+			<a href="/start/course-map/">Course map and recommended order</a>
+		</p>
+	</div>
+</div>
+
+<script>
+	import { continueTarget, lessonState, loadLessons } from '../scripts/course';
+	import { loadLocal } from '../scripts/progress';
+
+	const button = document.querySelector<HTMLButtonElement>('.units-btn');
+	const panel = document.querySelector<HTMLElement>('#units-panel');
+
+	async function fill() {
+		const lessons = await loadLessons();
+		const doc = loadLocal();
+		for (const a of panel!.querySelectorAll<HTMLElement>('[data-unit]')) {
+			const mine = lessons.filter((l) => l.unit === Number(a.dataset.unit));
+			const states = mine.map((l) => lessonState(doc, l));
+			const done = states.filter((s) => s === 'done').length;
+			const started = states.filter((s) => s === 'started').length;
+			a.querySelector('[data-unit-count]')!.textContent = `${done}/${mine.length}`;
+			for (const [sel, n] of [['[data-unit-done]', done], ['[data-unit-started]', started]] as const) {
+				const seg = a.querySelector<HTMLElement>(sel)!;
+				seg.style.width = `${(100 * n) / mine.length}%`;
+				seg.hidden = n === 0;
+			}
+			a.title = `${done} of ${mine.length} lessons complete, ${started} in progress`;
+		}
+		const target = continueTarget(doc, lessons);
+		const p = panel!.querySelector<HTMLElement>('[data-units-continue]')!;
+		p.replaceChildren();
+		if (!target) return;
+		const label = { continue: 'Continue', next: 'Up next', start: 'Start here' }[target.kind];
+		const link = document.createElement('a');
+		link.href = target.href;
+		link.textContent = `${target.lesson.id} ${target.lesson.title}`;
+		p.append(`${label}: `, link);
+		if (target.section) p.append(` (at "${target.section}")`);
+		p.hidden = false;
+	}
+
+	// Place the panel under the button, kept inside the viewport.
+	function place() {
+		const r = button!.getBoundingClientRect();
+		const width = panel!.offsetWidth;
+		const left = Math.max(8, Math.min(r.left, window.innerWidth - width - 8));
+		panel!.style.left = `${left}px`;
+		panel!.style.top = `${r.bottom + 6}px`;
+	}
+
+	if (button && panel) {
+		panel.addEventListener('toggle', (e) => {
+			if ((e as ToggleEvent).newState !== 'open') return;
+			place();
+			fill().catch(console.warn);
+		});
+		window.addEventListener('resize', () => panel.matches(':popover-open') && place());
+	}
+</script>
+
+<style>
+	.units-btn {
+		display: flex;
+		align-items: center;
+		gap: 0.3rem;
+		font: inherit;
+		font-size: var(--sl-text-sm);
+		font-weight: 500;
+		color: var(--sl-color-gray-2);
+		background: none;
+		border: 0;
+		border-radius: 0.375rem;
+		padding: 0.35rem 0.6rem;
+		cursor: pointer;
+	}
+	.units-btn:hover,
+	.units-btn:has(+ :popover-open) {
+		color: var(--sl-color-white);
+		background: var(--sl-color-gray-6);
+	}
+	.units-btn:has(+ :popover-open) svg {
+		transform: rotate(180deg);
+	}
+	.units-panel {
+		position: fixed;
+		inset: auto;
+		margin: 0;
+		width: min(52rem, calc(100vw - 1rem));
+		max-height: calc(100dvh - var(--sl-nav-height) - 1rem);
+		overflow: auto;
+		padding: 1rem 1.25rem;
+		color: var(--sl-color-gray-1);
+		background: var(--sl-color-bg-nav);
+		border: 1px solid var(--sl-color-hairline-shade);
+		border-radius: 0.75rem;
+		box-shadow: var(--sl-shadow-lg);
+	}
+	.continue {
+		margin: 0 0 0.75rem;
+		padding: 0.5rem 0.75rem;
+		font-size: var(--sl-text-sm);
+		border-radius: 0.5rem;
+		background: var(--sl-color-accent-low);
+		color: var(--sl-color-gray-2);
+	}
+	.continue[hidden] {
+		display: none;
+	}
+	.continue :global(a) {
+		color: var(--sl-color-white);
+		font-weight: 600;
+		text-decoration: none;
+	}
+	.continue :global(a:hover) {
+		text-decoration: underline;
+	}
+	.parts {
+		display: grid;
+		gap: 0.75rem 1.5rem;
+		grid-template-columns: 1fr;
+	}
+	@media (min-width: 34rem) {
+		.parts {
+			grid-template-columns: repeat(2, 1fr);
+		}
+	}
+	@media (min-width: 50rem) {
+		.parts {
+			grid-template-columns: repeat(3, 1fr);
+		}
+	}
+	h2 {
+		margin: 0 0 0.25rem;
+		font-size: var(--sl-text-xs);
+		font-weight: 600;
+		letter-spacing: 0.05em;
+		text-transform: uppercase;
+		color: var(--sl-color-gray-3);
+	}
+	ul {
+		list-style: none;
+		margin: 0;
+		padding: 0;
+	}
+	li > a,
+	li.soon {
+		display: grid;
+		grid-template-columns: 1.5rem 1fr auto;
+		align-items: center;
+		column-gap: 0.4rem;
+		padding: 0.3rem 0.4rem;
+		margin: 0 -0.4rem;
+		border-radius: 0.375rem;
+		font-size: var(--sl-text-sm);
+		text-decoration: none;
+		color: var(--sl-color-gray-1);
+	}
+	li > a:hover,
+	li > a:focus-visible {
+		background: var(--sl-color-gray-6);
+		color: var(--sl-color-white);
+	}
+	li > a[aria-current='page'] .name {
+		color: var(--sl-color-text-accent);
+		font-weight: 600;
+	}
+	.num {
+		color: var(--sl-color-gray-3);
+		font-variant-numeric: tabular-nums;
+		text-align: right;
+	}
+	.count {
+		color: var(--sl-color-gray-3);
+		font-size: var(--sl-text-xs);
+		font-variant-numeric: tabular-nums;
+	}
+	.soon {
+		opacity: 0.55;
+	}
+	.bar {
+		grid-column: 2 / 4;
+		display: flex;
+		gap: 2px;
+		height: 4px;
+		margin-top: 0.2rem;
+		border-radius: 2px;
+		background: var(--cs-progress-track);
+		overflow: hidden;
+	}
+	.bar .done {
+		background: var(--cs-progress-done);
+		border-radius: 2px;
+	}
+	.bar .started {
+		background: var(--cs-progress-started);
+		border-radius: 2px;
+	}
+	.foot {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.5rem 1.25rem;
+		margin: 0.75rem 0 0;
+		padding-top: 0.75rem;
+		border-top: 1px solid var(--sl-color-hairline);
+		font-size: var(--sl-text-sm);
+	}
+	.foot a {
+		color: var(--sl-color-text-accent);
+	}
+</style>

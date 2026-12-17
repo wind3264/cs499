@@ -26,9 +26,8 @@ There are no grades, exams, or deadlines, and none should ever be added.
 
 ## Current state
 
-- Phase: building content (owner authorized continuous building on 2026-12-17; keep going until told to stop).
+- Phase: building content, currently paused after 04.05 while the owner reviews the navigation and dashboard UI; do not write more lessons until the owner gives the go-ahead.
 - Published lessons: all of Units 0 (00.01-00.06), 1 (01.01-01.11), 2 (02.01-02.06), and 3 (03.01-03.07), plus 04.01-04.05. Next: 04.06 (convolutional networks, with synthetic images; Unit 4 labs from 04.02 on use PyTorch on CPU with generated data).
-- Not yet verified end to end: completing GitHub sign-in (needs the owner to click "Authorize" on GitHub once); everything up to that redirect works locally and in production.
 
 ## Infrastructure
 
@@ -38,6 +37,9 @@ There are no grades, exams, or deadlines, and none should ever be added.
 - Database: Neon Postgres attached to the Vercel project (`DATABASE_URL`); `npm run db:migrate` (from `site/`) creates the Better Auth tables and our `progress` table.
   Neon also injected unused `AWS_*` and `NEON_AI_GATEWAY_*` variables; ignore them.
 - Auth: Better Auth with GitHub sign-in (`site/src/lib/auth*.`, `site/src/pages/api/auth/[...all].ts`); progress sync API at `site/src/pages/api/progress.ts`.
+- Progress: one JSON document per learner (format and merge rules in `site/src/lib/progress-merge.mjs`: lesson steps, last-viewed lessons with section, studied lessons per day), kept in localStorage and merged into the `progress` table when signed in.
+  It drives the header units menu (`UnitsMenu.astro`), the continue card on the home page, and `/dashboard/` (heatmap and statistics); `npm test` in `site/` tests the merge and course logic.
+  The site is verified signed in end to end, including cross-device sync.
   One GitHub OAuth app with redirect URIs for `https://cs499.vercel.app` and `http://localhost:4321`.
   Env vars: `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, `BETTER_AUTH_SECRET`, `BETTER_AUTH_URL`, `DATABASE_URL` (declared in `astro.config.mjs` `env.schema`).
 - Local dev env: `npx vercel env pull site/.env.local --environment=development --yes` (gitignored).

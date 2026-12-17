@@ -3,10 +3,16 @@
 // (ID, time estimate, prerequisites, freshness date, and the progress checklist).
 import Default from '@astrojs/starlight/components/PageTitle.astro';
 import LessonProgress from './LessonProgress.astro';
+import LessonTracker from './LessonTracker.astro';
 import { getLessons } from '../lib/lessons';
 
-const lesson = Astro.locals.starlightRoute.entry.data.lesson;
-const all = lesson ? await getLessons() : [];
+const route = Astro.locals.starlightRoute;
+const lesson = route.entry.data.lesson;
+const all = await getLessons();
+// A solutions page belongs to the lesson whose URL it extends.
+const solutionsOf = route.id.endsWith('-solutions')
+	? all.find((l) => l.href === `/${route.id.slice(0, -'-solutions'.length)}/`)
+	: undefined;
 const link = (id: string) => {
 	const l = all.find((x) => x.id === id);
 	if (!l) throw new Error(`Lesson ${lesson?.id} lists unknown prerequisite ${id}`);
@@ -17,6 +23,8 @@ const soft = lesson?.prereqs.soft.map(link) ?? [];
 ---
 
 <Default />
+{lesson && <LessonTracker id={lesson.id} />}
+{solutionsOf && <LessonTracker id={solutionsOf.id} solutions />}
 {
 	lesson && (
 		<div class="lesson-meta">

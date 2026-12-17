@@ -1,0 +1,110 @@
+---
+// "Pick up where you left off": the last lesson viewed (at the section the reader was in),
+// or the next lesson once that one is finished. Filled in client-side from the learner's progress.
+interface Props {
+	/** Show the card even for someone with no history yet (as a "start here" prompt). */
+	always?: boolean;
+}
+const { always = false } = Astro.props;
+---
+
+<section class="continue-card not-content" data-continue-card data-always={always ? '' : undefined} hidden>
+	<div class="text">
+		<h2 data-cc-title></h2>
+		<p data-cc-text></p>
+	</div>
+	<a class="cc-btn" data-cc-link hidden></a>
+</section>
+
+<script>
+	import { continueTarget, loadLessons } from '../scripts/course';
+	import { currentUser, loadLocal, onChange, type User } from '../scripts/progress';
+
+	for (const card of document.querySelectorAll<HTMLElement>('[data-continue-card]')) {
+		const title = card.querySelector<HTMLElement>('[data-cc-title]')!;
+		const text = card.querySelector<HTMLElement>('[data-cc-text]')!;
+		const link = card.querySelector<HTMLAnchorElement>('[data-cc-link]')!;
+		// Render from local data right away; the sign-in check only adds the learner's name.
+		let user: User | null = null;
+		const render = async () => {
+			const lessons = await loadLessons();
+			const doc = loadLocal();
+			const target = continueTarget(doc, lessons);
+			const name = user?.name?.split(' ')[0];
+			const greet = (s: string) => (name ? `${s}, ${name}!` : `${s}!`);
+			link.hidden = !target;
+			if (!target) {
+				title.textContent = greet('All caught up');
+				text.textContent = 'You have finished every published lesson. New lessons are added regularly.';
+			} else if (target.kind === 'start') {
+				if (!card.hasAttribute('data-always')) return;
+				title.textContent = greet('Welcome');
+				text.textContent = 'You have not started any lessons yet. The first one is a short orientation.';
+				link.textContent = `Start: ${target.lesson.id} ${target.lesson.title}`;
+			} else if (target.kind === 'continue') {
+				title.textContent = greet('Welcome back');
+				text.textContent =
+					`Pick up where you left off. Your last lesson was ${target.lesson.id} ${target.lesson.title}` +
+					(target.section ? `, at "${target.section}".` : '.');
+				link.textContent = `Continue: ${target.lesson.id} ${target.lesson.title}`;
+			} else {
+				title.textContent = greet('Welcome back');
+				text.textContent = `You finished ${target.after!.id} ${target.after!.title}. Next up is ${target.lesson.id} ${target.lesson.title}.`;
+				link.textContent = `Start: ${target.lesson.id} ${target.lesson.title}`;
+			}
+			if (target) link.href = target.href;
+			card.hidden = false;
+		};
+		onChange(() => render().catch(console.warn));
+		render().catch(console.warn);
+		currentUser().then((u) => {
+			user = u;
+			if (u) render().catch(console.warn);
+		});
+	}
+</script>
+
+<style>
+	.continue-card {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		justify-content: space-between;
+		gap: 1rem 2rem;
+		padding: 1.25rem 1.5rem;
+		border: 1px solid var(--sl-color-gray-5);
+		border-radius: 0.75rem;
+		background: var(--sl-color-bg-nav);
+	}
+	.continue-card[hidden] {
+		display: none;
+	}
+	.text {
+		flex: 1 1 20rem;
+	}
+	h2 {
+		margin: 0;
+		font-size: var(--sl-text-h4);
+		color: var(--sl-color-white);
+	}
+	p {
+		margin: 0.35rem 0 0;
+		color: var(--sl-color-gray-2);
+	}
+	.cc-btn {
+		flex: none;
+		max-width: 100%;
+		padding: 0.7rem 1.25rem;
+		border-radius: 999rem;
+		background: var(--sl-color-text-accent);
+		color: var(--sl-color-black);
+		font-weight: 600;
+		text-decoration: none;
+	}
+	.cc-btn:hover {
+		background: var(--sl-color-white);
+	}
+	.cc-btn[hidden] {
+		display: none;
+	}
+</style>

@@ -2,31 +2,37 @@
 // Progress always lives in localStorage so the site works signed out.
 // When the learner is signed in, every change is also merged into their account,
 // so clearing browser data or switching devices loses nothing.
-import { merge, sanitize, STEPS } from '../lib/progress-merge.mjs';
+import { empty, merge, sanitize, STEPS } from '../lib/progress-merge.mjs';
+import { dayKey, isDone } from './course';
+
+export { dayKey, isDone };
 
 export type Step = (typeof STEPS)[number];
 type Entry = { done: boolean; t: number };
-export type ProgressDoc = Record<string, Partial<Record<Step, Entry>>>;
+export type View = { t: number; h?: string; ht?: string };
+export type ProgressDoc = {
+	v: 2;
+	lessons: Record<string, Partial<Record<Step, Entry>>>;
+	viewed: Record<string, View>;
+	days: Record<string, string[]>;
+};
 export type User = { name: string; email: string; image?: string | null };
 
-const KEY = 'cs499-progress-v1';
+const KEY = 'cs499-progress-v2';
+const OLD_KEY = 'cs499-progress-v1';
 const EVENT = 'cs499:progress';
 
 export function loadLocal(): ProgressDoc {
 	try {
-		return sanitize(JSON.parse(localStorage.getItem(KEY) ?? '{}'));
+		return sanitize(JSON.parse(localStorage.getItem(KEY) ?? localStorage.getItem(OLD_KEY) ?? '{}'));
 	} catch {
-		return {};
+		return empty();
 	}
 }
 
 function saveLocal(doc: ProgressDoc) {
 	localStorage.setItem(KEY, JSON.stringify(doc));
 	window.dispatchEvent(new CustomEvent(EVENT));
-}
-
-export function isDone(doc: ProgressDoc, id: string, step: Step): boolean {
-	return doc[id]?.[step]?.done ?? false;
 }
 
 export function onChange(fn: () => void) {
@@ -46,31 +52,67 @@ export function currentUser(): Promise<User | null> {
 	return userPromise;
 }
 
-async function pushToServer(doc: ProgressDoc) {
+async function pushToServer(doc: ProgressDoc, keepalive = false) {
 	const res = await fetch('/api/progress', {
 		method: 'PUT',
 		credentials: 'same-origin',
 		headers: { 'content-type': 'application/json' },
 		body: JSON.stringify(doc),
+		keepalive,
 	});
 	if (!res.ok) throw new Error(`progress sync failed: ${res.status}`);
 	// The server returns the merge of both sides; adopt it (plus anything changed meanwhile).
 	saveLocal(merge(loadLocal(), sanitize(await res.json())));
 }
 
+// Checkbox changes are pushed quickly; views and study time, which change often, are batched.
 let pushTimer: number | undefined;
-function schedulePush() {
+let pushDue = Infinity;
+function schedulePush(delay: number) {
+	const due = Date.now() + delay;
+	if (due >= pushDue) return;
+	pushDue = due;
 	window.clearTimeout(pushTimer);
 	pushTimer = window.setTimeout(async () => {
+		pushDue = Infinity;
 		if (await currentUser()) pushToServer(loadLocal()).catch(console.warn);
-	}, 400);
+	}, delay);
+}
+
+// Send anything still pending when the page is left.
+window.addEventListener('pagehide', () => {
+	if (pushDue === Infinity) return;
+	window.clearTimeout(pushTimer);
+	pushDue = Infinity;
+	currentUser().then((u) => u && pushToServer(loadLocal(), true).catch(() => {}));
+});
+
+function update(change: (doc: ProgressDoc) => void, delay: number) {
+	const doc = loadLocal();
+	change(doc);
+	saveLocal(sanitize(doc));
+	schedulePush(delay);
 }
 
 export function setStep(id: string, step: Step, done: boolean) {
-	const doc = loadLocal();
-	(doc[id] ??= {})[step] = { done, t: Date.now() };
-	saveLocal(doc);
-	schedulePush();
+	update((doc) => {
+		(doc.lessons[id] ??= {})[step] = { done, t: Date.now() };
+	}, 400);
+}
+
+/** Remember that this lesson was the last one open, and where in it the reader was. */
+export function recordView(id: string, heading?: { id: string; text: string }) {
+	update((doc) => {
+		doc.viewed[id] = heading ? { t: Date.now(), h: heading.id, ht: heading.text } : { t: Date.now() };
+	}, 5000);
+}
+
+/** Count this lesson as studied today. */
+export function recordStudy(id: string) {
+	update((doc) => {
+		const day = dayKey();
+		doc.days[day] = [...new Set([...(doc.days[day] ?? []), id])];
+	}, 5000);
 }
 
 /** Merge local and server progress once per page load (no-op when signed out). */
@@ -83,7 +125,7 @@ export function exportFile() {
 	const blob = new Blob([JSON.stringify(loadLocal(), null, 2)], { type: 'application/json' });
 	const a = document.createElement('a');
 	a.href = URL.createObjectURL(blob);
-	a.download = `cs499-progress-${new Date().toISOString().slice(0, 10)}.json`;
+	a.download = `cs499-progress-${dayKey()}.json`;
 	a.click();
 	URL.revokeObjectURL(a.href);
 }
@@ -91,7 +133,7 @@ export function exportFile() {
 export async function importFile(file: File) {
 	const incoming = sanitize(JSON.parse(await file.text()));
 	saveLocal(merge(loadLocal(), incoming));
-	schedulePush();
+	schedulePush(400);
 }
 
 export async function signIn() {

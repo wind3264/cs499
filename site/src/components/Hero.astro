@@ -1,0 +1,14 @@
+---
+// Starlight override: the splash hero (home page), with the "continue where you left off" card above it.
+import Default from '@astrojs/starlight/components/Hero.astro';
+import ContinueCard from './ContinueCard.astro';
+---
+
+<div class="continue-slot"><ContinueCard /></div>
+<Default />
+
+<style>
+	.continue-slot:has(> :not([hidden])) {
+		margin-top: 1.5rem;
+	}
+</style>

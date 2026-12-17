@@ -25,6 +25,8 @@ const secret = () => envField.string({ context: 'server', access: 'secret' });
 export default defineConfig({
 	site: 'https://cs499.vercel.app',
 	adapter: vercel(),
+	// The progress page became the dashboard.
+	redirects: { '/start/progress/': '/dashboard/' },
 	markdown: {
 		processor: unified({ remarkPlugins: [remarkMath], rehypePlugins: [rehypeKatex] }),
 	},
@@ -46,6 +48,8 @@ export default defineConfig({
 			editLink: { baseUrl: 'https://github.com/wind3264/cs499/edit/main/site/' },
 			customCss: ['katex/dist/katex.min.css', './src/styles/custom.css'],
 			components: {
+				Header: './src/components/Header.astro',
+				Hero: './src/components/Hero.astro',
 				PageTitle: './src/components/PageTitle.astro',
 				SocialIcons: './src/components/SocialIcons.astro',
 			},
@@ -56,7 +60,7 @@ export default defineConfig({
 						{ label: 'How this course works', slug: 'start/how-it-works' },
 						{ label: 'Setting up your workspace', slug: 'start/setup' },
 						{ label: 'Course map', slug: 'start/course-map' },
-						{ label: 'Your progress', slug: 'start/progress' },
+						{ label: 'Dashboard', link: '/dashboard/' },
 					],
 				},
 				...unitGroups,
