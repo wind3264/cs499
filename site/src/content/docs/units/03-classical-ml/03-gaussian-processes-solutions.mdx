@@ -1,0 +1,103 @@
+---
+title: 'Solutions: Gaussian processes'
+description: Worked solutions to the lesson 03.03 problem set.
+sidebar:
+  hidden: true
+---
+
+Solutions to the [lesson 03.03](/units/03-classical-ml/03-gaussian-processes/) problem set.
+Try each problem seriously before reading its solution; the point is the reasoning, not the answer.
+
+## Problem 1
+
+Up to constants that do not involve $w$,
+
+$$
+\begin{aligned}
+\log p(w) + \log p(y \mid w) &= -\frac{\alpha}{2}w^\top w - \frac{\beta}{2}\lVert y - \Phi w \rVert^2 \\
+&= -\frac12 w^\top(\alpha I + \beta\Phi^\top\Phi)w + \beta\,y^\top\Phi w + \text{const}.
+\end{aligned}
+$$
+
+A Gaussian $\mathcal{N}(m, S)$ has log density $-\tfrac12 w^\top S^{-1}w + m^\top S^{-1}w + \text{const}$.
+Matching the quadratic terms gives $S^{-1} = \alpha I + \beta\Phi^\top\Phi$, and matching the linear terms gives $S^{-1}m = \beta\Phi^\top y$, so $m = \beta S\Phi^\top y$.
+
+## Problem 2
+
+Adding a point with features $\phi$ changes the posterior precision to $S_{\text{new}}^{-1} = S^{-1} + \beta\phi\phi^\top \succeq S^{-1}$.
+Matrix inversion reverses the order on positive definite matrices (if $A \succeq B \succ 0$ then $B^{-1} \succeq A^{-1}$), so $S_{\text{new}} \preceq S$, and therefore $\phi_*^\top S_{\text{new}}\phi_* \le \phi_*^\top S\phi_*$ for every $\phi_*$.
+
+## Problem 3
+
+(a) For any inputs, $(f(x_1), \ldots, f(x_n)) = \Phi w$ is a linear map of a Gaussian, hence Gaussian, with mean 0 and covariance $\Phi(\alpha^{-1}I)\Phi^\top$, whose entries are $\alpha^{-1}\phi(x_i)^\top\phi(x_j)$.
+
+(b) Write $K = \Phi\Phi^\top/\alpha$, $K_* = \Phi\phi_*/\alpha$, $k_{**} = \phi_*^\top\phi_*/\alpha$, and $\sigma^2 = 1/\beta$.
+For the mean, by the push-through identity,
+
+$$
+\phi_*^\top m = \phi_*^\top\Big(\Phi^\top\Phi + \tfrac{\alpha}{\beta}I\Big)^{-1}\Phi^\top y = \phi_*^\top\Phi^\top\Big(\Phi\Phi^\top + \tfrac{\alpha}{\beta}I\Big)^{-1}y = K_*^\top(K + \sigma^2 I)^{-1}y.
+$$
+
+For the variance, the Woodbury identity gives $S = (\alpha I + \beta\Phi^\top\Phi)^{-1} = \alpha^{-1}I - \alpha^{-1}\Phi^\top(\beta^{-1}I + \alpha^{-1}\Phi\Phi^\top)^{-1}\Phi\,\alpha^{-1}$, so
+
+$$
+\phi_*^\top S\phi_* = k_{**} - K_*^\top(K + \sigma^2 I)^{-1}K_*,
+$$
+
+which is the GP posterior variance of $f_*$; adding $\beta^{-1} = \sigma^2$ gives the predictive variance of $y_*$.
+
+## Problem 4
+
+For a jointly Gaussian vector $\begin{bmatrix} a \\ b\end{bmatrix} \sim \mathcal{N}\Big(0, \begin{bmatrix} A & C \\ C^\top & B\end{bmatrix}\Big)$, the conditional is $b \mid a \sim \mathcal{N}(C^\top A^{-1}a,\ B - C^\top A^{-1}C)$ (lesson 01.03).
+With $a = y$, $b = f_*$, $A = K + \sigma_n^2 I$, $C = K_*$, $B = K_{**}$, this is the GP posterior.
+
+At the training inputs, $K_* = K$, so the posterior covariance is $K - K(K + \sigma_n^2 I)^{-1}K$.
+Diagonalize $K = U\Lambda U^\top$: the covariance is $U\operatorname{diag}\big(\lambda_j - \lambda_j^2/(\lambda_j + \sigma_n^2)\big)U^\top = U\operatorname{diag}\big(\lambda_j\sigma_n^2/(\lambda_j + \sigma_n^2)\big)U^\top$.
+Each diagonal factor is at most $\sigma_n^2$, and the rows of $U$ are unit vectors, so each diagonal entry, the variance at $x_i = \sum_j U_{ij}^2\,\lambda_j\sigma_n^2/(\lambda_j + \sigma_n^2)$, is at most $\sigma_n^2$.
+As $\sigma_n^2 \to 0$, every factor tends to 0.
+
+## Problem 5
+
+With $v = s + \sigma_n^2$, the log marginal likelihood is $-\frac{y^2}{2v} - \frac12\log v - \frac12\log 2\pi$.
+Its derivative in $v$ is $\frac{y^2}{2v^2} - \frac{1}{2v}$, which is zero at $v = y^2$, positive below, and negative above.
+Since $s \ge 0$ means $v \ge \sigma_n^2$, the maximizer is $s^* = \max(y^2 - \sigma_n^2, 0)$.
+
+If $\lvert y \rvert \le \sigma_n$, the evidence prefers $s = 0$: the observation is fully explained by noise, and a model with signal would waste probability on large values that did not occur.
+If $\lvert y \rvert > \sigma_n$, it allots just enough signal variance to make the observation typical.
+The simplest sufficient model wins.
+
+## Problem 6
+
+Write $\mathcal{L} = -\tfrac12 y^\top K^{-1}y - \tfrac12\log\det K + \text{const}$.
+Then
+
+$$
+\frac{\partial\mathcal{L}}{\partial\theta} = \frac12 y^\top K^{-1}\frac{\partial K}{\partial\theta}K^{-1}y - \frac12\operatorname{tr}\Big(K^{-1}\frac{\partial K}{\partial\theta}\Big) = \frac12\operatorname{tr}\Big(\big(\alpha\alpha^\top - K^{-1}\big)\frac{\partial K}{\partial\theta}\Big),
+$$
+
+using $y^\top M y = \operatorname{tr}(M yy^\top)$ and $\alpha = K^{-1}y$.
+
+For the RBF kernel, $K_{ij} = \sigma_f^2\exp(-D_{ij}/(2\ell^2))$ with $D_{ij} = \lVert x_i - x_j \rVert^2$.
+Then $\partial K_{ij}/\partial\ell = K_{ij}D_{ij}/\ell^3$, and $\partial/\partial\log\ell = \ell\,\partial/\partial\ell$, so $\partial K_{ij}/\partial\log\ell = K_{ij}D_{ij}/\ell^2$.
+Similarly, $\partial K/\partial\log\sigma_f^2 = K$ (the noise-free part), and $\partial K_y/\partial\log\sigma_n^2 = \sigma_n^2 I$.
+
+## Problem 7
+
+Let $\delta = f_{\text{best}} - \mu$, so $u = f_{\text{best}} - f \sim \mathcal{N}(\delta, \sigma^2)$, and write $u = \delta + \sigma t$ with $t$ standard normal.
+Then $\max(u, 0)$ is nonzero for $t > -\delta/\sigma = -z$, and
+
+$$
+\operatorname{EI} = \int_{-z}^{\infty}(\delta + \sigma t)\,\varphi(t)\,dt = \delta\,\big(1 - \Phi(-z)\big) + \sigma\,\varphi(-z) = \delta\,\Phi(z) + \sigma\,\varphi(z),
+$$
+
+using $\int_a^\infty t\varphi(t)\,dt = \varphi(a)$ and the symmetry of $\varphi$.
+
+For fixed $\mu$, differentiate in $\sigma$ with $z = \delta/\sigma$, $\partial z/\partial\sigma = -z/\sigma$, and $\varphi'(z) = -z\varphi(z)$:
+$\partial\operatorname{EI}/\partial\sigma = \delta\varphi(z)(-z/\sigma) + \varphi(z) + \sigma(-z\varphi(z))(-z/\sigma) = -z^2\varphi(z) + \varphi(z) + z^2\varphi(z) = \varphi(z) > 0$.
+
+## Problem 8
+
+The matrix has $10^{10}$ entries of 8 bytes: 80 GB, far more than a laptop's memory.
+The factorization takes about $(10^5)^3/3 \approx 3.3 \times 10^{14}$ operations, which at $10^{11}$ per second is about 3,300 seconds, close to an hour, if the memory problem were solved.
+
+An inducing-point method costs $O(nm^2) = 10^5 \times 10^6 = 10^{11}$ operations, about a second, and stores $n \times m = 10^8$ numbers (800 MB), which can be reduced further by processing the data in batches.

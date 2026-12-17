@@ -1,0 +1,299 @@
+---
+title: Gaussian processes
+description: Bayesian linear regression and its predictive uncertainty, Gaussian processes as distributions over functions, exact GP regression with a Cholesky factorization, choosing kernel hyperparameters by the marginal likelihood, Bayesian optimization with expected improvement, and how GPs scale.
+sidebar:
+  label: 03.03 Gaussian processes
+lesson:
+  id: '03.03'
+  hours: 6
+  accurateAsOf: '2026-12-17'
+  prereqs:
+    hard: ['01.03', '03.02']
+    soft: ['01.09']
+  subskills:
+    - The Bayesian linear regression posterior and predictive distribution
+    - Gaussian processes as distributions over functions, and what the kernel controls
+    - Exact GP regression by Gaussian conditioning, computed with a Cholesky factorization
+    - The relation between the GP posterior mean and kernel ridge regression
+    - The log marginal likelihood, its data-fit and complexity terms, and its gradient
+    - Diagnosing badly chosen hyperparameters through calibration
+    - Bayesian optimization and the expected improvement acquisition function
+    - The cubic cost of GPs and the main ways around it
+---
+
+import TutorCheckpoint from '../../../../components/TutorCheckpoint.astro';
+import Lab from '../../../../components/Lab.astro';
+
+## Why this matters
+
+Most models in this course produce a single prediction.
+A Gaussian process produces a **distribution** over predictions: a mean, plus an honest error bar that grows where there is little data.
+And it does so by exact Bayesian inference, with no sampling and no approximation, in closed form.
+That makes GPs the default tool whenever data are expensive and uncertainty matters:
+
+- **Bayesian optimization** tunes hyperparameters, chemical reactions, and hardware designs in a few dozen expensive experiments; it decides where to look next using exactly the GP error bars.
+- **Surrogate models** stand in for slow simulators.
+- **Geostatistics**, where GP regression has been used since the 1960s under the name kriging.
+
+GPs also connect three ideas you have now seen separately.
+Their posterior mean is the kernel ridge regression of lesson 03.02.
+Their hyperparameters are chosen by the Bayesian evidence, a principled alternative to cross-validation.
+And infinitely wide neural networks are GPs (Neal, 1994), which is where the kernel view of deep learning in lesson 01.10 began.
+
+**Buzzword decoder.**
+
+- **Posterior predictive distribution:** the distribution of a new observation after averaging over the posterior on the model's parameters.
+- **Gaussian process (GP):** a distribution over functions in which the values at any finite set of inputs are jointly Gaussian.
+- **Kernel (covariance function):** $k(x, x') = \operatorname{Cov}(f(x), f(x'))$; it encodes what functions the GP considers likely.
+- **Lengthscale:** the distance over which a function drawn from the GP varies appreciably.
+- **Marginal likelihood (evidence):** the probability of the observed data with the function integrated out; used to choose hyperparameters.
+- **Bayesian optimization:** optimizing an expensive black-box function by fitting a GP to the evaluations so far and choosing the next point with an acquisition function.
+- **Expected improvement (EI):** the acquisition function that scores a point by how much it is expected to beat the best value found so far.
+
+## 1. Bayesian linear regression
+
+Start with the familiar model $y = \phi(x)^\top w + \varepsilon$, with features $\phi(x) \in \mathbb{R}^d$ and Gaussian noise $\varepsilon \sim \mathcal{N}(0, \beta^{-1})$ (so $\beta$ is the noise **precision**).
+Instead of estimating one $w$, put a prior $w \sim \mathcal{N}(0, \alpha^{-1}I)$ on it.
+Since the prior and likelihood are both Gaussian in $w$, the posterior is Gaussian too (problem 1):
+
+$$
+p(w \mid y) = \mathcal{N}(m, S), \qquad S = (\alpha I + \beta\,\Phi^\top\Phi)^{-1}, \qquad m = \beta\, S\,\Phi^\top y,
+$$
+
+where $\Phi$ is the $n \times d$ matrix of training features.
+The posterior mean $m = (\Phi^\top\Phi + \tfrac{\alpha}{\beta}I)^{-1}\Phi^\top y$ is exactly ridge regression with $\lambda = \alpha/\beta$, which is lesson 01.03's "MAP is regularization" once more.
+
+What the Bayesian treatment adds is the **predictive distribution** at a new input $x_*$, obtained by averaging over the posterior on $w$:
+
+$$
+p(y_* \mid x_*, y) = \mathcal{N}\big(\phi_*^\top m,\ \ \beta^{-1} + \phi_*^\top S\,\phi_*\big), \qquad \phi_* = \phi(x_*).
+$$
+
+The variance has two parts: the noise $\beta^{-1}$, which no amount of data removes, and the **parameter uncertainty** $\phi_*^\top S\phi_*$, which is small where the training data constrain $w$ well and large elsewhere, and shrinks as data accumulate (problem 2).
+Ridge regression gives you the mean and throws this away.
+
+Two observations lead to Gaussian processes.
+First, the model's outputs at any set of inputs are a linear function of the Gaussian $w$, so they are jointly Gaussian, with covariance $\operatorname{Cov}(f(x), f(x')) = \alpha^{-1}\phi(x)^\top\phi(x')$.
+Second, every prediction depends on the features only through these inner products (problem 3).
+So, as in lesson 03.02, we can replace the inner product by a kernel and drop the features entirely.
+
+## 2. Gaussian processes
+
+A **Gaussian process** $f \sim \mathcal{GP}(\mu, k)$ is a random function such that for any finite set of inputs $x_1, \ldots, x_n$, the vector $(f(x_1), \ldots, f(x_n))$ is Gaussian with mean $(\mu(x_i))_i$ and covariance $K_{ij} = k(x_i, x_j)$.
+The kernel must be positive semidefinite, which is the same condition as in lesson 03.02, so that every such covariance matrix is valid.
+We will take $\mu = 0$, which is usually harmless after centering the targets.
+
+You can draw a function from a GP at a grid of points by factoring $K = LL^\top$ (Cholesky) and returning $Lz$ with $z \sim \mathcal{N}(0, I)$, since $\operatorname{Cov}(Lz) = LL^\top = K$.
+Adding a tiny "jitter" such as $10^{-8}I$ to $K$ keeps the factorization from failing on rounding error.
+
+The kernel determines what the functions look like.
+The workhorse is the RBF (squared exponential) kernel
+
+$$
+k(x, x') = \sigma_f^2 \exp\!\Big(-\frac{\lVert x - x' \rVert^2}{2\ell^2}\Big).
+$$
+
+- The **variance** $\sigma_f^2$ sets the typical size of $f(x)$.
+- The **lengthscale** $\ell$ sets how far apart two inputs must be before their values become nearly independent: a function drawn with $\ell = 0.1$ wiggles ten times faster than one with $\ell = 1$.
+
+RBF samples are infinitely differentiable, which is often too smooth for physical data.
+The **Matérn** family has a parameter that controls how many derivatives the samples have.
+Sums of kernels model sums of independent effects (a trend plus a seasonal cycle), products model interactions, and a periodic kernel models exact repetition.
+The linear kernel $k(x, x') = x^\top x'/\alpha$ gives back Bayesian linear regression; the lab checks that the GP and the weight-space computation agree to machine precision.
+
+## 3. Regression with a GP
+
+Observe $y_i = f(x_i) + \varepsilon_i$ with noise $\varepsilon_i \sim \mathcal{N}(0, \sigma_n^2)$, and ask for $f$ at test inputs $X_*$.
+Under the GP prior, the training targets and the test values are jointly Gaussian:
+
+$$
+\begin{bmatrix} y \\ f_* \end{bmatrix} \sim \mathcal{N}\left(0,\ \begin{bmatrix} K + \sigma_n^2 I & K_* \\ K_*^\top & K_{**}\end{bmatrix}\right),
+$$
+
+where $K = k(X, X)$, $K_* = k(X, X_*)$, and $K_{**} = k(X_*, X_*)$.
+The conditioning formula for Gaussians (lesson 01.03) gives the posterior in closed form:
+
+$$
+\mathbb{E}[f_* \mid y] = K_*^\top (K + \sigma_n^2 I)^{-1} y, \qquad \operatorname{Cov}[f_* \mid y] = K_{**} - K_*^\top (K + \sigma_n^2 I)^{-1} K_*.
+$$
+
+Three things to notice:
+
+- The posterior mean is a weighted sum of kernels centered at the training points, $\sum_i \alpha_i k(x_i, x_*)$ with $\alpha = (K + \sigma_n^2 I)^{-1}y$. That is **kernel ridge regression** with $\lambda = \sigma_n^2$, from lesson 03.02. The representer theorem and Bayesian conditioning give the same answer.
+- The posterior covariance does not depend on $y$ at all, only on where the data are. Far from the data, $K_*$ is near zero and the variance returns to the prior $\sigma_f^2$.
+- As $\sigma_n^2 \to 0$, the mean interpolates the training targets exactly, and the variance at the training points goes to zero.
+
+**Computing it.**
+Never form $(K + \sigma_n^2 I)^{-1}$.
+Factor $K + \sigma_n^2 I = LL^\top$ once (about $n^3/3$ floating-point operations), then solve triangular systems: $\alpha = L^{-\top}L^{-1}y$, and with $V = L^{-1}K_*$ the posterior variances are $\operatorname{diag}(K_{**}) - \sum_{\text{rows}} V^2$.
+This is Algorithm 2.1 of Rasmussen and Williams, and it is numerically stable because the Cholesky factorization of a positive definite matrix is.
+
+**Is the uncertainty honest?**
+If the data really come from the GP prior, the 95% posterior intervals $\text{mean} \pm 1.96\,\text{sd}$ should contain the true function 95% of the time.
+In the lab, functions were drawn from a GP with $\ell = 1$, $\sigma_f^2 = 2$, and noise variance $0.1$, observed at 40 random points, and predicted on a grid of 200.
+Averaged over 30 such functions, the intervals covered the truth at 93.9% of the grid points.
+When the hyperparameters are wrong, they do not, as the next section shows.
+
+## 4. Choosing hyperparameters with the marginal likelihood
+
+The lengthscale, signal variance, and noise variance are **hyperparameters**, and they matter enormously.
+Because everything is Gaussian, the probability of the data with $f$ integrated out has a closed form: $y \sim \mathcal{N}(0, K_y)$ with $K_y = K + \sigma_n^2 I$, so
+
+$$
+\log p(y \mid X, \theta) = \underbrace{-\tfrac12 y^\top K_y^{-1}y}_{\text{data fit}}\ \underbrace{-\ \tfrac12\log\det K_y}_{\text{complexity penalty}}\ -\ \tfrac{n}{2}\log 2\pi.
+$$
+
+The two terms pull in opposite directions.
+A flexible model (short lengthscale) can fit $y$ well, making the first term large, but it spreads its probability over many possible datasets, which shows up as a large determinant.
+A rigid model (long lengthscale) concentrates its probability, but it cannot fit data that vary quickly.
+The marginal likelihood is highest for the simplest model that explains the data: an automatic **Occam's razor** (problem 5 works out a one-point example).
+
+In the lab, with data from a GP with true lengthscale 1:
+
+| Lengthscale $\ell$ | 0.1 | 0.3 | **1.0** (true) | 3.0 |
+| --- | --- | --- | --- | --- |
+| Log marginal likelihood | $-95.5$ | $-65.9$ | **$-45.2$** | $-275.5$ |
+| Test error (RMSE) | 0.449 | 0.219 | 0.167 | 0.827 |
+| Coverage of 95% intervals | 1.000 | 0.965 | 0.848 | 0.110 |
+
+The evidence peaks at the true lengthscale.
+Too short a lengthscale gives intervals that are needlessly wide (they cover everything); too long a lengthscale gives confident intervals that are wrong 89% of the time.
+(The 0.848 at the true lengthscale is one function's worth of correlated test points; over many functions it averages to the nominal rate, as section 3 showed.)
+
+To fit the hyperparameters, maximize the log marginal likelihood by gradient ascent.
+Using $\partial\log\det K = \operatorname{tr}(K^{-1}\partial K)$ and $\partial K^{-1} = -K^{-1}(\partial K)K^{-1}$ (problem 6),
+
+$$
+\frac{\partial}{\partial\theta}\log p(y \mid X, \theta) = \frac12\operatorname{tr}\Big(\big(\alpha\alpha^\top - K_y^{-1}\big)\frac{\partial K_y}{\partial\theta}\Big), \qquad \alpha = K_y^{-1}y.
+$$
+
+Optimizing the logarithms of the hyperparameters keeps them positive.
+From 80 noisy points, L-BFGS recovered $(\ell, \sigma_f^2, \sigma_n^2) = (0.92, 2.12, 0.092)$ against the true $(1, 2, 0.1)$ in 20 milliseconds.
+
+The marginal likelihood is not concave in the hyperparameters, and it has bad optima.
+With only a handful of points, a common one is $\ell \to 0$: every point becomes independent of the others, and the "signal" is indistinguishable from noise.
+The lab's Bayesian optimization loop fell into exactly this hole until the lengthscale was bounded below by 1% of the search range.
+Practical GP libraries put priors on the hyperparameters, or restart the optimizer from several initializations.
+
+## 5. Bayesian optimization
+
+Suppose you want the minimum of a function $g$ that is expensive to evaluate: training a model with a given learning rate, running a lab experiment, or simulating a design.
+You cannot afford a grid, and you have no gradients.
+**Bayesian optimization** loops:
+
+1. Fit a GP to the evaluations so far.
+2. Choose the next point by maximizing an **acquisition function**, which is cheap to evaluate because it uses only the GP posterior.
+3. Evaluate $g$ there and repeat.
+
+The acquisition function must trade off **exploitation** (points where the posterior mean is low) against **exploration** (points where the posterior is uncertain and the minimum might hide).
+**Expected improvement** (Mockus, 1978; Jones, Schonlau, and Welch, 1998) scores a point by how much it is expected to beat the best value so far, $f_{\text{best}}$.
+For a posterior $\mathcal{N}(\mu, \sigma^2)$ at the point, with $z = (f_{\text{best}} - \mu)/\sigma$ and $\Phi$, $\varphi$ the standard normal CDF and density (problem 7):
+
+$$
+\operatorname{EI} = \mathbb{E}\big[\max(f_{\text{best}} - f, 0)\big] = (f_{\text{best}} - \mu)\,\Phi(z) + \sigma\,\varphi(z).
+$$
+
+The first term rewards a low mean, the second rewards uncertainty, and EI is zero only where the GP is certain that no improvement is possible.
+
+The lab minimizes $g(x) = \sin 3x + \tfrac12\sin 10x + 0.1(x - 2)^2$ on a grid of 2,001 points in $[0, 6]$, a function with nine local minima.
+Only 4 grid points are within $10^{-3}$ of the global minimum.
+Over 10 runs starting from 3 random points, Bayesian optimization got within $10^{-3}$ after a median of 17 evaluations (between 9 and 22).
+Random search needed a median of 284 evaluations, and with a budget of 25 it succeeded in only 2 of 50 runs.
+
+Bayesian optimization works best in low dimension (up to about 20) and when each evaluation is costly enough to justify the GP's own cost.
+It is widely used for tuning hyperparameters, and Unit 6 returns to it alongside the scaling-law approach of tuning on small models.
+
+## 6. Scaling, and the road to deep learning
+
+Exact GP inference costs $O(n^3)$ time and $O(n^2)$ memory.
+In the lab, the Cholesky factorization took 0.04 seconds at $n = 1{,}000$, 0.11 at 2,000, and 0.47 at 4,000, growing toward the eightfold increase per doubling that $n^3$ predicts (at small sizes, overheads hide part of it).
+At $n = 100{,}000$, the matrix alone would need 80 GB, and the factorization would take about an hour (problem 8).
+The main ways around this:
+
+- **Inducing points (sparse GPs):** summarize the data through $m \ll n$ pseudo-inputs, at cost $O(nm^2)$; the variational version of Titsias (2009) chooses them by maximizing a bound on the marginal likelihood.
+- **Structure:** on grids or in one dimension, kernels have structure (Toeplitz, Kronecker, state-space form) that allows near-linear algorithms; a one-dimensional Matérn GP is a Kalman filter in disguise (lesson 02.06).
+- **Iterative solvers:** conjugate gradients with GPU matrix-vector products, as in the GPyTorch library, avoid the Cholesky factorization altogether.
+- **Random features** (lesson 03.02): turn the GP into Bayesian linear regression with $D$ features.
+
+Neal (1994) showed that a one-hidden-layer network with random weights becomes a GP as its width goes to infinity, and later work extended this to deep networks (the NNGP) and to training by gradient descent (the neural tangent kernel, lesson 01.10).
+The difference between these GPs and real networks is that real networks **learn** their features, and that is most of why deep learning works.
+
+## Summary
+
+- Bayesian linear regression has a Gaussian posterior whose mean is ridge regression; its predictive variance adds parameter uncertainty $\phi_*^\top S\phi_*$ to the noise.
+- A GP is a distribution over functions with jointly Gaussian values; the kernel's variance and lengthscale control the size and wiggliness of the functions, and the linear kernel recovers Bayesian linear regression.
+- GP regression is Gaussian conditioning: the posterior mean is kernel ridge regression with $\lambda = \sigma_n^2$, and the posterior variance depends only on where the data are. Compute it with a Cholesky factorization, never an inverse.
+- The log marginal likelihood balances data fit against a $\log\det$ complexity penalty; maximize it with analytic gradients, beware degenerate optima, and check calibration.
+- Bayesian optimization fits a GP to expensive evaluations and picks the next point by expected improvement, finding good optima in a few dozen evaluations.
+- Exact GPs cost $O(n^3)$; inducing points, structure, iterative solvers, and random features scale them. Infinitely wide random networks are GPs, and feature learning is what separates trained networks from them.
+
+## Readings
+
+- **Required:** Rasmussen and Williams, [*Gaussian Processes for Machine Learning*](http://gaussianprocess.org/gpml/) (free PDF), chapter 2 and sections 5.1 to 5.4 (about 3 hours): weight-space and function-space views, the prediction algorithm, and the marginal likelihood. This is the standard reference, and it is very readable.
+- **Required:** Görtler, Kehlbeck, and Deussen, ["A Visual Exploration of Gaussian Processes"](https://distill.pub/2019/visual-exploration-gaussian-processes/) (Distill, about 30 minutes): interactive figures of priors, kernels, and posteriors.
+- **Optional:** Peter Frazier, ["A Tutorial on Bayesian Optimization"](https://arxiv.org/abs/1807.02811) (2018): the acquisition functions, their derivations, and the practical details.
+
+## Tutor checkpoint
+
+<TutorCheckpoint />
+
+## Problem set
+
+Write your answers in `workspace/problems/03.03.md`.
+[Solutions](/units/03-classical-ml/03-gaussian-processes-solutions/) are on a separate page.
+
+**Problem 1 (the BLR posterior).**
+Derive the posterior $\mathcal{N}(m, S)$ of Bayesian linear regression by collecting the terms of $\log p(w) + \log p(y \mid w)$ that are quadratic and linear in $w$ (completing the square).
+
+**Problem 2 (predictive variance).**
+Show that the parameter-uncertainty term $\phi_*^\top S\phi_*$ can only decrease when a new data point is added. (Hint: what happens to $S^{-1}$?)
+
+**Problem 3 (from weights to functions).**
+(a) Show that under the prior, $f(x) = \phi(x)^\top w$ is a GP with kernel $\alpha^{-1}\phi(x)^\top\phi(x')$.
+(b) Show that the BLR predictive mean and variance can be written using only this kernel, and that they equal the GP formulas of section 3. (Use the push-through identity from lesson 03.02, problem 7, and the Woodbury identity.)
+
+**Problem 4 (GP posterior).**
+Derive the GP posterior mean and covariance from the Gaussian conditioning formula.
+Show that the posterior variance of $f$ at a training input is at most $\sigma_n^2$, and that it tends to 0 as $\sigma_n^2 \to 0$. (Diagonalize $K$.)
+
+**Problem 5 (Occam's razor in one point).**
+With one observation $y$, a kernel with $k(x, x) = s$, and noise variance $\sigma_n^2$, write the log marginal likelihood as a function of $s$ and maximize it.
+Interpret the answer for $\lvert y \rvert$ smaller and larger than $\sigma_n$.
+
+**Problem 6 (the gradient).**
+Derive the formula for $\partial\log p(y \mid X, \theta)/\partial\theta$ from the identities $\partial\log\det K = \operatorname{tr}(K^{-1}\partial K)$ and $\partial K^{-1} = -K^{-1}(\partial K)K^{-1}$.
+Then compute $\partial K/\partial\log\ell$ for the RBF kernel.
+
+**Problem 7 (expected improvement).**
+Derive the closed form of expected improvement for $f \sim \mathcal{N}(\mu, \sigma^2)$, and show that it is increasing in $\sigma$ for fixed $\mu$.
+
+**Problem 8 (cost).**
+A Cholesky factorization of an $n \times n$ matrix takes about $n^3/3$ floating-point operations.
+For $n = 10^5$, estimate the memory for the matrix in double precision and the time on a laptop sustaining 100 GFLOP/s.
+What does an inducing-point method with $m = 1{,}000$ cost instead?
+
+## Lab
+
+<Lab dir="03.03-gp" compute="Laptop CPU" hours={3} />
+
+You will write Bayesian linear regression, then exact GP regression with prior sampling and a Cholesky-based posterior, check calibration, fit hyperparameters by the marginal likelihood with analytic gradients, and run Bayesian optimization with expected improvement against random search.
+
+## Rabbit holes
+
+- **Kernel learning.**
+  Automatic relevance determination gives each input dimension its own lengthscale, so the evidence switches off irrelevant inputs; deep kernel learning puts a neural network inside the kernel.
+- **GP classification.**
+  With a non-Gaussian likelihood, the posterior is no longer Gaussian; the Laplace approximation and expectation propagation are the classic fixes (Rasmussen and Williams, chapter 3).
+- **Multi-fidelity and batch Bayesian optimization.**
+  Tune a model by mixing cheap low-fidelity runs (few epochs) with expensive ones, or propose many points at once for parallel workers.
+- **Probabilistic numerics.**
+  Treat numerical integration and linear solvers as inference problems with GP priors; Bayesian quadrature returns an integral with an error bar.
+
+## External resources
+
+All free:
+
+- [Richard Turner, "ML Tutorial: Gaussian Processes"](https://www.youtube.com/watch?v=92-98SYOdlY): a clear two-hour lecture from the weight-space view to sparse approximations.
+- [David Duvenaud, "The Kernel Cookbook"](https://www.cs.toronto.edu/~duvenaud/cookbook/): what common kernels look like, and how to combine them to model structure.
+- [Rasmussen and Williams, *Gaussian Processes for Machine Learning*](http://gaussianprocess.org/gpml/): the whole book, free from its website.
+- [Distill, "A Visual Exploration of Gaussian Processes"](https://distill.pub/2019/visual-exploration-gaussian-processes/): interactive intuition for kernels and conditioning.
