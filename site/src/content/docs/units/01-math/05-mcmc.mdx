@@ -1,0 +1,363 @@
+---
+title: Sampling and MCMC
+description: Exact sampling by inverse CDF and rejection, Markov chain Monte Carlo from detailed balance, Metropolis-Hastings, Gibbs sampling, Langevin dynamics and MALA, Hamiltonian Monte Carlo, and the diagnostics that tell you whether to trust a chain.
+sidebar:
+  label: 01.05 Sampling and MCMC
+lesson:
+  id: '01.05'
+  hours: 8
+  accurateAsOf: '2026-12-17'
+  prereqs:
+    hard: ['01.04']
+    soft: ['01.03']
+  subskills:
+    - Inverse-CDF and rejection sampling, and why rejection sampling fails in high dimensions
+    - Detailed balance and why it implies stationarity
+    - The Metropolis-Hastings algorithm and its acceptance rule, including asymmetric proposals
+    - Gibbs sampling and its slowdown under correlation
+    - Langevin dynamics, the unadjusted Langevin algorithm, MALA, and the link to score-based generative models
+    - Hamiltonian Monte Carlo, the leapfrog integrator, and tuning (step size, path length, jitter)
+    - Autocorrelation, effective sample size, and R-hat
+---
+
+import TutorCheckpoint from '../../../../components/TutorCheckpoint.astro';
+import Lab from '../../../../components/Lab.astro';
+
+## Why this matters
+
+Lesson 01.04 estimated expectations by averaging over samples.
+This lesson is about getting the samples when the distribution is hard to sample from, which in ML is the usual case.
+
+The typical situation: you know a density only up to a constant, $p(x) = \tilde{p}(x) / Z$, where $\tilde{p}$ is easy to evaluate and $Z = \int \tilde{p}(x)\, dx$ is an intractable integral.
+Bayesian posteriors $p(\theta \mid D) \propto p(D \mid \theta) p(\theta)$ look like this, as do energy-based models $p(x) \propto e^{-E(x)}$ and the Boltzmann distributions of statistical physics.
+**Markov chain Monte Carlo** (MCMC) builds a random walk whose long-run distribution is $p$, using only ratios $\tilde{p}(y) / \tilde{p}(x)$, in which $Z$ cancels.
+
+Beyond Bayesian statistics, the ideas here run through modern ML.
+**Langevin dynamics**, which follows the gradient of $\log p$ plus noise, is the sampling procedure of score-based diffusion models (Unit 18).
+**Hamiltonian Monte Carlo** is the engine of probabilistic programming systems such as Stan and NumPyro.
+And the habit of asking "has this chain mixed?" is the same skeptical habit that lesson 00.06 applied to training runs.
+
+You know Markov chains well (stationary distributions, mixing, ergodicity), so this lesson uses that background directly.
+
+**Buzzword decoder.**
+
+- **Unnormalized density:** $\tilde{p}(x)$ with $p(x) = \tilde{p}(x)/Z$, where $Z$ is unknown.
+- **Stationary distribution:** a distribution the chain leaves unchanged; MCMC designs chains whose stationary distribution is the target.
+- **Detailed balance (reversibility):** the probability flow from $x$ to $y$ equals the flow from $y$ to $x$.
+- **Mixing:** how quickly the chain forgets its starting point and explores the target.
+- **Burn-in or warmup:** initial iterations discarded because the chain has not yet reached the target.
+- **Score:** in this context, $\nabla_x \log p(x)$, the gradient of the log density with respect to the **data** (not the parameters, as in lesson 01.04).
+- **ESS (effective sample size):** how many independent samples a correlated chain is worth.
+- **$\hat{R}$ (R-hat):** a diagnostic comparing several chains; values near 1 suggest they agree.
+
+## 1. Exact sampling
+
+Two classical methods produce independent, exact samples.
+Both are building blocks, and the second one shows clearly why high dimensions need something else.
+
+**Inverse CDF.**
+If $U$ is uniform on $[0, 1]$ and $F$ is a continuous, strictly increasing CDF, then $X = F^{-1}(U)$ has CDF $F$: $P(X \le x) = P(U \le F(x)) = F(x)$.
+For the exponential distribution, $F(x) = 1 - e^{-\lambda x}$, so $X = -\log(1 - U) / \lambda$.
+This is also how a language model samples a token: compute the cumulative sum of the softmax probabilities, draw $U$, and find the first token whose cumulative probability exceeds it.
+
+**Rejection sampling.**
+Suppose you can sample from a proposal $q$ and know a constant $M$ with $p(x) \le M q(x)$ everywhere.
+Draw $x \sim q$ and accept it with probability $\frac{p(x)}{M q(x)}$; otherwise try again.
+The accepted samples are exact draws from $p$ (problem 2), and the fraction accepted is $1/M$.
+(It works with unnormalized $\tilde{p}$ too, if $M$ bounds $\tilde{p}/q$.)
+
+In high dimensions, $M$ explodes.
+Try to sample the target $N(0, I_d)$ with the proposal $N(0, \sigma^2 I_d)$.
+The proposal must be wider than the target ($\sigma > 1$), or $p/q$ is unbounded in the tails and no $M$ exists; and then the smallest valid $M$ is $\sigma^d$ (problem 2).
+For $\sigma = 1.1$ and $d = 100$, that is about 13,800: one acceptance per 13,800 proposals, for two distributions that differ only by 10% in scale.
+Any method that proposes whole points independently runs into this.
+MCMC avoids it by taking small, local steps.
+
+## 2. Markov chains that target a distribution
+
+A Markov chain with transition kernel $T(y \mid x)$ has **stationary distribution** $\pi$ if
+
+$$
+\int \pi(x)\, T(y \mid x)\, dx = \pi(y) \quad \text{for all } y.
+$$
+
+If the chain is also **ergodic** (it can reach every region of positive probability, and is aperiodic), then from any starting point the distribution of $x_t$ converges to $\pi$, and time averages converge to expectations: $\frac{1}{n} \sum_{t=1}^n f(x_t) \to \mathbb{E}_\pi[f]$.
+MCMC is the art of designing $T$ so that $\pi$ is a target $p$ that you cannot sample from directly.
+
+The easiest way to guarantee stationarity is **detailed balance**:
+
+$$
+p(x)\, T(y \mid x) = p(y)\, T(x \mid y) \quad \text{for all } x, y.
+$$
+
+Integrating both sides over $x$ gives $\int p(x) T(y \mid x)\, dx = p(y) \int T(x \mid y)\, dx = p(y)$, which is stationarity.
+Detailed balance says that at equilibrium, as much probability flows from $x$ to $y$ as from $y$ to $x$, so nothing changes.
+
+## 3. Metropolis-Hastings
+
+**The algorithm.**
+From the current state $x$, propose $y \sim q(y \mid x)$ and accept it with probability
+
+$$
+\alpha(x, y) = \min\left(1,\; \frac{p(y)\, q(x \mid y)}{p(x)\, q(y \mid x)}\right).
+$$
+
+If accepted, move to $y$; otherwise **stay at $x$** (and record $x$ again).
+Only the ratio $p(y)/p(x)$ appears, so the normalizing constant cancels and $\tilde{p}$ suffices.
+
+**Why it works.**
+For $y \ne x$, the transition density is $T(y \mid x) = q(y \mid x)\, \alpha(x, y)$.
+Then
+
+$$
+p(x)\, q(y \mid x)\, \alpha(x, y) = \min\left( p(x)\, q(y \mid x),\; p(y)\, q(x \mid y) \right),
+$$
+
+which is symmetric in $x$ and $y$, so detailed balance holds.
+(The rejected moves stay at $x$, which trivially balances.)
+The ratio $q(x \mid y)/q(y \mid x)$ is the **Hastings correction**; it cancels for symmetric proposals, leaving the original **Metropolis** rule $\min(1, p(y)/p(x))$.
+
+**Random-walk Metropolis.**
+The simplest proposal is $y = x + s\, \xi$ with $\xi \sim N(0, I)$.
+The step size $s$ is a trade-off.
+Tiny steps are almost always accepted, but the chain moves slowly, like a random walk with small increments.
+Large steps propose far-away points, which in high dimensions almost always land in low-probability regions and are rejected, so the chain sits still.
+For targets that are products of identical one-dimensional factors, Roberts, Gelman, and Gilks (1997) proved that as $d \to \infty$ the optimal acceptance rate is about 0.234, with step size shrinking like $d^{-1/2}$.
+That rule of thumb is widely used beyond its assumptions.
+
+Random-walk Metropolis is also blind to the shape of $p$: it must use a step small enough for the narrowest direction, and then it explores the widest direction by diffusion, which takes a number of steps proportional to the squared ratio of the two widths.
+
+## 4. Gibbs sampling
+
+If $x = (x_1, \ldots, x_d)$ and each **full conditional** $p(x_i \mid x_{-i})$ is easy to sample (as in many Bayesian models with conjugate structure), update one coordinate at a time from its conditional.
+Each update is a Metropolis-Hastings step whose proposal is the conditional itself, and its acceptance probability is exactly 1 (problem 4), so nothing is ever rejected.
+
+Gibbs sampling moves only along coordinate axes, so it struggles when variables are strongly correlated.
+For a standard bivariate normal with correlation $\rho$, each conditional is $N(\rho \cdot \text{other}, 1 - \rho^2)$.
+The $x$ component of the chain turns out to be an AR(1) process with coefficient $\rho^2$ (problem 5), so its autocorrelation time is $\tau = \frac{1 + \rho^2}{1 - \rho^2}$.
+For $\rho = 0.99$, $\tau \approx 100$: in the lab, 20,000 Gibbs sweeps gave an effective sample size of about 207, against about 11,500 for $\rho = 0.5$.
+The chain zigzags along a narrow diagonal valley in tiny axis-aligned steps.
+
+## 5. Langevin dynamics
+
+Random-walk proposals ignore which way probability increases.
+**Langevin dynamics** uses the score $\nabla \log p(x)$.
+The stochastic differential equation
+
+$$
+dx_t = \nabla \log p(x_t)\, dt + \sqrt{2}\, dW_t
+$$
+
+(gradient ascent on $\log p$ plus Brownian noise $W_t$) has $p$ as its stationary distribution.
+(The Fokker-Planck equation describes how the density of $x_t$ evolves, and $p$ is a fixed point of it; Unit 18 develops this when it covers diffusion models.)
+The drift pulls samples toward high probability, and the noise keeps them from collapsing onto the mode.
+
+**The unadjusted Langevin algorithm (ULA)** discretizes it with step $\epsilon$:
+
+$$
+x_{t+1} = x_t + \epsilon\, \nabla \log p(x_t) + \sqrt{2\epsilon}\, \xi_t, \qquad \xi_t \sim N(0, I).
+$$
+
+Discretization introduces bias: the chain's stationary distribution is not exactly $p$ (problem 7 computes it for a Gaussian).
+On the target $p(x) \propto e^{-x^4/4}$, whose true $\mathbb{E}[x^2]$ is 0.676, ULA gave 0.687 (1.6% too high) with $\epsilon = 0.1$, and 0.675 with $\epsilon = 0.02$.
+With $\epsilon = 0.4$ it **diverged to infinity**: the gradient $-x^3$ grows faster than linearly, so a single large excursion overshoots to an even larger one.
+
+**MALA** (Metropolis-adjusted Langevin algorithm) fixes both problems by treating the Langevin step as a proposal and applying the Metropolis-Hastings rule.
+The proposal $q(y \mid x) = N(x + \epsilon \nabla \log p(x), 2\epsilon I)$ is not symmetric, so the Hastings correction is needed.
+MALA is exact for any step size, and on the quartic target it is unbiased even at $\epsilon = 0.4$, where ULA explodes.
+In high dimensions its step size can shrink like $d^{-1/3}$ instead of $d^{-1/2}$.
+
+**Two descendants of ULA appear later in the course.**
+
+- **Stochastic gradient Langevin dynamics** (Welling and Teh, 2011) uses a minibatch estimate of $\nabla \log p(\theta \mid D)$ in ULA, with a decreasing step size. It turns SGD into an approximate posterior sampler for neural network weights.
+- **Score-based generative models** (Song and Ermon, 2019) train a network $s_\theta(x) \approx \nabla_x \log p_\text{data}(x)$ from data, then generate images by running Langevin dynamics with the learned score. This line of work leads directly to diffusion models (Unit 18). Notice that it only needs the score, which does not depend on $Z$.
+
+## 6. Hamiltonian Monte Carlo
+
+Langevin moves are still local: each step travels a distance of order $\sqrt{\epsilon}$, and successive noise kicks point in random directions, so the chain still diffuses.
+**Hamiltonian Monte Carlo** (HMC) makes long, directed moves that are still accepted with high probability.
+
+**The construction.**
+Add an auxiliary **momentum** $p \in \mathbb{R}^d$, independent of $x$ and standard normal, and define the energy
+
+$$
+H(x, p) = \underbrace{-\log \tilde{p}(x)}_{\text{potential } U(x)} + \underbrace{\tfrac{1}{2} \lVert p \rVert^2}_{\text{kinetic}}, \qquad \text{joint density} \propto e^{-H(x, p)}.
+$$
+
+The $x$-marginal of the joint is the target.
+Hamilton's equations $\dot{x} = p$, $\dot{p} = -\nabla U(x) = \nabla \log p(x)$ describe a frictionless particle sliding on the surface $U$.
+Their flow has three properties that make it a perfect proposal:
+
+1. It **conserves $H$**, so the joint density is the same at the start and end of a trajectory.
+2. It **preserves volume** in $(x, p)$ space (Liouville's theorem), so no Jacobian factor appears in the acceptance ratio.
+3. It is **reversible**: flipping the momentum and running the flow again returns to the start.
+
+An HMC iteration: draw a fresh momentum $p \sim N(0, I)$, follow the dynamics for time $T$, and propose the endpoint.
+With exact dynamics, the acceptance probability would be exactly 1, and the trajectory could travel far across the distribution.
+
+**The leapfrog integrator.**
+Exact dynamics are not available, so HMC uses the **leapfrog** (or Stormer-Verlet) scheme with step $\epsilon$:
+
+$$
+p \leftarrow p + \tfrac{\epsilon}{2} \nabla \log p(x), \qquad x \leftarrow x + \epsilon\, p, \qquad p \leftarrow p + \tfrac{\epsilon}{2} \nabla \log p(x),
+$$
+
+repeated $L$ times (consecutive half steps in $p$ merge into full steps).
+Each of the three updates is a shear: it changes one of $x$ or $p$ by an amount that depends only on the other, so it preserves volume exactly.
+The symmetric arrangement makes the whole step exactly reversible.
+Energy is **not** exactly conserved, but its error stays of order $\epsilon^2$ over a trajectory instead of drifting (leapfrog is a **symplectic** integrator).
+A final Metropolis step with acceptance probability $\min(1, e^{H_\text{old} - H_\text{new}})$ corrects for the energy error.
+The lab tests all three properties numerically.
+
+**Why it works so well.**
+With $\epsilon$ small enough for the narrowest direction, a trajectory of $L$ steps travels a distance of order $L\epsilon$ in a consistent direction, instead of the $\sqrt{L}\,\epsilon$ that a random walk would cover.
+In high dimensions the step size need only shrink like $d^{-1/4}$.
+
+On a 100-dimensional Gaussian with standard deviations spread from 0.1 to 1, with each sampler given 20,000 evaluations of the density or its gradient and tuned by hand, the effective sample size of the slowest-mixing coordinate was:
+
+| Sampler | Settings | Acceptance | ESS of slowest coordinate |
+|---|---|---|---|
+| Random-walk Metropolis | step 0.02 to 0.06 | 0.34 to 0.75 | about 5 |
+| MALA | $\epsilon$ = 0.002 to 0.004 | 0.88 to 0.96 | about 20 to 30 |
+| HMC | $\epsilon \approx 0.07$, $L = 20$, jittered | 0.93 | about 120 |
+| HMC without jitter | same | 0.93 | about 5 |
+
+The last row shows a classic failure.
+With a fixed step size and path length, some coordinate's oscillation period divides the trajectory time almost exactly, so every trajectory returns that coordinate close to where it started, and it barely mixes.
+Randomizing the step size slightly at each iteration breaks the resonance.
+The **No-U-Turn Sampler** (NUTS; Hoffman and Gelman, 2014) goes further and chooses the path length automatically by stopping when the trajectory starts to double back.
+It is the default in Stan and NumPyro, and with step-size adaptation during warmup, it makes HMC nearly tuning-free.
+
+## 7. Diagnostics: can you trust the chain?
+
+MCMC gives no error message when it fails.
+A chain stuck in one mode of a bimodal distribution looks perfectly converged from inside.
+These diagnostics are the minimum.
+
+**Warmup.**
+Discard the early iterations, before the chain reached the typical region of $p$.
+Samplers also use this phase to tune step sizes.
+
+**Autocorrelation and ESS.**
+Successive MCMC samples are correlated.
+If $\rho_k$ is the autocorrelation of $f(x_t)$ at lag $k$, the variance of the chain average is approximately $\frac{\sigma_f^2}{n} \tau$ with **integrated autocorrelation time**
+
+$$
+\tau = 1 + 2 \sum_{k=1}^{\infty} \rho_k, \qquad \text{ESS} = n / \tau.
+$$
+
+The chain is worth $n/\tau$ independent samples, and lesson 01.04's standard error applies with ESS in place of $n$.
+In practice, the sum must be truncated, because estimated autocorrelations at large lags are pure noise; Geyer's rule sums pairs of consecutive lags while their sum stays positive.
+
+**Multiple chains and $\hat{R}$.**
+Run several chains (four is typical) from widely dispersed starting points.
+If they have all converged to $p$, they should look alike.
+$\hat{R}$ compares the variance between chains with the variance within them; values near 1 mean agreement.
+Current recommendations (Vehtari et al., 2021) are to use a rank-normalized $\hat{R}$, require it to be below 1.01, and require bulk and tail ESS of at least a few hundred.
+Passing these checks does not prove convergence, but failing them proves a problem.
+
+**Look at the chain.**
+A trace plot ($x_t$ against $t$) should look like a "fuzzy caterpillar" with no trends, and different chains should overlap.
+
+## Summary
+
+- Inverse-CDF sampling transforms a uniform variable; rejection sampling accepts proposals with probability $p/(Mq)$ and fails in high dimensions because $M$ grows exponentially.
+- Detailed balance $p(x) T(y \mid x) = p(y) T(x \mid y)$ implies that $p$ is stationary. Metropolis-Hastings achieves it with acceptance $\min\left(1, \frac{p(y) q(x \mid y)}{p(x) q(y \mid x)}\right)$, using only ratios of an unnormalized density.
+- Random-walk Metropolis is blind to the shape of $p$ (target acceptance about 0.234 in high dimensions). Gibbs sampling never rejects but crawls when variables are correlated.
+- Langevin dynamics follows $\nabla \log p$ plus noise. ULA is biased and can diverge; MALA adds a Metropolis-Hastings correction. The same dynamics, with a learned score, generate samples in score-based diffusion models.
+- HMC simulates Hamiltonian dynamics with momentum using the leapfrog integrator, which is volume-preserving and reversible with $O(\epsilon^2)$ energy error, and corrects with a Metropolis step. It makes long, high-acceptance moves. Jitter the step size or use NUTS to avoid resonances.
+- Always check ESS (with $\tau = 1 + 2\sum \rho_k$), $\hat{R}$ across chains from dispersed starts, and trace plots.
+
+## Readings
+
+- **Required:** Betancourt, ["A Conceptual Introduction to Hamiltonian Monte Carlo"](https://arxiv.org/abs/1701.02434) (2017), sections 1 to 4 (about 2 hours). The best explanation of why HMC works, built around the geometry of high-dimensional probability.
+- **Required:** play with [Chi Feng's interactive MCMC demo](https://chi-feng.github.io/mcmc-demo/) for 20 minutes: run random-walk Metropolis, HMC, and NUTS on the banana and donut targets and watch how they move.
+- **Optional:** Neal, ["MCMC using Hamiltonian dynamics"](https://arxiv.org/abs/1206.1901) (2011), sections 2 to 4: the classic, more detailed reference, including the proofs of leapfrog's properties.
+- **Optional:** Song and Ermon, ["Generative Modeling by Estimating Gradients of the Data Distribution"](https://arxiv.org/abs/1907.05600) (2019), sections 1 to 3: Langevin dynamics with a learned score, the bridge to Unit 18.
+
+## Tutor checkpoint
+
+<TutorCheckpoint />
+
+## Problem set
+
+Write your answers in `workspace/problems/01.05.md`.
+[Solutions](/units/01-math/05-mcmc-solutions/) are on a separate page.
+
+**Problem 1 (inverse CDF).**
+(a) Derive inverse-CDF samplers for the Cauchy distribution (CDF $\frac{1}{2} + \frac{1}{\pi} \arctan x$) and the logistic distribution (CDF $\sigma(x)$).
+(b) Show how to sample a categorical distribution with $K$ outcomes from one uniform variable, and give the cost per sample with and without preprocessing.
+(c) The Gaussian CDF has no closed-form inverse. The Box-Muller transform instead maps two uniforms $U_1, U_2$ to $\sqrt{-2 \ln U_1} \cos(2\pi U_2)$. Prove that it produces a standard normal. (Hint: polar coordinates.)
+
+**Problem 2 (rejection sampling).**
+(a) Prove that accepted samples have density $p$. (Compute $P(x \in A,\ \text{accepted})$ and divide by $P(\text{accepted})$.)
+(b) Show that the acceptance rate is $1/M$.
+(c) For target $N(0, I_d)$ and proposal $N(0, \sigma^2 I_d)$ with $\sigma > 1$, find the smallest valid $M$. Evaluate it for $\sigma = 1.1$ and $d = 10, 100, 1000$. What goes wrong if $\sigma < 1$?
+
+**Problem 3 (detailed balance).**
+(a) Show that detailed balance implies stationarity (section 2), and give an example of a chain with a stationary distribution that does not satisfy detailed balance.
+(b) Verify that Metropolis-Hastings satisfies detailed balance, handling the cases $\alpha(x, y) < 1$ and $\alpha(x, y) = 1$ separately.
+
+**Problem 4 (MH variants).**
+(a) The **independence sampler** proposes $y \sim q$ regardless of $x$. Write its acceptance probability in terms of the weights $w = p/q$. How does it relate to importance sampling?
+(b) Show that a Gibbs update of coordinate $i$, viewed as a Metropolis-Hastings proposal $q(y \mid x) = p(y_i \mid x_{-i})$ with $y_{-i} = x_{-i}$, has acceptance probability 1.
+
+**Problem 5 (Gibbs under correlation).**
+For the standard bivariate normal with correlation $\rho$:
+(a) Show that the sequence of $x$ values from successive Gibbs sweeps is an AR(1) process $x_{t+1} = \rho^2 x_t + \eta_t$ with independent Gaussian $\eta_t$.
+(b) Compute its autocorrelation at lag $k$ and its integrated autocorrelation time $\tau$.
+(c) How many sweeps are needed for an effective sample size of 1,000 when $\rho = 0.99$? How does reparameterizing to $u = (x + y)/\sqrt{2}$, $v = (x - y)/\sqrt{2}$ help?
+
+**Problem 6 (the MCMC standard error).**
+(a) For a stationary sequence with autocorrelations $\rho_k$, show that $\operatorname{Var}\left(\frac{1}{n}\sum_{t=1}^n f_t\right) = \frac{\sigma^2}{n}\left(1 + 2\sum_{k=1}^{n-1} \left(1 - \frac{k}{n}\right) \rho_k\right)$.
+(b) Deduce $\tau = 1 + 2 \sum_{k \ge 1} \rho_k$ for large $n$, and compute $\tau$ for an AR(1) process with coefficient $\phi$.
+(c) Why can $\tau$ be less than 1? What kind of sampler achieves that?
+
+**Problem 7 (ULA's bias).**
+Apply ULA with step $\epsilon$ to the target $N(0, \sigma^2)$, so $\nabla \log p(x) = -x/\sigma^2$.
+(a) Write the update as $x_{t+1} = a x_t + b \xi_t$ and find the stationary variance.
+(b) Show that it equals $\sigma^2 / (1 - \frac{\epsilon}{2\sigma^2})$, which exceeds $\sigma^2$.
+(c) For which $\epsilon$ does the chain diverge?
+
+**Problem 8 (leapfrog on a harmonic oscillator).**
+Let $U(x) = x^2/2$ in one dimension.
+(a) Write one leapfrog step as a linear map $(x, p) \mapsto A (x, p)$ and compute $A$.
+(b) Show that $\det A = 1$.
+(c) Show that the iteration is stable (bounded) exactly when $\epsilon < 2$. What does this suggest about the largest usable step size for a target whose narrowest direction has standard deviation $s$?
+
+**Problem 9 (why resample the momentum).**
+(a) What happens if HMC never resamples $p$ and just continues the trajectory? Is the resulting chain ergodic on the $x$-space?
+(b) Why is it valid to negate the momentum at the end of a trajectory, and why does it not matter in practice?
+
+**Problem 10 (multimodality).**
+The target is an equal mixture of $N(-5, 1)$ and $N(5, 1)$.
+(a) Estimate how often random-walk Metropolis with step 1 crosses between the modes. (Think about the probability of proposing and accepting moves through the low-density region near 0.)
+(b) Explain why a single chain's ESS can look excellent while the estimate of $\mathbb{E}[x]$ is completely wrong.
+(c) How do four chains started at $-10, -3, 3, 10$ and the $\hat{R}$ diagnostic reveal the problem?
+
+## Lab
+
+<Lab dir="01.05-mcmc" compute="Laptop CPU" hours={3} />
+
+You will implement inverse-CDF and rejection sampling, random-walk Metropolis, Gibbs sampling, MALA, and HMC with a tested leapfrog integrator, then the diagnostics: autocorrelation, effective sample size, and $\hat{R}$.
+
+## Rabbit holes
+
+- **Mixing-time theory.**
+  For which targets does a sampler mix in time polynomial in the dimension? Log-concave targets have strong guarantees for Langevin-based samplers; multimodal ones generally do not. The modern analysis connects sampling to optimization over the space of probability distributions.
+- **Parallel tempering.**
+  Running several chains at different "temperatures" ($p^{1/T}$) and swapping states between them lets the hot, flattened chains carry the cold chain between modes.
+- **Sequential Monte Carlo.**
+  Particle filters and annealed importance sampling combine importance sampling with MCMC moves, and give estimates of the normalizing constant $Z$, which MCMC alone cannot.
+
+## External resources
+
+All free:
+
+- [Chi Feng, interactive MCMC demo](https://chi-feng.github.io/mcmc-demo/): watch a dozen samplers explore 2-D targets in your browser.
+- [Richard McElreath, "Markov Chains: Why Walk When You Can Flow?"](https://elevanth.org/blog/2017/11/28/build-a-better-markov-chain/): a short, animated blog post on why HMC beats Metropolis and Gibbs.
+- [Betancourt, "A Conceptual Introduction to Hamiltonian Monte Carlo"](https://arxiv.org/abs/1701.02434): the conceptual reference for section 6.
+- [Hoffman and Gelman, "The No-U-Turn Sampler"](https://arxiv.org/abs/1111.4246): how NUTS chooses path lengths automatically; the algorithm behind Stan.
+- [Welling and Teh, "Bayesian Learning via Stochastic Gradient Langevin Dynamics"](https://www.stats.ox.ac.uk/~teh/research/compstats/WelTeh2011a.pdf): the short paper that connected SGD and posterior sampling.
+- [Vehtari et al., "Rank-normalization, folding, and localization: an improved R-hat"](https://arxiv.org/abs/1903.08008): the current standard for convergence diagnostics.
+- [MacKay, *Information Theory, Inference, and Learning Algorithms*](https://www.inference.org.uk/itprnn/book.pdf): chapters 29 and 30 give a vivid, example-driven introduction to Monte Carlo methods.

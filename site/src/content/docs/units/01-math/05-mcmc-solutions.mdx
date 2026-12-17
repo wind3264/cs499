@@ -1,0 +1,146 @@
+---
+title: 'Solutions: Sampling and MCMC'
+description: Worked solutions to the lesson 01.05 problem set.
+sidebar:
+  hidden: true
+---
+
+Solutions to the [lesson 01.05](/units/01-math/05-mcmc/) problem set.
+Try each problem seriously before reading its solution; the point is the reasoning, not the answer.
+
+## Problem 1
+
+(a) Cauchy: solve $u = \frac{1}{2} + \frac{1}{\pi} \arctan x$ to get $x = \tan\left(\pi (u - \frac{1}{2})\right)$.
+Logistic: solve $u = \frac{1}{1 + e^{-x}}$ to get $x = \log \frac{u}{1 - u}$, the logit.
+
+(b) Compute the cumulative sums $c_k = \sum_{j \le k} p_j$, draw $U$, and return the first $k$ with $c_k > U$.
+Without preprocessing, a linear scan costs $O(K)$ per sample.
+After computing the cumulative sums once ($O(K)$), binary search costs $O(\log K)$ per sample.
+(Walker's **alias method** gets $O(1)$ per sample after $O(K)$ preprocessing.)
+For a language model, the softmax over the vocabulary changes at every step, so sampling costs $O(K)$ anyway; GPU implementations often use the equivalent **Gumbel-max trick**, $\arg\max_k (\log p_k + G_k)$ with independent Gumbel noise $G_k$, which parallelizes well.
+
+(c) Let $Z_1, Z_2$ be independent standard normals, with polar coordinates $(R, \Theta)$.
+Their joint density $\frac{1}{2\pi} e^{-(z_1^2 + z_2^2)/2}$ depends only on $r$, so $\Theta$ is uniform on $[0, 2\pi)$ and independent of $R$, and $R^2$ has density $\frac{1}{2} e^{-s/2}$ (exponential with rate $\frac{1}{2}$; change variables with $dz_1\, dz_2 = r\, dr\, d\theta$).
+By inverse-CDF sampling, $R^2 = -2 \ln U_1$ (using $1 - U_1 \sim U_1$) and $\Theta = 2\pi U_2$.
+So $Z_1 = R \cos \Theta = \sqrt{-2 \ln U_1} \cos(2\pi U_2)$ is standard normal.
+
+## Problem 2
+
+(a) For a set $A$, $P(x \in A, \text{accepted}) = \int_A q(x) \frac{p(x)}{M q(x)}\, dx = \frac{1}{M} \int_A p(x)\, dx$.
+Taking $A$ to be everything gives $P(\text{accepted}) = 1/M$.
+Dividing, $P(x \in A \mid \text{accepted}) = \int_A p(x)\, dx$, so accepted samples have density $p$.
+(Successive trials are independent, so the first accepted sample has this distribution too.)
+
+(b) Shown in (a): $P(\text{accepted}) = 1/M$.
+
+(c) $\frac{p(x)}{q(x)} = \frac{(2\pi)^{-d/2} e^{-\lVert x \rVert^2/2}}{(2\pi\sigma^2)^{-d/2} e^{-\lVert x \rVert^2 / (2\sigma^2)}} = \sigma^d \exp\left( -\frac{\lVert x \rVert^2}{2} \left(1 - \frac{1}{\sigma^2}\right) \right)$.
+For $\sigma > 1$ the exponent is at most 0, with maximum at $x = 0$, so the smallest valid $M$ is $\sigma^d$.
+For $\sigma = 1.1$: $M \approx 2.6$ for $d = 10$, about 13,800 for $d = 100$, and about $2.5 \times 10^{41}$ for $d = 1000$.
+For $\sigma < 1$, the exponent is positive and grows without bound, so $p/q$ is unbounded and no $M$ exists: the proposal's tails are too light.
+
+## Problem 3
+
+(a) The derivation is in section 2.
+A non-reversible example: on states $\{1, 2, 3\}$, stay put with probability $\frac{1}{2}$ and otherwise move forward around the cycle ($1 \to 2 \to 3 \to 1$).
+The uniform distribution is stationary (every state receives probability $\frac{1}{2} \cdot \frac{1}{3}$ from its predecessor and keeps $\frac{1}{2} \cdot \frac{1}{3}$ of its own), and the chain is ergodic.
+But the flow from 1 to 2 is $\frac{1}{3} \cdot \frac{1}{2}$ while the flow from 2 to 1 is 0, so detailed balance fails.
+Non-reversible chains can mix faster than reversible ones, which is an active research direction.
+
+(b) Let $r = \frac{p(y) q(x \mid y)}{p(x) q(y \mid x)}$.
+If $r < 1$, then $\alpha(x, y) = r$ and $\alpha(y, x) = 1$, so $p(x) q(y \mid x) \alpha(x, y) = p(y) q(x \mid y) = p(y) q(x \mid y) \alpha(y, x)$.
+If $r \ge 1$, then $\alpha(x, y) = 1$ and $\alpha(y, x) = 1/r$, and the same equality follows by symmetry.
+So $p(x) T(y \mid x) = p(y) T(x \mid y)$ for all $x \ne y$.
+
+## Problem 4
+
+(a) With $q(y \mid x) = q(y)$, the acceptance probability is $\min\left(1, \frac{p(y) q(x)}{p(x) q(y)}\right) = \min\left(1, \frac{w(y)}{w(x)}\right)$.
+It uses the same weights as importance sampling, but instead of averaging weighted samples it turns them into a chain that moves toward high-weight points.
+Like importance sampling, it works well when $q$ is close to $p$ and fails when $q$ misses regions where $p$ has mass: a chain sitting at a point with a huge weight $w(x)$ can stay there for a very long time.
+
+(b) With $y = (y_i, x_{-i})$:
+$$
+\frac{p(y)\, q(x \mid y)}{p(x)\, q(y \mid x)} = \frac{p(y_i \mid x_{-i})\, p(x_{-i}) \cdot p(x_i \mid x_{-i})}{p(x_i \mid x_{-i})\, p(x_{-i}) \cdot p(y_i \mid x_{-i})} = 1.
+$$
+So every Gibbs proposal is accepted.
+
+## Problem 5
+
+(a) With $s = \sqrt{1 - \rho^2}$, a sweep draws $x_{t+1} = \rho y_t + s \xi_{t+1}$, where $y_t = \rho x_t + s \xi'_t$ was drawn at the end of the previous sweep.
+So $x_{t+1} = \rho^2 x_t + \eta_t$ with $\eta_t = \rho s \xi'_t + s \xi_{t+1}$, independent of the past, Gaussian, with variance $(1 - \rho^2)(1 + \rho^2) = 1 - \rho^4$.
+
+(b) The lag-$k$ autocorrelation is $(\rho^2)^k$, and $\tau = 1 + 2 \sum_{k \ge 1} \rho^{2k} = \frac{1 + \rho^2}{1 - \rho^2}$.
+
+(c) For $\rho = 0.99$, $\tau \approx 99.5$, so an ESS of 1,000 needs about 99,500 sweeps.
+In the rotated coordinates, $u$ and $v$ are uncorrelated (and so independent) with variances $1 + \rho$ and $1 - \rho$, so Gibbs on $(u, v)$ produces independent samples every sweep.
+The general lesson: samplers that move along fixed directions are sensitive to the parameterization, and decorrelating the variables (or using a sampler that adapts to the geometry, as HMC with a tuned mass matrix does) can help enormously.
+
+## Problem 6
+
+(a) $\operatorname{Var}\left(\sum_t f_t\right) = \sum_{s, t} \operatorname{Cov}(f_s, f_t) = \sigma^2 \sum_{s, t} \rho_{|s - t|}$.
+There are $n$ pairs with $s = t$ and $2(n - k)$ pairs with $|s - t| = k$ for $k \ge 1$, so the sum is $\sigma^2 \left(n + 2 \sum_{k=1}^{n-1} (n - k) \rho_k\right)$.
+Dividing by $n^2$ gives the formula.
+
+(b) If $\sum_k |\rho_k|$ converges, the factors $(1 - k/n)$ tend to 1 term by term, and by dominated convergence the bracket tends to $\tau = 1 + 2\sum_{k \ge 1} \rho_k$.
+For AR(1) with coefficient $\phi$, $\rho_k = \phi^k$, so $\tau = 1 + \frac{2\phi}{1 - \phi} = \frac{1 + \phi}{1 - \phi}$.
+(For $\phi = 0.9$, $\tau = 19$, which the lab's test checks.)
+
+(c) Negative autocorrelations make $\tau < 1$: successive samples err in opposite directions, so their errors partly cancel in the average, and the chain is worth more than $n$ independent samples (**antithetic** behavior).
+HMC with a trajectory of about half an oscillation period does this: each trajectory carries $x$ to the "opposite side" of the distribution.
+That is why ESS estimators need a cap, and why the lab's ESS function has one.
+
+## Problem 7
+
+(a) $x_{t+1} = x_t - \frac{\epsilon}{\sigma^2} x_t + \sqrt{2\epsilon}\, \xi_t$, so $a = 1 - \frac{\epsilon}{\sigma^2}$ and $b = \sqrt{2\epsilon}$.
+If $|a| < 1$, the stationary variance $v$ satisfies $v = a^2 v + b^2$, so $v = \frac{2\epsilon}{1 - a^2}$.
+
+(b) $1 - a^2 = (1 - a)(1 + a) = \frac{\epsilon}{\sigma^2} \left(2 - \frac{\epsilon}{\sigma^2}\right)$, so
+$$
+v = \frac{2\epsilon}{\frac{\epsilon}{\sigma^2}\left(2 - \frac{\epsilon}{\sigma^2}\right)} = \frac{\sigma^2}{1 - \frac{\epsilon}{2\sigma^2}} > \sigma^2.
+$$
+The bias is of order $\epsilon$: halving the step halves it.
+
+(c) When $|a| \ge 1$, that is, $\epsilon \ge 2\sigma^2$.
+Then the deterministic part overshoots the mode by more than it started away, and the variance grows without bound.
+MALA would reject such moves instead.
+
+## Problem 8
+
+(a) With $\nabla \log p(x) = -x$: the half step gives $p_{1/2} = p - \frac{\epsilon}{2} x$; then $x' = x + \epsilon p_{1/2} = (1 - \frac{\epsilon^2}{2}) x + \epsilon p$; then $p' = p_{1/2} - \frac{\epsilon}{2} x' = -\epsilon(1 - \frac{\epsilon^2}{4}) x + (1 - \frac{\epsilon^2}{2}) p$.
+So
+$$
+A = \begin{pmatrix} 1 - \frac{\epsilon^2}{2} & \epsilon \\ -\epsilon\left(1 - \frac{\epsilon^2}{4}\right) & 1 - \frac{\epsilon^2}{2} \end{pmatrix}.
+$$
+
+(b) $\det A = \left(1 - \frac{\epsilon^2}{2}\right)^2 + \epsilon^2 \left(1 - \frac{\epsilon^2}{4}\right) = 1 - \epsilon^2 + \frac{\epsilon^4}{4} + \epsilon^2 - \frac{\epsilon^4}{4} = 1$.
+
+(c) The eigenvalues satisfy $\lambda^2 - (2 - \epsilon^2)\lambda + 1 = 0$, with product 1.
+If $|2 - \epsilon^2| < 2$, they are complex conjugates of modulus 1, and the iteration rotates without growing (an ellipse in phase space): stable.
+If $|2 - \epsilon^2| > 2$, they are real with product 1, so one has modulus greater than 1, and the iteration grows exponentially.
+Since $2 - \epsilon^2 < 2$ always, stability is $2 - \epsilon^2 > -2$, that is, $\epsilon < 2$.
+For a target with standard deviation $s$, rescaling $x$ shows the condition is $\epsilon < 2s$: the narrowest direction caps the step size, exactly as for gradient descent on a quadratic (lesson 01.01).
+This is why HMC benefits from a **mass matrix** that rescales directions, the sampling analogue of preconditioning.
+
+## Problem 9
+
+(a) Without resampling, the trajectory follows deterministic dynamics that (up to leapfrog error) conserve $H$, so the chain stays on a single energy level set $\{(x, p) : H(x, p) \approx H_0\}$.
+On the $x$-space, it can never visit points with $U(x) > H_0$, and it explores different energy levels only through the small integration errors.
+The chain is not ergodic for the target.
+Resampling $p$ changes the energy at every iteration, which lets the chain move between level sets.
+
+(b) The proposal "run leapfrog for $L$ steps, then negate $p$" is an involution: applying it twice returns to the start, by reversibility.
+With a deterministic involution as the proposal and volume preservation, the Metropolis acceptance ratio is just $e^{-H(\text{new})} / e^{-H(\text{old})}$, so detailed balance holds.
+The negation does not matter in practice because the momentum is thrown away and redrawn at the next iteration, and $H$ is symmetric in $p$.
+
+## Problem 10
+
+(a) The density at 0 relative to a mode is about $e^{-25/2} \approx 4 \times 10^{-6}$.
+To cross, the chain must climb through a region where proposals toward 0 are mostly rejected; each step closer to 0 is accepted with a probability around the density ratio.
+The crossing rate is of the order of this density ratio, so you would wait on the order of $10^5$ to $10^6$ or more iterations between crossings, and a chain of a few thousand iterations almost surely never crosses.
+
+(b) Within one mode, the chain mixes well and the autocorrelation decays quickly, so the ESS computed from the chain is large.
+But the chain estimates $\mathbb{E}[x] \approx \pm 5$ instead of 0, because it never saw the other mode.
+ESS measures how well the chain explores what it has visited, not whether it has visited everything.
+
+(c) The chains started at $-10$ and $-3$ settle in the left mode, and those at $3$ and $10$ in the right one.
+The within-chain variance is about 1, while the chain means are $\pm 5$, so the between-chain term dominates and $\hat{R} \approx \sqrt{1 + \operatorname{Var}(\text{means}) / W} \approx \sqrt{1 + 33} \approx 5.9$, far above 1.01.
+Dispersed starting points are essential: four chains started at the same point would all land in the same mode and agree.
