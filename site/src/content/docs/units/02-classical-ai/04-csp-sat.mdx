@@ -1,0 +1,278 @@
+---
+title: Constraint satisfaction and SAT
+description: Constraint satisfaction problems, backtracking with variable ordering and inference, arc consistency, propositional satisfiability, DPLL, the random 3-SAT phase transition, conflict-driven clause learning in detail, why the pigeonhole principle defeats it, and SMT solvers such as Z3.
+sidebar:
+  label: 02.04 Constraint satisfaction and SAT
+lesson:
+  id: '02.04'
+  hours: 8
+  accurateAsOf: '2026-12-17'
+  prereqs:
+    hard: ['02.01']
+    soft: []
+  subskills:
+    - Formulating problems as CSPs (variables, domains, constraints, constraint graphs)
+    - Backtracking with MRV, least-constraining-value, and forward checking
+    - Arc consistency, AC-3, and maintaining arc consistency during search
+    - CNF, encodings, and unit propagation
+    - DPLL and the random 3-SAT phase transition
+    - CDCL - implication graphs, first-UIP learning, backjumping, watched literals, VSIDS, restarts
+    - Limits of resolution (the pigeonhole principle)
+    - SMT solvers and their uses in verification
+---
+
+import TutorCheckpoint from '../../../../components/TutorCheckpoint.astro';
+import Lab from '../../../../components/Lab.astro';
+
+## Why this matters
+
+Many problems are not about finding a path but about finding an assignment that satisfies a set of rules: a timetable with no clashes, a register allocation where interfering variables get different registers (Unit 8), a set of package versions that are mutually compatible (lesson 00.01), a hardware design with no reachable bad state, a program input that triggers a bug.
+**Constraint satisfaction** gives these problems a common form, and **SAT solvers**, which decide whether a Boolean formula can be made true, have become one of the great practical successes of computer science.
+SAT is NP-complete, so no solver is fast on every input, yet modern solvers routinely handle industrial formulas with millions of variables.
+
+The reason is the subject of this lesson: search that **learns** from its failures.
+A modern solver turns each dead end into a new constraint that prevents the same mistake anywhere else in the search.
+These solvers, and SMT solvers built on them like Z3, are now part of the toolchain for verifying code and mathematics, including code and proofs written by language models (Units 15 and 21).
+
+**Buzzword decoder.**
+
+- **CSP:** a constraint satisfaction problem: variables, each with a finite domain of values, and constraints restricting which combinations are allowed.
+- **MRV (minimum remaining values):** choose next the variable with the fewest legal values left.
+- **Forward checking:** after assigning a variable, delete incompatible values from its neighbors' domains.
+- **Arc consistency:** every value of every variable has a compatible value in each neighbor's domain.
+- **CNF (conjunctive normal form):** a formula that is an AND of clauses, each an OR of literals (variables or their negations).
+- **Unit propagation:** if all but one literal of a clause are false, the last one must be true.
+- **DPLL:** backtracking search on CNF with unit propagation.
+- **CDCL (conflict-driven clause learning):** DPLL plus learning a new clause from every conflict and jumping back past irrelevant decisions.
+- **SMT (satisfiability modulo theories):** SAT extended with richer constraints such as integer arithmetic, bit-vectors, and arrays.
+
+## 1. Constraint satisfaction problems
+
+A CSP has variables $X_1, \ldots, X_n$, a finite domain $D_i$ for each, and constraints.
+In a **binary** CSP every constraint involves two variables, and the problem can be drawn as a **constraint graph** with an edge for each constrained pair.
+
+- **Sudoku:** 81 variables with domains $\{1, \ldots, 9\}$ (singletons for clues), and a "different values" constraint between any two cells in the same row, column, or box. Each cell has 20 neighbors.
+- **$n$-queens:** variable $r$ is the column of the queen in row $r$; every pair of rows must differ in column and not share a diagonal.
+- **Graph coloring:** variables are vertices, domains are colors, and adjacent vertices must differ. Register allocation is graph coloring with registers as colors.
+
+Constraints over more variables, such as "all different" over a whole row, can be split into binary ones, though specialized algorithms for such global constraints prune more.
+
+## 2. Backtracking search and its heuristics
+
+**Backtracking** assigns variables one at a time, checks each new value against the already-assigned neighbors, and undoes the last choice when no value works.
+It is depth-first search over partial assignments, and on its own it is hopeless on hard instances.
+Three ideas change that:
+
+- **Variable ordering.** The **MRV** heuristic chooses the variable with the fewest remaining legal values. This is the "fail-first" principle: if some variable is going to cause a failure, find out now, while the tree above it is small. Ties can be broken by **degree**, choosing the variable involved in the most constraints with unassigned variables.
+- **Value ordering.** **Least constraining value** tries first the value that rules out the fewest options for the neighbors ("succeed-first"). Value order does not matter if the instance has no solution or you want all solutions, since every value is tried anyway.
+- **Inference.** **Forward checking** removes, after each assignment, the incompatible values from the domains of unassigned neighbors, and backtracks as soon as some domain becomes empty, instead of discovering the problem only when that variable is reached.
+
+Inference and MRV reinforce each other: inference shrinks domains, and MRV picks the variables whose domains have shrunk.
+The lab counted the number of values tried on four original sudoku puzzles and on $n$-queens:
+
+| Problem | Static order, no inference | Static order, forward checking | MRV, forward checking | MRV, maintained arc consistency |
+| --- | --- | --- | --- | --- |
+| Sudoku, 36 clues | over 2 million (stopped) | 764 | 81 | 81 |
+| Sudoku, 28 clues | over 2 million (stopped) | 1,956 | 85 | 82 |
+| Sudoku, 25 clues (A) | over 2 million (stopped) | 257,225 | 378 | 131 |
+| Sudoku, 25 clues (B) | over 2 million (stopped) | 20,135 | 116 | 83 |
+| 8-queens | 876 | 88 | 75 | 20 |
+| 16-queens | 160,712 | 7,560 | 44 | 21 |
+| 24-queens | over 2 million (stopped) | 286,963 | 43 | 30 |
+
+Plain backtracking fails even on the easiest sudoku, because it only notices a clash with a clue when it reaches the clue's cell, possibly 70 cells later.
+With MRV and inference, an 81-cell puzzle needs barely more than 81 tries: the search almost never makes a wrong choice.
+
+## 3. Arc consistency
+
+An arc $(X, Y)$ is **consistent** if every value in $X$'s domain has at least one compatible value in $Y$'s domain.
+A value without such support can never be part of a solution, so it can be deleted.
+**AC-3** (Mackworth, 1977) keeps a queue of arcs.
+It removes unsupported values from $X$ for each arc $(X, Y)$ it processes ("revise"), and when $X$'s domain shrinks, it puts back on the queue every arc $(Z, X)$ that pointed at $X$, because $Z$'s values may have lost their support.
+It stops when the queue is empty (every arc is consistent) or a domain is empty (no solution).
+With $e$ arcs and domains of size $d$, each arc is re-queued at most $d$ times and each revision costs $O(d^2)$, so AC-3 runs in $O(ed^3)$.
+
+Arc consistency is a form of **constraint propagation**: deductions made without guessing.
+On the easiest lab puzzle, AC-3 alone determined all 81 cells; on the harder ones it fixed 38, 26, and 45 cells and left the rest to search.
+Running AC-3 after every assignment during backtracking is called **maintaining arc consistency** (MAC), the rightmost column of the table above.
+Forward checking is the special case that revises only the arcs pointing at the variable just assigned.
+
+Stronger consistency levels exist, at higher cost: **path consistency** checks triples, and **$k$-consistency** checks every set of $k$ variables.
+Structure also matters: if the constraint graph is a **tree**, making it arc consistent from the leaves up and then assigning from the root down solves the problem in $O(nd^2)$ without any backtracking (problem 3).
+
+## 4. Propositional satisfiability and DPLL
+
+A Boolean formula in **conjunctive normal form** is an AND of **clauses**, each an OR of **literals**:
+
+$$
+(x_1 \lor \lnot x_2) \land (x_2 \lor x_3 \lor \lnot x_4) \land (\lnot x_1 \lor x_4).
+$$
+
+**SAT** asks whether some assignment makes every clause true.
+It was the first problem proved NP-complete (Cook, 1971, and independently Levin), and every finite CSP can be encoded in it.
+For example, sudoku uses a variable $x_{r,c,d}$ meaning "cell $(r, c)$ holds digit $d$", 729 variables in all, with clauses saying each cell holds exactly one digit and each digit appears exactly once in each row, column, and box.
+"Exactly one of $a_1, \ldots, a_k$" is one clause $(a_1 \lor \cdots \lor a_k)$ plus a clause $(\lnot a_i \lor \lnot a_j)$ for each pair, about 12,000 clauses for sudoku.
+
+**Unit propagation** is SAT's version of arc consistency: once all literals of a clause but one are false, the remaining literal must be true, and setting it may make other clauses unit.
+The **DPLL** algorithm (Davis, Putnam, Logemann, and Loveland, 1960-1962) is backtracking with unit propagation: propagate; if a clause becomes false, backtrack; if all clauses are satisfied, stop; otherwise pick a variable, set it, and recurse on both values.
+On the sudoku encodings, unit propagation alone did nearly everything: the lab's solver needed between 0 and 6 decisions per puzzle.
+
+**The phase transition.**
+A random 3-SAT formula with $n$ variables and $m$ clauses, each clause made of 3 random distinct variables with random signs, is almost surely satisfiable when $m/n$ is small (few constraints) and almost surely unsatisfiable when it is large.
+The switch happens sharply around $m/n \approx 4.27$, and that is exactly where instances are hardest.
+Below the threshold, solutions are plentiful and easy to stumble on; above it, contradictions are quick to find; at the threshold, the solver must search hard to either find a rare solution or prove there is none.
+With $n = 60$ and 40 formulas per ratio, the lab found:
+
+| $m/n$ | 3.0 | 3.5 | 4.0 | 4.26 | 4.5 | 5.0 | 6.0 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Fraction satisfiable | 1.00 | 1.00 | 0.88 | 0.60 | 0.35 | 0.00 | 0.00 |
+| DPLL decisions (median) | 14 | 40 | 131 | 352 | 315 | 232 | 109 |
+| CDCL conflicts (median) | 2 | 12 | 49 | 60 | 79 | 65 | 44 |
+
+The threshold value comes from statistical physics (Mézard, Parisi, and Zecchina, 2002); for large clause sizes its existence was proved by Ding, Sly, and Sun (2015).
+
+## 5. Conflict-driven clause learning
+
+DPLL, after a contradiction, backtracks to the most recent decision and tries the other value, even if that decision had nothing to do with the contradiction, and it forgets why the contradiction happened.
+**CDCL** (Marques-Silva and Sakallah's GRASP, 1996, and Chaff, 2001) fixes both.
+
+**The implication graph.**
+Every assigned literal is either a **decision** or was **implied** by unit propagation from a specific clause, its **reason**.
+Record for each literal its decision level (the number of decisions made when it was assigned) and its reason.
+When propagation makes a clause false, a **conflict**, the reasons trace the conflict back to the decisions that caused it.
+
+**Learning a clause.**
+Suppose the conflict clause is $(\lnot a \lor \lnot b)$ with both $a$ and $b$ true.
+If $b$ was implied by the reason clause $(\lnot c \lor b)$, then **resolving** the two clauses on $b$ gives $(\lnot a \lor \lnot c)$: since the first clause needs $\lnot b$ and the second needs $b$ unless $\lnot c$, any assignment satisfying both must make $\lnot a$ or $\lnot c$ true.
+The resolvent is implied by the formula, so adding it changes no solutions.
+CDCL keeps resolving the conflict clause with the reasons of its current-level literals, walking the trail backward, until exactly one literal from the current decision level remains.
+That literal is the **first unique implication point (first UIP)**: every path from the current decision to the conflict passes through it.
+The result is the **learned clause**: the negation of the UIP plus literals from earlier levels (problem 5 walks through a full example).
+
+**Backjumping.**
+The learned clause is false under the current assignment, and all of its literals except the UIP's come from earlier levels.
+So jump back to the **second-highest** level among its literals, possibly many levels up, and undo everything after it.
+There the learned clause is unit, and propagation immediately sets the UIP's literal the other way.
+The decisions in between were irrelevant to the conflict, and backjumping discards them instead of exhausting all their combinations.
+
+**Engineering that matters as much as the idea:**
+
+- **Two watched literals** (Chaff): a clause can only become unit or false when one of its literals becomes false, so each clause watches two non-false literals and is examined only when one of them is falsified. Backtracking needs no watch updates at all, because unassigning variables cannot invalidate a watch.
+- **VSIDS branching** (Chaff): each variable has an activity score, increased when it appears in a conflict and decayed over time, and the solver branches on the most active unassigned variable. The search focuses on the part of the problem currently causing trouble.
+- **Phase saving:** when a variable is reassigned, use the value it had last time, so that solved subproblems stay solved after a backjump.
+- **Restarts:** periodically undo all decisions while keeping the learned clauses. The Luby sequence (1, 1, 2, 1, 1, 2, 4, ...) is a robust schedule; restarts escape bad early decisions cheaply.
+- **Clause deletion:** learned clauses accumulate, so solvers regularly delete the less useful ones, for example those whose literals span many decision levels (the "literal block distance" of the Glucose solver).
+
+At the random 3-SAT threshold, the lab's Python solvers needed:
+
+| $n$ | DPLL decisions (median) | CDCL conflicts (median) |
+| --- | --- | --- |
+| 50 | 172 | 66 |
+| 100 | 1,749 | 291 |
+| 150 | - | 3,206 |
+
+Random formulas are actually CDCL's worst case, since they have no structure to learn.
+On industrial formulas from verification and planning, learned clauses capture real structure, which is why CDCL solvers handle instances with millions of variables.
+
+**The limits of learning.**
+Every clause CDCL learns is derived by resolution, so an unsatisfiability proof by CDCL is a resolution proof, and CDCL can never be faster than the shortest resolution proof.
+For the **pigeonhole principle** ($n + 1$ pigeons do not fit into $n$ holes, one per hole), Haken (1985) proved that every resolution proof has exponential size.
+The lab confirmed it: CDCL needed 28, 151, 799, 5,849, and 26,276 conflicts for 4 to 8 holes, growing by a factor of 5 to 7 per hole, and DPLL grew similarly.
+The obstacle is the encoding, not the solver: the counting argument a human uses is invisible to clause-by-clause reasoning, and solvers that add stronger reasoning (symmetry breaking, cardinality constraints) solve these instances easily.
+
+## 6. SMT and Z3
+
+Many constraints are clumsy in pure Boolean logic: "$x + y \le 10$ over 32-bit integers" becomes thousands of clauses.
+An **SMT solver** combines a CDCL SAT solver with **theory solvers** for linear arithmetic, bit-vectors, arrays, strings, and uninterpreted functions.
+The SAT solver handles the Boolean structure, treating each theory atom such as $x + y \le 10$ as a Boolean variable, and the theory solver checks whether the atoms currently assigned true are jointly consistent, returning an explanation clause when they are not (this architecture is called DPLL($T$)).
+
+**Z3** (de Moura and Bjørner, 2008) is the most widely used SMT solver.
+Typical uses:
+
+- **Program verification:** tools such as Dafny translate a program and its specification into formulas whose unsatisfiability means "no input violates the specification".
+- **Symbolic execution and test generation:** find inputs that drive a program down a particular path, or crash it.
+- **Checking compiler optimizations,** such as whether two instruction sequences compute the same bit-vector function.
+- **Scheduling and configuration** with mixed integer and Boolean constraints.
+
+SAT and SMT solvers are also behind headline results in mathematics, such as the 2016 solution of the Boolean Pythagorean triples problem, whose proof certificate was 200 terabytes, and they are a natural partner for language models: a model proposes code or an invariant, and a solver checks it (Units 15 and 21).
+
+## Summary
+
+- A CSP has variables, finite domains, and constraints. Backtracking becomes practical with MRV (fail first), least constraining values, and inference such as forward checking; on sudoku these cut the search from millions of tries to about the number of cells.
+- Arc consistency deletes values with no support in a neighbor's domain; AC-3 runs in $O(ed^3)$, alone solves easy sudoku, and maintained during search (MAC) prunes further. Tree-structured CSPs need no backtracking.
+- SAT on CNF is NP-complete and encodes any finite CSP. DPLL is backtracking with unit propagation. Random 3-SAT is hardest at the phase transition near $m/n \approx 4.27$.
+- CDCL learns a clause from each conflict by resolving back to the first UIP, backjumps to the second-highest level in that clause, and relies on watched literals, VSIDS, phase saving, restarts, and clause deletion. Its proofs are resolution proofs, so it is exponential on the pigeonhole principle.
+- SMT solvers such as Z3 add theories (arithmetic, bit-vectors, arrays) to CDCL and are central to program verification.
+
+## Readings
+
+- **Required:** Berkeley CS188 textbook notes, ["CSPs"](https://inst.eecs.berkeley.edu/~cs188/textbook/csp/), including ["Filtering"](https://inst.eecs.berkeley.edu/~cs188/textbook/csp/filtering.html) (about 1 hour): sections 1-3 of this lesson with more examples.
+- **Required:** Peter Norvig, ["Solving Every Sudoku Puzzle"](https://norvig.com/sudoku.html) (about 30 minutes): constraint propagation plus search in under a page of Python, and a discussion of what makes puzzles hard.
+- **Required:** Eén and Sörensson, ["An Extensible SAT-solver"](http://minisat.se/downloads/MiniSat.pdf) (2003), sections 1-4 (about 1.5 hours): the MiniSat paper, the clearest description of a complete CDCL implementation, close to the lab's design.
+- **Optional:** [The Z3 Guide](https://microsoft.github.io/z3guide/): an interactive tutorial on SMT with Z3, runnable in the browser.
+
+## Tutor checkpoint
+
+<TutorCheckpoint />
+
+## Problem set
+
+Write your answers in `workspace/problems/02.04.md`.
+[Solutions](/units/02-classical-ai/04-csp-sat-solutions/) are on a separate page.
+
+**Problem 1 (formulating CSPs).**
+Formulate as a CSP: scheduling 6 exams into 3 time slots so that no student has two exams at once, given which pairs of exams share a student. What are the variables, domains, constraints, and constraint graph? What well-known problem is this?
+
+**Problem 2 (AC-3 by hand).**
+Variables $A, B, C$ with domains $\{1, 2, 3\}$ and constraints $A < B$, $B < C$.
+Run AC-3 and give the final domains. Is the result a solution, or does search remain?
+
+**Problem 3 (tree-structured CSPs).**
+Show that if the constraint graph is a tree, then after making every arc (parent, child) consistent, processing from the leaves up, values can be assigned from the root down without ever backtracking. Conclude the $O(nd^2)$ bound.
+
+**Problem 4 (AC-3 cost).**
+Show that each arc $(X, Y)$ is added to the queue at most $d$ times after the initial queue, and conclude the $O(ed^3)$ bound.
+
+**Problem 5 (a CDCL conflict by hand).**
+Clauses: $c_1 = (\lnot x_1 \lor x_2)$, $c_2 = (\lnot x_1 \lor x_3)$, $c_3 = (\lnot x_2 \lor \lnot x_3 \lor x_4)$, $c_4 = (\lnot x_4 \lor \lnot x_5)$, $c_5 = (\lnot x_4 \lor x_5 \lor \lnot x_6)$.
+Decisions: $x_6 = $ true at level 1, then $x_1 = $ true at level 2.
+(a) Carry out unit propagation at level 2 and find the conflict.
+(b) Derive the first-UIP learned clause by resolution.
+(c) Which level does CDCL backjump to, and what does propagation then imply?
+
+**Problem 6 (encoding).**
+(a) How many clauses does the pairwise encoding of "exactly one of $k$ literals" use?
+(b) For $k = 100$ that is large. Describe a more compact encoding using auxiliary variables (for example, the sequential counter or a binary representation), and count its clauses.
+
+**Problem 7 (the threshold).**
+For random 3-SAT with $n$ variables and $m = \alpha n$ clauses, compute the expected number of satisfying assignments, $2^n(7/8)^{\alpha n}$, and find the $\alpha$ above which it goes to zero. Explain why this gives an upper bound on the threshold (about 5.19) but not the true value (about 4.27).
+
+**Problem 8 (pigeonhole).**
+(a) Count the variables and clauses of the pigeonhole formula with $n$ holes.
+(b) Explain why a proof that "counts" (pigeons are $n + 1$, holes are $n$) is short in ordinary mathematics but not available to resolution, which can only combine clauses two at a time.
+
+## Lab
+
+<Lab dir="02.04-csp-sat" compute="Laptop CPU" hours={5} />
+
+You will implement AC-3 and backtracking with MRV, forward checking, and MAC, and measure them on sudoku and $n$-queens; write DPLL and a full CDCL solver with watched literals, first-UIP learning, backjumping, activities, phase saving, and Luby restarts; and encode pigeonhole and sudoku in CNF.
+
+## Rabbit holes
+
+- **Cube-and-conquer and huge proofs.**
+  [Heule, Kullmann, and Marek (2016)](https://arxiv.org/abs/1605.00723) split the Boolean Pythagorean triples problem into a million subproblems with a lookahead solver and solved each with CDCL, producing a 200-terabyte certified proof.
+- **Proof complexity.**
+  Which formulas have short proofs in which proof systems? Resolution fails on pigeonhole; cutting planes (reasoning with linear inequalities) handles it in polynomial size. This connects SAT solving to open questions like NP versus coNP.
+- **Learning to solve.**
+  Neural networks have been used to predict satisfiability (NeuroSAT) and to guide branching inside solvers; so far, classical CDCL heuristics remain hard to beat on industrial instances.
+
+## External resources
+
+All free:
+
+- [Berkeley CS188 textbook notes on CSPs](https://inst.eecs.berkeley.edu/~cs188/textbook/csp/): concise notes with examples.
+- [Peter Norvig, "Solving Every Sudoku Puzzle"](https://norvig.com/sudoku.html): a classic short essay on propagation and search.
+- [Jon Smock, "A Peek Inside SAT Solvers"](https://www.youtube.com/watch?v=d76e4hV1iJY): a talk explaining DPLL, CDCL, and watched literals for programmers.
+- [Marijn Heule, CMU 15-816 "Automated Reasoning and Satisfiability"](https://www.cs.cmu.edu/~mheule/15816-f23/): course slides from a leading SAT researcher, from encodings to proofs.
+- [Dennis Yurichev, *SAT/SMT by Example*](https://sat-smt.codes/): a free book of hundreds of practical encodings with Z3 and SAT solvers.
+- [The Z3 Guide](https://microsoft.github.io/z3guide/): interactive SMT tutorials.

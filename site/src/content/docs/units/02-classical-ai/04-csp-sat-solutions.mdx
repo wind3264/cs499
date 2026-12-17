@@ -1,0 +1,88 @@
+---
+title: 'Solutions: Constraint satisfaction and SAT'
+description: Worked solutions to the lesson 02.04 problem set.
+sidebar:
+  hidden: true
+---
+
+Solutions to the [lesson 02.04](/units/02-classical-ai/04-csp-sat/) problem set.
+Try each problem seriously before reading its solution; the point is the reasoning, not the answer.
+
+## Problem 1
+
+Variables: the 6 exams.
+Domains: $\{1, 2, 3\}$, the time slots.
+Constraints: for each pair of exams that share a student, the two exams get different slots.
+The constraint graph has an edge between every such pair.
+This is **graph 3-coloring** of the conflict graph, an NP-complete problem in general.
+
+## Problem 2
+
+Revising $A$ against $A < B$: $A = 3$ has no larger $B$, so $A \in \{1, 2\}$.
+Revising $B$ against $A < B$: $B = 1$ has no smaller $A$, so $B \in \{2, 3\}$.
+Revising $B$ against $B < C$: $B = 3$ has no larger $C$, so $B \in \{2\}$.
+Revising $C$ against $B < C$: $C \in \{3\}$.
+Since $B$ changed, the arc $(A, B)$ is re-queued: $A = 2$ now has no larger $B$, so $A \in \{1\}$.
+Final domains: $A = \{1\}$, $B = \{2\}$, $C = \{3\}$, which is a solution with no search.
+In general, arc consistency can leave several values per domain, and then search remains.
+
+## Problem 3
+
+Root the tree and order the variables so every parent comes before its children.
+Process the variables from last to first, and for each child $C$ with parent $P$, make the arc $(P, C)$ consistent: remove from $P$'s domain every value without a compatible value of $C$.
+Removing values from $P$ can only affect arcs into $P$ from its own parent, which is processed later, so after one pass every arc $(P, C)$ is consistent.
+Now assign the root any remaining value, and assign each child, in order, a value compatible with its already-assigned parent.
+Such a value exists by arc consistency, and the child has no other assigned neighbor, because the graph is a tree.
+So no backtracking ever happens.
+Each of the $n - 1$ arcs is revised once in $O(d^2)$ and each assignment costs $O(d)$, for $O(nd^2)$ in total.
+
+## Problem 4
+
+Arc $(X, Y)$ is re-queued only when the domain of $Y$ shrinks, and $Y$'s domain can shrink at most $d$ times before it is empty.
+So each of the $e$ arcs enters the queue at most $d + 1$ times (counting the initial queue), and each revision of an arc compares every value of $X$ with every value of $Y$, $O(d^2)$ work.
+The total is $O(e \cdot d \cdot d^2) = O(ed^3)$.
+
+## Problem 5
+
+(a) At level 2, $x_1$ = true.
+$c_1$ forces $x_2$ = true and $c_2$ forces $x_3$ = true (both at level 2).
+Then $c_3$ forces $x_4$ = true, and $c_4$ forces $x_5$ = false.
+Now $c_5 = (\lnot x_4 \lor x_5 \lor \lnot x_6)$ has every literal false ($x_4$ true, $x_5$ false, $x_6$ true): a conflict.
+
+(b) The conflict clause has two current-level literals, $\lnot x_4$ and $x_5$ ($\lnot x_6$ is from level 1).
+The latest assigned of them is $x_5$, whose reason is $c_4 = (\lnot x_4 \lor \lnot x_5)$.
+Resolving $c_5$ with $c_4$ on $x_5$ gives $(\lnot x_4 \lor \lnot x_6)$.
+Now only one current-level literal remains, $\lnot x_4$, so $x_4$ is the first UIP and the learned clause is $(\lnot x_4 \lor \lnot x_6)$.
+Every path from the decision $x_1$ to the conflict passes through $x_4$, so whatever led to $x_4$ is irrelevant to this conflict.
+
+(c) The other literal, $\lnot x_6$, is from level 1, so CDCL backjumps to level 1, undoing the decision $x_1$ and everything after it.
+At level 1, $x_6$ is true, so the learned clause is unit and propagation sets $x_4$ = false.
+Now $c_3$ reduces to $(\lnot x_2 \lor \lnot x_3)$, so if $x_1$ is ever set true again, $c_1$, $c_2$, and $c_3$ conflict immediately, without involving $x_5$ or any other decision.
+The learned clause keeps the solver from rediscovering the original conflict under any combination of other decisions.
+
+## Problem 6
+
+(a) One clause of length $k$ plus $\binom{k}{2}$ binary clauses: $1 + k(k - 1)/2$, which is 4,951 for $k = 100$.
+
+(b) **Sequential counter** (Sinz, 2005): introduce $s_1, \ldots, s_{k-1}$, where $s_i$ means "some $a_j$ with $j \le i$ is true".
+Clauses: $(\lnot a_i \lor s_i)$, $(\lnot s_{i-1} \lor s_i)$, and $(\lnot a_i \lor \lnot s_{i-1})$ for the appropriate $i$; together they say that once one $a_j$ is true, no later one can be.
+That is about $3k$ clauses and $k$ new variables for "at most one", plus the single "at least one" clause.
+A **binary** (bitwise) encoding uses $\lceil \log_2 k \rceil$ new variables $b$ and, for each $i$, clauses forcing the bits $b$ to spell $i$ when $a_i$ is true, about $k\log_2 k$ clauses; two true $a_i$ would require two different bit patterns at once.
+Compact encodings are smaller, but the pairwise one often propagates as well or better, so solvers' performance, not clause count, decides.
+
+## Problem 7
+
+A fixed assignment satisfies a random 3-clause unless all three literals are false, which has probability $1/8$, so it satisfies all $m$ independent clauses with probability $(7/8)^m$.
+The expected number of satisfying assignments is $2^n(7/8)^{\alpha n} = \left(2(7/8)^\alpha\right)^n$, which goes to zero when $2(7/8)^\alpha < 1$, that is, $\alpha > \ln 2/\ln(8/7) \approx 5.19$.
+By Markov's inequality, $P(\text{satisfiable}) \le \mathbb{E}[\#\text{solutions}] \to 0$ above 5.19, so the threshold is at most 5.19.
+It is not tight because the number of solutions has huge variance: below 5.19 the expectation is dominated by rare formulas with astronomically many solutions, while a typical formula between 4.27 and 5.19 has none.
+
+## Problem 8
+
+(a) Variables: $n(n + 1)$ (pigeon $p$ in hole $h$).
+Clauses: $n + 1$ "pigeon $p$ is in some hole" clauses plus, for each of the $n$ holes, $\binom{n+1}{2}$ "not both $p$ and $q$" clauses: $(n + 1) + n\binom{n + 1}{2}$ in total.
+
+(b) The human proof counts: each pigeon occupies a hole, the holes are distinct, so there are at least $n + 1$ occupied holes, more than exist.
+Resolution has no way to talk about numbers.
+It can only derive new clauses about specific pigeons and holes, and Haken showed that any resolution refutation must contain exponentially many clauses, because every clause it derives can only rule out a narrow family of partial placements.
+Proof systems that can express counting, such as cutting planes with linear inequalities, have polynomial-size proofs of the same statement.
