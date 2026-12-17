@@ -1,0 +1,301 @@
+---
+title: Monte Carlo tree search
+description: The multi-armed bandit problem and UCB1 derived from Hoeffding's inequality, Monte Carlo tree search and UCT, how AlphaZero's PUCT replaces rollouts with a value network and guides search with a policy prior, progressive widening for large action spaces, and MCTS with chance and hidden information.
+sidebar:
+  label: 02.03 Monte Carlo tree search
+lesson:
+  id: '02.03'
+  hours: 8
+  accurateAsOf: '2026-12-17'
+  prereqs:
+    hard: ['02.02', '01.04']
+    soft: []
+  subskills:
+    - The multi-armed bandit problem, regret, and the exploration-exploitation tradeoff
+    - UCB1, its derivation from Hoeffding's inequality, and its logarithmic regret
+    - Thompson sampling
+    - The four phases of MCTS and the sign conventions of backpropagation
+    - UCT, its consistency, and its weaknesses
+    - PUCT with policy priors and value functions (AlphaZero)
+    - Progressive widening for large or continuous action spaces
+    - MCTS with chance nodes and hidden information
+---
+
+import TutorCheckpoint from '../../../../components/TutorCheckpoint.astro';
+import Lab from '../../../../components/Lab.astro';
+
+## Why this matters
+
+Alpha-beta search (lesson 02.02) needs a good evaluation function and a modest branching factor.
+Go has neither: a typical position has about 250 legal moves, and for decades nobody could write an evaluation function that judged a Go position well.
+**Monte Carlo tree search (MCTS)** got around both problems.
+It evaluates a position by playing random games from it to the end, and it grows its search tree unevenly, spending most of its effort on the moves that currently look best while still checking the others occasionally.
+MCTS lifted computer Go from weak amateur to strong amateur around 2006-2008, and in 2016 AlphaGo combined it with neural networks and beat a world champion.
+AlphaZero and MuZero (Unit 13) still use it, and tree search over the steps of a language model's reasoning is an active research area (Unit 14).
+
+The decision MCTS makes at every node, "try the move that looks best, or a less-explored one that might be better?", is the **multi-armed bandit** problem, which is also the simplest setting of reinforcement learning.
+So this lesson starts there, derives the UCB1 rule from Hoeffding's inequality (lesson 01.04), and then builds MCTS, its AlphaZero variant PUCT, and extensions for large action spaces, chance, and hidden information.
+
+**Buzzword decoder.**
+
+- **Multi-armed bandit:** repeatedly choosing among $K$ options ("arms") with unknown reward distributions, to maximize total reward.
+- **Regret:** how much reward you lost compared with always choosing the best arm.
+- **Exploration vs. exploitation:** trying uncertain options to learn about them, versus using the option that currently looks best.
+- **UCB (upper confidence bound):** choose the arm whose plausible best-case value is highest.
+- **Rollout (playout, simulation):** playing a game to the end with a fast, usually random, policy to estimate a position's value.
+- **UCT:** "upper confidence bounds applied to trees", MCTS with UCB1 at every node.
+- **PUCT:** AlphaZero's selection rule, which adds a prior probability for each move from a policy network.
+- **Progressive widening:** adding children to a node gradually, as its visit count grows.
+
+## 1. Bandits and regret
+
+There are $K$ arms.
+Pulling arm $a$ gives a random reward with unknown mean $\mu_a$, independently each time.
+You pull $n$ times in total, choosing each pull based on what you have seen.
+Let $\mu^* = \max_a \mu_a$ and $\Delta_a = \mu^* - \mu_a$ be the **gap** of arm $a$.
+The (pseudo-)**regret** after $n$ pulls is
+
+$$
+R_n = n\mu^* - \sum_{t=1}^{n}\mu_{a_t} = \sum_a \Delta_a\, \mathbb{E}[T_a(n)],
+$$
+
+where $T_a(n)$ is the number of times arm $a$ was pulled (the second form is for the expected regret).
+Good strategies pull bad arms rarely, and the regret counts the cost of each such pull.
+
+Two naive strategies fail in opposite ways.
+**Pure exploitation** (always pull the arm with the best average so far) can lock onto a bad arm after an unlucky start and never recover: linear regret.
+**Epsilon-greedy** (exploit, but pull a random arm with probability $\varepsilon$) never locks on permanently, but it keeps paying for exploration forever, about $\varepsilon \cdot \text{average gap}$ per pull: linear regret again.
+
+The best possible is logarithmic.
+Lai and Robbins (1985) proved that any strategy that does well on every problem must have regret growing at least like $\sum_{a: \Delta_a > 0}\frac{\Delta_a}{\mathrm{KL}(\mu_a, \mu^*)}\ln n$, where KL is the divergence between the reward distributions (lesson 01.06): to tell a bad arm from the best one, you must pull it about $\ln n$ times, more if the two are hard to distinguish.
+
+## 2. UCB1 and Thompson sampling
+
+**Optimism in the face of uncertainty.**
+After arm $a$ has been pulled $n_a$ times with average reward $\bar{x}_a$, rewards in $[0, 1]$, Hoeffding's inequality (lesson 01.04) gives
+
+$$
+P\left(\mu_a \ge \bar{x}_a + \varepsilon\right) \le e^{-2n_a\varepsilon^2}.
+$$
+
+Setting the right-hand side to $t^{-4}$, where $t$ is the total number of pulls so far, and solving gives $\varepsilon = \sqrt{2\ln t / n_a}$.
+So $\bar{x}_a + \sqrt{2\ln t / n_a}$ is an **upper confidence bound** that exceeds $\mu_a$ except with tiny probability.
+**UCB1** (Auer, Cesa-Bianchi, and Fischer, 2002) pulls each arm once and then always pulls
+
+$$
+a_t = \arg\max_a\left(\bar{x}_a + \sqrt{\frac{2\ln t}{n_a}}\right).
+$$
+
+The first term favors arms that look good, and the second, the **exploration bonus**, favors arms that have been tried rarely.
+The bonus of an arm that is not pulled grows slowly (like $\sqrt{\ln t}$), so every arm is retried eventually, but less and less often.
+
+**Theorem (Auer et al.).**
+For rewards in $[0, 1]$, UCB1 pulls each suboptimal arm $a$ at most $\frac{8\ln n}{\Delta_a^2} + 1 + \frac{\pi^2}{3}$ times in expectation, so its regret is $O\left(\sum_a \frac{\ln n}{\Delta_a}\right)$.
+
+The proof idea (problem 3): if a suboptimal arm $a$ is pulled at time $t$, then either the best arm's upper bound is below $\mu^*$ (unlikely, by Hoeffding), or arm $a$'s average is far above $\mu_a$ (unlikely, by Hoeffding), or arm $a$ has been pulled fewer than about $8\ln n/\Delta_a^2$ times, so its bonus is still wider than $\Delta_a/2$.
+Summing the small probabilities over time gives the constant.
+
+**Thompson sampling** (Thompson, 1933) is the Bayesian alternative.
+Keep a posterior distribution over each arm's mean (for 0/1 rewards with a uniform prior, a $\mathrm{Beta}(1 + \text{successes}, 1 + \text{failures})$ distribution, lesson 01.03), draw one sample from each arm's posterior, and pull the arm whose sample is largest.
+An arm is pulled with exactly the posterior probability that it is the best, so uncertain arms get tried in proportion to how plausible it is that they are better.
+It matches the Lai-Robbins lower bound for Bernoulli rewards and usually beats UCB1 in practice.
+
+On five Bernoulli arms with means 0.5, 0.45, 0.4, 0.3, and 0.2, averaged over five runs, the lab measured:
+
+| Strategy | Regret after 1,000 | after 10,000 | after 20,000 |
+| --- | --- | --- | --- |
+| Epsilon-greedy, $\varepsilon = 0.1$ | 41 | 246 | 375 |
+| Epsilon-greedy, $\varepsilon = 0.01$ | 71 | 219 | 331 |
+| UCB1 | 68 | 269 | 355 |
+| Thompson sampling | 31 | 58 | 65 |
+
+Epsilon-greedy with $\varepsilon = 0.1$ adds about 130 regret per 10,000 pulls forever, which is $0.1 \times 0.13$ (the average gap) per pull, as predicted.
+With $\varepsilon = 0.01$ its average looks fine, but individual runs ranged from 30 to 1,208: sometimes it locks onto the wrong arm for a long time.
+UCB1's regret is logarithmic but with a large constant: its bonus is derived from a worst-case inequality, so it over-explores, and it pulled the four bad arms 3,020, 1,183, 323, and 165 times in 20,000 pulls, well under the theorem's bounds of 31,695, 7,927, 1,985, and 885 (computed from the gaps 0.05, 0.1, 0.2, and 0.3), but far more than Thompson sampling needs.
+
+## 3. Monte Carlo tree search
+
+MCTS builds a search tree incrementally, one node per iteration.
+Each node stores a visit count $N$ and a total value $W$, so $Q = W/N$ is its average result.
+Each iteration has four phases:
+
+1. **Selection.** Starting at the root, repeatedly move to a child chosen by a bandit rule, until reaching a node that has an untried move (or is terminal).
+2. **Expansion.** Add one child for an untried move.
+3. **Simulation.** From the new node, play a **rollout**: random moves until the game ends.
+4. **Backpropagation.** Add the result to $N$ and $W$ of every node on the path back to the root.
+
+After the iterations, play the root move with the **most visits**: visit counts are more robust than averages, because a move with a high average but few visits may just have been lucky.
+
+**Sign conventions.**
+In a two-player game, each node's value must be stored from the point of view of the player who chooses it, that is, the player to move at its parent.
+Then every parent maximizes over its children, and backpropagation flips the sign of the result at each level.
+Getting this wrong is the most common MCTS bug: the search then helps the opponent, and the lab's tests check it directly.
+
+**UCT** (Kocsis and Szepesvári, 2006) uses UCB1 for selection:
+
+$$
+\text{select } \arg\max_{\text{child } c}\left(Q(c) + C\sqrt{\frac{\ln N(\text{parent})}{N(c)}}\right),
+$$
+
+with an exploration constant $C$ (about $\sqrt{2}$ for results in $[0, 1]$; it is tuned in practice).
+UCT is **consistent**: as the number of iterations grows, the probability of choosing a wrong move at the root goes to zero, and the root's value converges to the minimax value.
+The intuition is that UCB1 makes every node's average converge to the value of its best child, so by induction from the leaves the tree's values converge to minimax values.
+The inductive step is not immediate, because the rewards a node sees are not identically distributed: they improve as its subtree learns, which is why the proof needs a drift-tolerant version of the bandit analysis.
+Convergence can be very slow in the worst case: Coquelin and Munos (2007) built trees on which UCT needs a hyper-exponential number of iterations to find the right move.
+
+**What it looks like on tic-tac-toe.**
+The lab ran UCT from the empty board.
+The visits concentrated on the center (239 of 1,000 iterations, 10,092 of 20,000), which is the most robust opening move, although under perfect play every opening move draws.
+The value estimate of the best root move was 0.42 after 1,000 iterations, 0.47 after 5,000, and 0.21 after 20,000, slowly approaching the true value 0 (a draw).
+Random rollouts make X look like a big favorite, because random players blunder constantly, and the tree has to grow deep enough to correct that bias.
+Even so, the moves UCT chooses are good long before its values are accurate:
+
+| UCT iterations per move | Losses as X (30 games vs. a perfect player) | Losses as O |
+| --- | --- | --- |
+| 200 | 0 | 11 |
+| 1,000 | 0 | 2 |
+| 3,000 | 0 | 0 |
+
+Against a random opponent, UCT never lost at any of these budgets.
+
+**Why MCTS works where alpha-beta struggles.**
+It needs no evaluation function (rollouts provide one), it can be stopped at any time with a sensible answer, and it allocates effort selectively: the tree grows deep along promising lines and stays shallow elsewhere, which suits games with huge branching factors.
+Its weakness is **tactics**: a line where only one move avoids a loss looks fine to random rollouts, which rarely find the refutation.
+That is why alpha-beta remained stronger in chess until neural networks changed both methods.
+
+**Refinements** from the computer Go era include RAVE (sharing statistics between a move played now and the same move played later in rollouts), better rollout policies, and **virtual loss** for parallel search (temporarily counting an ongoing simulation as a loss so that other threads explore elsewhere).
+
+## 4. PUCT: priors and value functions
+
+AlphaGo Zero and AlphaZero (Silver et al., 2017) changed two things.
+
+First, **no rollouts**.
+When a leaf is reached, a neural network evaluates it directly, returning a value $v$ (the predicted result for the player to move) and a **policy** $p$ (a probability for each legal move).
+All of the leaf's children are created at once, each with its prior probability $P(c)$ from the policy.
+
+Second, selection uses the **PUCT** rule:
+
+$$
+\text{select } \arg\max_{c}\left(Q(c) + c_{\text{puct}}\, P(c)\, \frac{\sqrt{N(\text{parent})}}{1 + N(c)}\right).
+$$
+
+The exploration term is proportional to the prior, so moves the network likes are explored first, and it decays like $1/N(c)$, faster than UCB1's $\sqrt{\ln N/N}$, so search commits to good moves quickly.
+Unvisited children are explored in order of their priors, so a strong policy network effectively prunes the branching factor, which is what made Go tractable.
+
+The lab measured how often PUCT chooses a correct move in 300 random tic-tac-toe positions where a mistake is possible:
+
+| Simulations | Uniform prior, rollout value | Uniform prior, exact value | Uniform prior, noisy value | Good prior, zero value | UCT |
+| --- | --- | --- | --- | --- | --- |
+| 16 | 0.85 | 1.00 | 0.99 | 1.00 | 0.86 |
+| 64 | 0.95 | 1.00 | 1.00 | 1.00 | 0.97 |
+| 256 | 0.99 | 1.00 | 1.00 | 1.00 | 0.99 |
+
+"Noisy value" adds Gaussian noise with standard deviation 0.5 to the exact value; "good prior" puts half its mass on the correct moves.
+Either a good value function or a good prior makes 16 simulations enough.
+This is why AlphaZero's search can be so much smaller than a chess engine's: in its chess match it examined about 80,000 positions per second against Stockfish's 70 million, because its networks do most of the work.
+
+The other side of this relationship is what makes AlphaZero a learning algorithm: the **visit counts** of the search are a better policy than the network's prior, so the network is trained to predict them, and the search's improved value estimates train the value head.
+Search improves the network, and the network improves search; Unit 13 builds this loop.
+In self-play, AlphaZero also adds Dirichlet noise to the root's priors and samples moves in proportion to visit counts early in the game, so that it keeps exploring.
+
+## 5. Large action spaces, chance, and hidden information
+
+**Progressive widening.**
+If a node has thousands of moves, or a continuous range of actions, UCT cannot even try each one once.
+**Progressive widening** (Coulom, 2007; Couëtoux et al., 2011) lets a node with $N$ visits have at most $\lceil kN^\alpha \rceil$ children, for constants $k$ and $\alpha \in (0, 1)$, adding a new (sampled, or best-by-prior) action whenever the limit grows.
+With $\alpha = 1/2$ there are about $\sqrt{N}$ children, each visited about $\sqrt{N}$ times on average, which balances trying new actions against evaluating old ones.
+In the lab, for a single noisy decision over $[0, 1]$ with a narrow peak at 0.73, the most visited action landed within 0.05 of the peak in 80% of runs after 200 iterations (15 actions tried) and in all runs after 5,000 iterations (71 actions tried).
+
+**Chance.**
+For dice or random pieces, the tree gets chance nodes, as in expectimax.
+At a chance node, MCTS samples an outcome according to its probability instead of selecting with a bandit rule, and averages what comes back.
+If there are too many outcomes to store, **double progressive widening** applies the same widening rule to the sampled outcomes.
+An alternative, **open-loop MCTS**, stores action sequences instead of states and lets each simulation sample its own randomness, which is simple but mixes together situations that should be distinguished.
+
+**Hidden information.**
+In card games, a player does not know the opponent's hand.
+**Determinization** samples a possible hidden state consistent with what is known, runs MCTS as if the game had perfect information, and combines the results over many samples.
+It is a reasonable heuristic but can be badly wrong, because a search that assumes it knows the cards never values gathering or hiding information.
+Information-set MCTS and, more fundamentally, counterfactual regret minimization (Unit 13) address this properly.
+
+## Summary
+
+- Bandits formalize exploration: regret measures the cost of pulling suboptimal arms, epsilon-greedy has linear regret, and the best possible is logarithmic (Lai and Robbins).
+- UCB1 adds the Hoeffding confidence width $\sqrt{2\ln t/n_a}$ to each average and pulls the largest, giving $O(\sum_a \ln n/\Delta_a)$ regret. Thompson sampling pulls each arm with the posterior probability that it is best and usually does better.
+- MCTS repeats selection, expansion, rollout, and backpropagation, stores each node's value from the point of view of the player choosing it, and plays the most visited root move. UCT uses UCB1 at every node and converges to the minimax value, sometimes slowly.
+- PUCT (AlphaZero) replaces rollouts with a value network and weights exploration by a policy prior, so a good network makes a small search strong, and the search's visit counts in turn train the policy.
+- Progressive widening handles huge or continuous action spaces; chance nodes are sampled; hidden information needs determinization or the game-theoretic methods of Unit 13.
+
+## Readings
+
+- **Required:** Sutton and Barto, [*Reinforcement Learning: An Introduction*](http://www.incompleteideas.net/book/the-book-2nd.html) (free online), chapter 2, sections 2.1-2.7 (about 1.5 hours): bandits, epsilon-greedy, and UCB, as the starting point of reinforcement learning. Also section 8.11, "Monte Carlo Tree Search" (15 minutes).
+- **Required:** Jeff Bradberry, ["Introduction to Monte Carlo Tree Search"](https://jeffbradberry.com/posts/2015/09/intro-to-monte-carlo-tree-search/) (about 30 minutes): a clear walkthrough of the four phases with code.
+- **Optional:** Silver et al., ["Mastering Chess and Shogi by Self-Play with a General Reinforcement Learning Algorithm"](https://arxiv.org/abs/1712.01815) (2017): the AlphaZero paper; read the methods section on search, which defines PUCT as used in section 4.
+- **Optional:** Surag Nair, ["Simple Alpha Zero"](https://web.stanford.edu/~surag/posts/alphazero.html): a short, readable tutorial implementation of AlphaZero's search and training loop.
+
+## Tutor checkpoint
+
+<TutorCheckpoint />
+
+## Problem set
+
+Write your answers in `workspace/problems/02.03.md`.
+[Solutions](/units/02-classical-ai/03-mcts-solutions/) are on a separate page.
+
+**Problem 1 (greedy fails).**
+Two arms pay 1 with probabilities 0.6 and 0.5.
+The greedy strategy pulls each arm once and then always pulls the arm with the higher average (ties to arm 1).
+Find the probability that it pulls the worse arm forever after the first two pulls, and conclude that its expected regret grows linearly.
+
+**Problem 2 (the UCB1 width).**
+(a) Derive $\varepsilon = \sqrt{2\ln t / n_a}$ from Hoeffding's inequality by requiring the failure probability to be $t^{-4}$.
+(b) Show that an arm that is never pulled from time $t_0$ on is eventually chosen again, and estimate how long that takes if its average is $0.1$ below the leader's and it has been pulled $n_a$ times.
+
+**Problem 3 (the UCB1 regret bound).**
+Let arm 1 be optimal and arm $a$ have gap $\Delta$.
+Show that if arm $a$ is pulled at time $t$ and has already been pulled at least $\ell = \lceil 8\ln n / \Delta^2 \rceil$ times, then at least one of these holds: $\bar{x}_1 + \sqrt{2\ln t/n_1} \le \mu_1$, or $\bar{x}_a \ge \mu_a + \sqrt{2\ln t/n_a}$.
+Use Hoeffding's inequality and a union bound over $n_1$ and $n_a$ to show that the expected number of such pulls is bounded by a constant, and conclude the theorem.
+
+**Problem 4 (Thompson sampling by hand).**
+Arm 1 has had 3 successes and 1 failure; arm 2 has had 1 success and 0 failures.
+With uniform priors, write the two Beta posteriors, and compute the probability that Thompson sampling pulls arm 2 next. (Hint: for independent $X \sim \mathrm{Beta}(\alpha_1, \beta_1)$ and $Y \sim \mathrm{Beta}(2, 1)$, $P(Y > X) = \mathbb{E}[1 - X^2]$.)
+
+**Problem 5 (backpropagation signs).**
+A path root → $u$ → $v$ in a two-player game; the player to move at the root is X.
+A rollout from $v$ ends in a win for O.
+Write the changes to $W$ at $v$, $u$, and the root under the lesson's convention, and explain what goes wrong if every node adds the result from X's point of view while every parent still maximizes.
+
+**Problem 6 (most visits vs. best average).**
+Give an example of root statistics in which the child with the highest average is a worse choice than the most visited child, and explain why most visits is the standard rule. When might "highest lower confidence bound" be better than both?
+
+**Problem 7 (PUCT and priors).**
+(a) At a node with $N = 100$ visits, a child has prior 0.5, $N(c) = 40$, $Q(c) = 0.1$; another has prior 0.05, $N(c) = 5$, $Q(c) = 0.3$. With $c_{\text{puct}} = 1.5$, which is selected?
+(b) If the prior of a winning move is $10^{-4}$, roughly how many visits must the parent receive before PUCT tries that move once, assuming the other children's values stay near 0? Why does AlphaZero add Dirichlet noise to the root's priors?
+
+**Problem 8 (progressive widening).**
+With $k = 1$ and $\alpha = 1/2$, how many children does a node with $N$ visits have, and how many visits does each get on average? Why would $\alpha$ close to 1 or close to 0 work badly for a continuous action?
+
+## Lab
+
+<Lab dir="02.03-mcts" compute="Laptop CPU" hours={4} />
+
+You will compare epsilon-greedy, UCB1, and Thompson sampling against the theory, implement UCT and test it against a perfect tic-tac-toe player, implement AlphaZero's PUCT and see how much a good value function or prior saves, and search a continuous action with progressive widening.
+
+## Rabbit holes
+
+- **Gumbel AlphaZero.**
+  Danihelka et al. (2022) replaced PUCT at the root with sampling without replacement plus sequential halving, which guarantees policy improvement even with very few simulations, such as 2 or 4.
+- **MuZero.**
+  [Schrittwieser et al. (2019)](https://arxiv.org/abs/1911.08265) run MCTS inside a learned model of the environment, so search works without knowing the rules; Unit 13 covers it.
+- **Pure exploration and best-arm identification.**
+  MCTS at the root does not care about regret, only about choosing the best move at the end. That is a different bandit problem, best-arm identification, with different optimal strategies, which is part of why Gumbel AlphaZero helps.
+
+## External resources
+
+All free:
+
+- [John Levine, "Monte Carlo Tree Search"](https://www.youtube.com/watch?v=UXW2yZndl7U): a 16-minute whiteboard walkthrough of UCT with a worked example.
+- [Sutton and Barto, *Reinforcement Learning: An Introduction*](http://www.incompleteideas.net/book/the-book-2nd.html): the standard reinforcement learning textbook, free; chapter 2 is bandits.
+- [Jeff Bradberry, "Introduction to Monte Carlo Tree Search"](https://jeffbradberry.com/posts/2015/09/intro-to-monte-carlo-tree-search/): MCTS with clean Python code.
+- [Surag Nair, "Simple Alpha Zero"](https://web.stanford.edu/~surag/posts/alphazero.html): AlphaZero's search and training loop in a few pages.
+- [DeepMind, "AlphaGo - The Movie"](https://www.youtube.com/watch?v=WXuK6gekU1Y): the documentary about the match against Lee Sedol, for context and motivation.

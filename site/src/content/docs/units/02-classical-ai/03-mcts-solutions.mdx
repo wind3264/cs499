@@ -1,0 +1,83 @@
+---
+title: 'Solutions: Monte Carlo tree search'
+description: Worked solutions to the lesson 02.03 problem set.
+sidebar:
+  hidden: true
+---
+
+Solutions to the [lesson 02.03](/units/02-classical-ai/03-mcts/) problem set.
+Try each problem seriously before reading its solution; the point is the reasoning, not the answer.
+
+## Problem 1
+
+If arm 1 (mean 0.6) pays 0 on its first pull and arm 2 (mean 0.5) pays 1, the averages are 0 and 1, and greedy pulls arm 2.
+Arm 2's average can never drop to 0 again, since it has at least one success, while arm 1's average stays 0 because arm 1 is never pulled.
+So greedy pulls arm 2 forever.
+This happens with probability $0.4 \times 0.5 = 0.2$, and then every pull costs $\Delta = 0.1$, so the expected regret is at least $0.2 \times 0.1 \times (n - 2) = \Omega(n)$.
+
+## Problem 2
+
+(a) Hoeffding for $n_a$ samples in $[0, 1]$: $P(\mu_a \ge \bar{x}_a + \varepsilon) \le e^{-2n_a\varepsilon^2}$.
+Setting $e^{-2n_a\varepsilon^2} = t^{-4}$ gives $2n_a\varepsilon^2 = 4\ln t$, so $\varepsilon = \sqrt{2\ln t / n_a}$.
+
+(b) While arm $a$ is not pulled, $n_a$ and $\bar{x}_a$ are fixed, and its index $\bar{x}_a + \sqrt{2\ln t/n_a}$ grows without bound as $t \to \infty$.
+The pulled arms' indices approach their means, because their bonuses shrink as they are pulled.
+So arm $a$ is eventually the maximum.
+If its average is 0.1 below the leader's and the leader's bonus is small, arm $a$ is chosen once $\sqrt{2\ln t/n_a} \gtrsim 0.1$, that is, $t \gtrsim e^{0.005n_a}$.
+Turned around: by time $t$, such an arm has been pulled about $200\ln t$ times, which is the logarithmic growth of the theorem with $2/\Delta^2 = 200$.
+
+## Problem 3
+
+Write $w(t, s) = \sqrt{2\ln t/s}$.
+Suppose arm $a$ is pulled at time $t$ with $n_a \ge \ell$, so its index is at least arm 1's index.
+If neither listed event holds, then $\bar{x}_1 + w(t, n_1) > \mu_1$ and $\bar{x}_a < \mu_a + w(t, n_a)$, so
+
+$$
+\bar{x}_a + w(t, n_a) < \mu_a + 2w(t, n_a) \le \mu_a + 2\sqrt{\frac{2\ln n}{\ell}} \le \mu_a + \Delta = \mu_1 < \bar{x}_1 + w(t, n_1),
+$$
+
+using $\ell \ge 8\ln n/\Delta^2$, so arm $a$'s index is below arm 1's: a contradiction.
+Each event has probability at most $t^{-4}$ for fixed sample counts (Hoeffding), and there are at most $t$ possible values for each of $n_1$ and $n_a$, so the expected number of times $t$ at which one of them occurs is at most $\sum_t 2t^2 \cdot t^{-4} = 2\sum_t t^{-2} = \pi^2/3$.
+Therefore $\mathbb{E}[T_a(n)] \le \ell + \pi^2/3 \le \frac{8\ln n}{\Delta^2} + 1 + \frac{\pi^2}{3}$, and multiplying by $\Delta$ and summing over arms gives regret $O\left(\sum_a \frac{\ln n}{\Delta_a}\right)$.
+
+## Problem 4
+
+Arm 1: $X \sim \mathrm{Beta}(4, 2)$. Arm 2: $Y \sim \mathrm{Beta}(2, 1)$, with density $2y$ on $[0, 1]$, so $P(Y > x) = 1 - x^2$.
+Then $P(Y > X) = \mathbb{E}[1 - X^2] = 1 - \frac{\alpha(\alpha + 1)}{(\alpha + \beta)(\alpha + \beta + 1)} = 1 - \frac{4 \cdot 5}{6 \cdot 7} = \frac{11}{21} \approx 0.524$.
+Both arms have posterior mean $2/3$, but arm 2's posterior is much wider, so it is slightly more likely to produce the larger sample, and Thompson sampling slightly prefers to try it.
+
+## Problem 5
+
+X moves into $u$, so $u$'s value is from X's point of view; O moves into $v$, so $v$'s is from O's.
+The rollout is a win for O: $W_v \mathrel{+}= 1$, $W_u \mathrel{-}= 1$, and the root (whose value would be from O's point of view, the player who is not to move there) gets $+1$, which is never used.
+In the lab's code, `backpropagate(v, value)` receives the payoff for the player to move at $v$, who is X, so `value` $= -1$, and the signs alternate from $-\text{value} = +1$ at $v$.
+
+If every node stored results from X's point of view and every parent still maximized, then at $u$, where O chooses, the search would pick the child that is best for X.
+It would model the opponent as helping X, and steer toward lines that only work if the opponent blunders: a search that is confidently wrong.
+
+## Problem 6
+
+Root children: A with $Q = 0.9$ over 3 visits, B with $Q = 0.6$ over 900 visits.
+A's average rests on 3 noisy rollouts and is probably luck; if A were really that good, the selection rule would have kept visiting it.
+The visit count reflects the whole history of the search's comparisons, so it is the more robust signal, and in UCT the most visited child converges to the best move.
+A lower confidence bound such as $Q - k/\sqrt{N}$ combines both: it prefers a high average but discounts averages based on few visits.
+It helps when visit counts are distorted, for example by strong priors in PUCT or when the search was stopped early, and some strong Go programs use it for the final move choice.
+
+## Problem 7
+
+(a) $\sqrt{100} = 10$.
+First child: $0.1 + 1.5 \times 0.5 \times 10/41 \approx 0.1 + 0.183 = 0.283$.
+Second child: $0.3 + 1.5 \times 0.05 \times 10/6 = 0.3 + 0.125 = 0.425$.
+The second child is selected: its better value outweighs its smaller prior.
+
+(b) An unvisited child with prior $P$ has score $c_{\text{puct}}P\sqrt{N}$, while a visited child $i$ with $Q \approx 0$ has score about $c_{\text{puct}}P_i\sqrt{N}/(1 + N_i)$.
+The rare move is selected only once $P = 10^{-4} > P_i/(1 + N_i)$ for every other child, that is, once each child has $N_i \gtrsim 10^4P_i$ visits.
+Since the priors sum to about 1, the parent needs about $10^4$ visits, far more than a typical search gives one node.
+A policy network that assigns a winning move a tiny prior can therefore hide it from search entirely.
+Dirichlet noise mixed into the root priors during self-play gives every root move a reasonable prior some of the time, so the system keeps discovering moves its current network undervalues.
+
+## Problem 8
+
+With $k = 1$ and $\alpha = 1/2$, a node with $N$ visits has $\lceil\sqrt{N}\rceil$ children, each with about $N/\sqrt{N} = \sqrt{N}$ visits on average, so both the number of actions and the accuracy of each action's estimate grow without bound.
+With $\alpha$ close to 1, almost every visit adds a new action, so no action is evaluated more than a few times and noisy rewards decide everything.
+With $\alpha$ close to 0, the node keeps only a handful of randomly drawn actions for a very long time, and if none of them lands near the optimum, no amount of search fixes it.
