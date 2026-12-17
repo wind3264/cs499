@@ -69,7 +69,7 @@ No GitHub Student Developer Pack.
 - **External resources section.**
   Every lesson ends with a curated list of the best free resources on its topic (3Blue1Brown, Karpathy, university lecture recordings, free online courses, blog posts), each with a note on what it is good for.
 - Follow `course_format.md` for lesson structure, the read-tutor-problems-lab order, and the per-lesson quality bar; do not mark a lesson done until every item holds.
-- write stable units (0-5 and 11-13) as far ahead as time allows; write fast-moving units (6, 9, 10, 14, 15, 16, 17, 20) about one unit ahead of the owner.
+- Write stable units (0-5 and 11-13) as far ahead as time allows; write fast-moving units (6, 9, 10, 14, 15, 16, 17, 20) about one unit ahead of the owner.
   Before writing a unit, calibrate depth from the owner's saved tutor states if any exist.
 - Re-research fast-moving topics with web search at authoring time, and date-stamp lessons ("accurate as of").
 - Every lesson defines 4-10 tutor subskills and a ready-made "tutor me on CS499 lesson ..." prompt.
