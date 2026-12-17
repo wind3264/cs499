@@ -1,0 +1,116 @@
+---
+title: 'Solutions: Probabilistic reasoning'
+description: Worked solutions to the lesson 02.06 problem set.
+sidebar:
+  hidden: true
+---
+
+Solutions to the [lesson 02.06](/units/02-classical-ai/06-probabilistic-reasoning/) problem set.
+Try each problem seriously before reading its solution; the point is the reasoning, not the answer.
+
+## Problem 1
+
+Summing out $C$ gives
+
+$$
+P(s, r) = 0.5\,P(s \mid C{=}0)\,P(r \mid C{=}0) + 0.5\,P(s \mid C{=}1)\,P(r \mid C{=}1).
+$$
+
+| | $R = 0$ | $R = 1$ |
+| --- | --- | --- |
+| $S = 0$ | $0.5(0.5)(0.8) + 0.5(0.9)(0.2) = 0.29$ | $0.5(0.5)(0.2) + 0.5(0.9)(0.8) = 0.41$ |
+| $S = 1$ | $0.5(0.5)(0.8) + 0.5(0.1)(0.2) = 0.21$ | $0.5(0.5)(0.2) + 0.5(0.1)(0.8) = 0.09$ |
+
+Then $P(W{=}1) = 0.29(0) + 0.41(0.9) + 0.21(0.9) + 0.09(0.99) = 0.369 + 0.189 + 0.0891 = 0.6471$.
+
+$P(S{=}1, W{=}1) = 0.189 + 0.0891 = 0.2781$, so $P(S{=}1 \mid W{=}1) = 0.2781 / 0.6471 \approx 0.430$.
+
+$P(R{=}1, W{=}1) = 0.369 + 0.0891 = 0.4581$ and $P(S{=}1, R{=}1, W{=}1) = 0.0891$, so $P(S{=}1 \mid W{=}1, R{=}1) = 0.0891 / 0.4581 \approx 0.194$.
+
+## Problem 2
+
+$P(a, b) = \sum_c P(a)\,P(b)\,P(c \mid a, b) = P(a)\,P(b) \sum_c P(c \mid a, b) = P(a)\,P(b)$, since a conditional distribution sums to 1.
+
+For dependence given $C$, let $A$ and $B$ be independent fair coins and $C = A \lor B$ (deterministic tables are allowed).
+Then $P(A{=}1 \mid C{=}1) = (1/2) / (3/4) = 2/3$, but $P(A{=}1 \mid C{=}1, B{=}1) = 1/2$: once $B$ explains $C$, $A$ drops back to its prior.
+So $A$ and $B$ are dependent given $C$.
+
+## Problem 3
+
+(a) True. Every path from $A$ to $B$ passes through a collider that is not observed and has no observed descendant: $A \to C \leftarrow B$ is blocked at $C$, and $A \to C \to E \to F \leftarrow B$ is blocked at $F$.
+
+(b) False. $D$ is a descendant of the collider $C$, so observing it activates $A \to C \leftarrow B$.
+
+(c) False. On $A \to C \leftarrow B \to F$, the collider $C$ is observed (active) and the fork $B$ is unobserved (active).
+
+(d) True. $A \to C \to E \to F$ is blocked at the observed chain node $C$, and $A \to C \leftarrow B \to F$ is blocked at the observed fork node $B$.
+
+(e) True. $D \leftarrow C \to E$ is blocked at the observed fork $C$, and every other path from $D$ also starts with $D \leftarrow C$ and passes through $C$ as a chain or fork node, which is observed.
+
+## Problem 4
+
+(a) The factors mentioning $H$ are $P(H)$ and all $n$ tables $P(L_i \mid H)$, so the product is a factor over $H, L_1, \ldots, L_n$ with $2^{n+1}$ entries.
+
+(b) Eliminating $L_i$ ($i \ge 2$) multiplies only $P(L_i \mid H)$, a factor of 4 entries, and sums out $L_i$.
+Then eliminating $H$ multiplies $P(H)$, $P(L_1 \mid H)$, and the leftover factors over $H$: 4 entries.
+The largest factor has 4 entries, against $2^{n+1}$.
+
+(c) $\sum_{l} P(L_i = l \mid h) = 1$ for every $h$, so each leaf leaves behind the all-ones factor over $H$.
+A leaf that is neither queried nor observed is **barren** and can be deleted before inference starts; applied repeatedly, this prunes everything that is not an ancestor of the query or evidence.
+
+## Problem 5
+
+Likelihood weighting draws each non-evidence variable from its table given its parents, so $S(x) = \prod_{X_i \notin E} P(x_i \mid \text{pa}(x_i))$, where parents are evaluated at $x$ and at the fixed evidence values.
+The weight is $w(x) = \prod_{E_j \in E} P(e_j \mid \text{pa}(e_j))$.
+Their product contains one factor per node of the network, so by the factorization, $S(x)\,w(x) = P(x, e)$.
+
+Hence $\mathbb{E}_S[w(X)\,\mathbf{1}\{X_Q = q\}] = \sum_x S(x)\,w(x)\,\mathbf{1}\{x_Q = q\} = P(q, e)$ and $\mathbb{E}_S[w(X)] = P(e)$.
+The estimate is the ratio of the two sample averages, so by the law of large numbers it converges to $P(q, e) / P(e) = P(q \mid e)$.
+(It is consistent but slightly biased for finite $n$, as ratio estimators are.)
+
+## Problem 6
+
+(a) Split on the next state:
+$\beta_t(i) = \sum_j P(X_{t+1} = j, o_{t+1}, o_{t+2:T} \mid X_t = i) = \sum_j A_{ij}\,B_{j, o_{t+1}}\,P(o_{t+2:T} \mid X_{t+1} = j) = \sum_j A_{ij}\,B_{j, o_{t+1}}\,\beta_{t+1}(j)$.
+The second step uses that $o_{t+1}$ depends only on $X_{t+1}$, and that the future after $t + 1$ is independent of $X_t$ and $o_{t+1}$ given $X_{t+1}$.
+
+(b) $P(X_t = i, o_{1:T}) = P(X_t = i, o_{1:t})\,P(o_{t+1:T} \mid X_t = i, o_{1:t}) = \alpha_t(i)\,\beta_t(i)$.
+The second step uses $o_{t+1:T} \perp o_{1:t} \mid X_t$: every path between past and future observations runs through $X_t$ as a chain node, so observing $X_t$ blocks it.
+
+(c) Let $\hat\alpha_t = \alpha_t / P(o_{1:t})$ (the filtered distribution).
+Suppose $\hat\alpha_{t-1}$ is computed correctly.
+Then the unnormalized vector $(\hat\alpha_{t-1} A) \odot B_{:, o_t}$ equals $\alpha_t / P(o_{1:t-1})$, and its sum is $P(o_{1:t}) / P(o_{1:t-1}) = c_t$, so dividing by $c_t$ gives $\hat\alpha_t$.
+The product telescopes: $\prod_t c_t = P(o_{1:T})$, so $\log P(o_{1:T}) = \sum_t \log c_t$.
+
+## Problem 7
+
+Use observations that are equally likely in every state, so they can be ignored.
+Let $\pi = (0.4, 0, 0.6)$ over $(a, b, c)$, $A_{a \cdot} = (0, 1, 0)$, $A_{c \cdot} = (0.5, 0, 0.5)$, and $A_{b \cdot}$ anything.
+The possible two-step sequences are $(a, b)$ with probability 0.4, and $(c, a)$ and $(c, c)$ with probability 0.3 each.
+The marginals are $P(X_1) = (0.4, 0, 0.6)$, so the most likely first state is $c$; and $P(X_2) = (0.3, 0.4, 0.3)$, so the most likely second state is $b$.
+But $(c, b)$ has probability 0, since $A_{cb} = 0$.
+Viterbi returns $(a, b)$, the single most likely sequence.
+
+## Problem 8
+
+(a) After the update, the variance is $p_t r / (p_t + r)$; predicting adds $q$:
+$p_{t+1} = \dfrac{p_t\, r}{p_t + r} + q$.
+
+(b) A fixed point satisfies $p = pr/(p + r) + q$.
+Multiply by $p + r$: $p^2 + pr = pr + qp + qr$, so $p^2 - qp - qr = 0$, whose positive root is $p = \tfrac{1}{2}(q + \sqrt{q^2 + 4qr})$.
+The map $f(p) = pr/(p + r) + q$ has derivative $r^2 / (p + r)^2 < 1$, and every iterate after the first is at least $q$, so on $[q, \infty)$ the derivative is at most $r^2/(q + r)^2 < 1$: $f$ is a contraction there and the iteration converges to the fixed point (Banach).
+The steady-state gain is $k = p / (p + r)$.
+
+(c) As $q \to 0$ (the state never moves), $p \to 0$ and $k \to 0$: the filter becomes a running average whose gain shrinks to zero, ignoring new readings once it has averaged many.
+As $r \to 0$ (perfect sensor), $p \to q$ and $k \to 1$: the filter just reports the latest reading.
+
+## Problem 9
+
+Without resampling, each particle's weight is a product of likelihoods over time, so its logarithm is a sum of many random terms, whose spread grows with $t$.
+The largest weight soon dwarfs the rest, and the effective sample size $1 / \sum w_i^2$ falls toward 1: the filter is spending all its computation on particles that no longer matter.
+
+Resampling restores equal weights by duplicating heavy particles and dropping light ones.
+The costs are extra Monte Carlo noise and lost diversity: after many resamplings, many particles are copies of a few ancestors (sample impoverishment), which is worst when the process noise is small and copies stay together.
+
+So a common rule is to resample only when the effective sample size drops below a threshold such as $N/2$.
+When observations are uninformative, the weights stay nearly equal and resampling would only add noise; when an observation is sharp, the effective sample size drops and resampling is needed.

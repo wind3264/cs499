@@ -1,0 +1,411 @@
+---
+title: Probabilistic reasoning
+description: Bayesian networks and how to read independence off a graph with d-separation, exact inference by variable elimination and why the elimination order matters, rejection sampling and likelihood weighting, hidden Markov models with the forward-backward, Viterbi, and Baum-Welch algorithms, and filtering in continuous spaces with Kalman and particle filters.
+sidebar:
+  label: 02.06 Probabilistic reasoning
+lesson:
+  id: '02.06'
+  hours: 8
+  accurateAsOf: '2026-12-17'
+  prereqs:
+    hard: ['01.03', '01.04']
+    soft: ['01.05', '02.05']
+  subskills:
+    - Bayesian networks as factorizations of a joint distribution
+    - Reading conditional independence with d-separation, including explaining away
+    - Exact inference by variable elimination, and how elimination order sets the cost
+    - Rejection sampling and likelihood weighting, and when each wastes samples
+    - HMM filtering and smoothing with the scaled forward-backward algorithm
+    - Viterbi decoding, and how it differs from per-step smoothing
+    - Learning HMM parameters with Baum-Welch (EM)
+    - The Kalman filter as exact Gaussian filtering, and particle filters as its sampling counterpart
+---
+
+import TutorCheckpoint from '../../../../components/TutorCheckpoint.astro';
+import Lab from '../../../../components/Lab.astro';
+
+## Why this matters
+
+A full joint distribution over $n$ binary variables has $2^n - 1$ free numbers, so you can neither store it nor learn it once $n$ passes about 30.
+Almost all of modern probabilistic modeling rests on one way out: **write the joint as a product of small local pieces**, each involving a few variables.
+A graph records which variables each piece involves, and the graph lets you see independences, and run inference, without ever building the joint.
+
+This lesson covers the two classic families of such models.
+**Bayesian networks** are directed graphs over arbitrary variables, used for diagnosis, causal reasoning, and as the language of latent-variable models.
+**Hidden Markov models** and their continuous cousins, **Kalman filters**, are chains through time, used to track a hidden state from noisy observations.
+They tracked spacecraft in the Apollo program, powered speech recognition for three decades, and still run every GPS receiver and robot localization system.
+The ideas recur all through the course:
+- The EM algorithm of Unit 3 generalizes Baum-Welch.
+- The belief states of POMDPs in Unit 11 are exactly the filtered distributions computed here.
+- The state space models of Unit 5 (S4, Mamba) are linear recurrences closely related to the Kalman filter.
+- Variational inference and diffusion models in Unit 18 are approximate inference in graphical models.
+
+**Buzzword decoder.**
+
+- **Bayesian network (Bayes net):** a directed acyclic graph with one conditional distribution per node given its parents; the joint is the product of these.
+- **CPT:** conditional probability table, the table of $P(X \mid \text{parents})$ for a discrete node.
+- **d-separation:** a graph test that decides whether two sets of variables are conditionally independent given a third in every distribution that factorizes over the graph.
+- **Explaining away:** two independent causes become dependent once you observe a common effect.
+- **Variable elimination:** exact inference by summing out variables one at a time from a product of factors.
+- **Treewidth:** a graph measure that bounds the size of the largest intermediate factor in the best elimination order.
+- **Likelihood weighting:** sampling that fixes the evidence and weights each sample by how likely the evidence was.
+- **Filtering / smoothing / decoding:** estimating the current hidden state, a past hidden state using all observations, or the most likely whole state sequence.
+- **Particle filter:** filtering by a weighted population of samples (particles), for models with no closed form.
+
+## 1. Bayesian networks
+
+Number the variables $X_1, \ldots, X_n$ in any order.
+The chain rule of probability gives, with no assumptions,
+
+$$
+P(x_1, \ldots, x_n) = \prod_{i=1}^n P(x_i \mid x_1, \ldots, x_{i-1}).
+$$
+
+A Bayesian network assumes that each $X_i$ depends on its predecessors only through a small set of **parents** $\text{Pa}(X_i)$:
+
+$$
+P(x_1, \ldots, x_n) = \prod_{i=1}^n P\big(x_i \mid \text{pa}(x_i)\big).
+$$
+
+Draw an arrow from each parent to its child, and you get a directed acyclic graph.
+The model now needs one table per node, with $2^{|\text{Pa}(X_i)|}$ rows for binary variables, so a network where each node has at most $k$ parents needs at most $n \cdot 2^k$ numbers instead of $2^n - 1$.
+
+**Running example (the sprinkler network).**
+Whether the sky is cloudy ($C$) affects whether the sprinkler is on ($S$) and whether it rains ($R$); both affect whether the grass is wet ($W$).
+The graph is $C \to S$, $C \to R$, $S \to W$, $R \to W$, with these tables (1 means true):
+
+- $P(C = 1) = 0.5$.
+- $P(S = 1 \mid C = 0) = 0.5$, $P(S = 1 \mid C = 1) = 0.1$.
+- $P(R = 1 \mid C = 0) = 0.2$, $P(R = 1 \mid C = 1) = 0.8$.
+- $P(W = 1 \mid S, R)$ is $0$, $0.9$, $0.9$, $0.99$ for $(S, R) = (0, 0), (0, 1), (1, 0), (1, 1)$.
+
+So the joint is $P(c, s, r, w) = P(c)\,P(s \mid c)\,P(r \mid c)\,P(w \mid s, r)$, with 9 free numbers instead of 15.
+Problem 1 asks you to compute $P(W = 1) = 0.6471$ by hand.
+
+Arrows often point from causes to effects, because that is how domain experts find it natural to write the tables, but the semantics are purely about factorization: the same distribution can usually be written with arrows in other directions, at the cost of more parents.
+Causal interpretation (interventions, "what if I turn the sprinkler on") is an additional assumption, the subject of Pearl's causal calculus.
+
+## 2. Reading independence from the graph
+
+The factorization implies conditional independences, and the graph shows them.
+Everything follows from three patterns of three nodes:
+
+- **Chain** $A \to B \to C$: $A$ and $C$ are dependent, but independent given $B$. Once you know $B$, $A$ tells you nothing more about $C$.
+- **Fork (common cause)** $A \leftarrow B \to C$: the same. In the sprinkler network, $S$ and $R$ are dependent (both reveal the weather) but independent given $C$.
+- **Collider (common effect)** $A \to B \leftarrow C$: the **opposite**. $A$ and $C$ are independent, but become dependent given $B$, or given any descendant of $B$.
+
+The collider is the surprising case, and it is called **explaining away**.
+In the sprinkler network, $S$ and $R$ are both causes of wet grass.
+The prior probability that the sprinkler is on is $P(S = 1) = 0.30$, and variable elimination on the network gives
+
+$$
+P(S = 1 \mid W = 1) = 0.430, \qquad P(S = 1 \mid W = 1, R = 1) = 0.194.
+$$
+
+Seeing wet grass raises the probability that the sprinkler was on; then learning that it rained **lowers** it again, because the rain already explains the wet grass.
+The same effect produces Berkson's paradox (selecting on an outcome creates correlations between its causes), a frequent source of spurious findings in observational data.
+
+**d-separation** combines the three patterns along every path.
+A path between $X$ and $Y$ (ignoring arrow directions) is **blocked** by a set $Z$ if it contains either a chain or fork whose middle node is in $Z$, or a collider whose middle node is **not** in $Z$ and has no descendant in $Z$.
+$X$ and $Y$ are **d-separated** by $Z$ if every path between them is blocked.
+The theorem (Pearl and colleagues, 1988-1990, with the "almost all" part due to Meek, 1995) is that d-separation is exactly right: if $X$ and $Y$ are d-separated by $Z$, then $X \perp Y \mid Z$ in every distribution that factorizes over the graph; if not, they are dependent in some such distribution (in fact in almost all of them).
+
+Checking every path is exponential, but a linear-time search does it.
+The lab implements the **reachability** algorithm ("Bayes ball"): a breadth-first search over pairs (node, direction of arrival), which passes through chain and fork nodes not in $Z$, and bounces through collider nodes that are in $Z$ or have a descendant in $Z$.
+
+A useful consequence: a node is independent of everything else given its **Markov blanket**, which is its parents, its children, and its children's other parents.
+That is what makes Gibbs sampling (lesson 01.05) cheap in a Bayes net: resampling one variable needs only its blanket.
+
+## 3. Exact inference by variable elimination
+
+The basic query is $P(Q \mid e)$: the distribution of a query variable $Q$ given observed evidence $e$.
+By definition,
+
+$$
+P(q \mid e) \propto \sum_{h} P(q, h, e),
+$$
+
+where $h$ ranges over all assignments to the hidden (neither query nor evidence) variables.
+Summing the joint directly costs time exponential in the number of hidden variables.
+**Variable elimination** saves work by pushing sums inside the product, the same trick as factoring $ab + ac = a(b + c)$.
+For $P(R \mid W = 1)$ in the sprinkler network,
+
+$$
+P(r, W{=}1) = \sum_c P(c)\,P(r \mid c) \sum_s P(s \mid c)\,P(W{=}1 \mid s, r),
+$$
+
+so the inner sum over $s$ produces a table over $(c, r)$, and the outer sum over $c$ produces a table over $r$.
+
+The algorithm works with **factors**: functions of a few discrete variables, stored as arrays.
+It needs three operations, all of which you write in the lab:
+
+- **Product:** multiply two factors pointwise, producing a factor over the union of their variables.
+- **Marginalization:** sum a variable out of a factor.
+- **Reduction:** fix evidence variables to their observed values, dropping those axes.
+
+Then: reduce every conditional table by the evidence; for each hidden variable in some **elimination order**, multiply together all factors that mention it and sum it out; multiply the remaining factors and normalize.
+
+**The order is everything.**
+Eliminating a variable creates a factor over all its current neighbors, and the cost of the whole run is dominated by the largest such factor.
+The lab builds a "ladder" network of 24 binary variables in two rows of 12, where each node depends on its left neighbor and each bottom node also on the top node above it.
+Eliminating in network order (left to right, column by column), the largest intermediate factor had 8 entries.
+Eliminating the whole top row first, then the bottom row, gave the same answer, but its largest factor had **8,192** entries, because eliminating the top row ties every bottom node to every other.
+
+The best possible order gives largest factors exponential in the **treewidth** of the graph, which is 1 for trees and about $\sqrt{n}$ for grids.
+Finding the best order is NP-hard, so implementations use greedy heuristics such as min-fill (eliminate the variable that adds the fewest new edges).
+And exact inference in general Bayes nets is NP-hard (Cooper, 1990), in fact #P-hard, and even approximating posteriors to a fixed accuracy is NP-hard (Dagum and Luby, 1993), so there is no escaping exponential cost on dense graphs.
+For trees and **polytrees** (no undirected cycles), message passing (belief propagation) computes all marginals in linear time.
+The **junction tree** algorithm generalizes this by clustering variables into a tree, which is how exact inference engines answer many queries at once.
+
+## 4. Approximate inference by sampling
+
+When exact inference is too expensive, estimate probabilities from samples.
+Sampling from a Bayes net with no evidence is easy: **ancestral sampling** draws the variables in topological order, each from its table given its already-drawn parents.
+
+**Rejection sampling** handles evidence by discarding samples that disagree with it.
+It is unbiased, but it keeps only a fraction $P(e)$ of the samples, and evidence is usually unlikely.
+In the lab's two-node example, a rare condition $A$ (prior 1%) and a test $B$ that is positive with probability $0.8$ if $A$ holds and $0.001$ otherwise, so $P(B = 1) \approx 0.009$.
+Of 20,000 samples, rejection sampling kept 192.
+With 10 pieces of independent evidence each of probability 0.1, it would keep one sample in $10^{10}$.
+
+**Likelihood weighting** never discards: it **fixes** each evidence variable to its observed value instead of sampling it, and multiplies the sample's weight by the probability of that value given the sampled parents:
+
+$$
+w = \prod_{E_j \in \text{evidence}} P\big(e_j \mid \text{pa}(E_j)\big).
+$$
+
+The estimate of $P(q \mid e)$ is the weighted fraction of samples with $Q = q$.
+This is importance sampling (lesson 01.04) with the network itself, evidence clamped, as the proposal; problem 5 shows the weighted estimate is consistent.
+Its weakness is that evidence only influences variables **downstream** of it.
+If the evidence is a leaf, the samples above it are still drawn from the prior and merely reweighted, so when the evidence is surprising, most weights are tiny.
+The **effective sample size** $(\sum w)^2 / \sum w^2$ measures this.
+In the rare-condition example, likelihood weighting's 20,000 samples had an effective sample size of 256, barely better than rejection sampling's 192, because the evidence $B$ sits below $A$.
+
+For hard problems, the tools are Markov chain Monte Carlo (Gibbs sampling, lesson 01.05), which conditions on all evidence at once, and **variational inference** (Units 3 and 18), which turns inference into optimization.
+
+## 5. Hidden Markov models
+
+A **hidden Markov model** has a hidden state $X_t \in \{1, \ldots, K\}$ that evolves as a Markov chain and an observation $O_t$ that depends only on the current state.
+It is a Bayes net shaped like a chain with a leaf hanging off each link:
+
+$$
+P(x_{1:T}, o_{1:T}) = \pi_{x_1} B_{x_1, o_1} \prod_{t=2}^T A_{x_{t-1}, x_t} B_{x_t, o_t},
+$$
+
+with initial distribution $\pi$, transition matrix $A_{ij} = P(X_t = j \mid X_{t-1} = i)$, and emission matrix $B_{i o} = P(O_t = o \mid X_t = i)$.
+
+The lab's running example is the **occasionally dishonest casino** (Durbin et al., 1998).
+A casino rolls a fair die, but sometimes switches to a loaded die that shows six half the time; it switches from fair to loaded with probability 0.05 per roll and back with probability 0.1.
+You see only the rolls.
+
+**Filtering: the forward algorithm.**
+Let $\alpha_t(j) = P(X_t = j, o_{1:t})$.
+Condition on the previous state and use the Markov properties:
+
+$$
+\begin{aligned}
+\alpha_t(j) &= \sum_i P(X_{t-1} = i, o_{1:t-1})\,P(X_t = j \mid X_{t-1} = i)\,P(o_t \mid X_t = j) \\
+&= \Big(\sum_i \alpha_{t-1}(i) A_{ij}\Big) B_{j, o_t},
+\end{aligned}
+$$
+
+starting from $\alpha_1(j) = \pi_j B_{j, o_1}$.
+Each step costs $O(K^2)$, so filtering a sequence costs $O(TK^2)$ instead of the $K^T$ of summing over all paths.
+Normalizing $\alpha_t$ gives the filtered distribution $P(X_t \mid o_{1:t})$, and $\sum_j \alpha_T(j) = P(o_{1:T})$ is the likelihood.
+
+There is a numerical trap: $\alpha_t$ shrinks geometrically, and in double precision it underflows to zero after a few hundred steps (lesson 01.09).
+The fix is to **normalize at every step** and keep the normalizer
+
+$$
+c_t = P(o_t \mid o_{1:t-1}),
+$$
+
+so that the normalized message is the filtered distribution and $\log P(o_{1:T}) = \sum_t \log c_t$.
+The lab's 3,000-roll casino sequence has log-likelihood $-5{,}202$, far below the smallest positive double ($10^{-308} \approx e^{-709}$).
+
+**Smoothing: forward-backward.**
+To estimate a past state using **all** observations, define the backward message $\beta_t(i) = P(o_{t+1:T} \mid X_t = i)$, which satisfies
+
+$$
+\beta_t(i) = \sum_j A_{ij} B_{j, o_{t+1}} \beta_{t+1}(j), \qquad \beta_T(i) = 1.
+$$
+
+Then $P(X_t = i \mid o_{1:T}) \propto \alpha_t(i)\,\beta_t(i)$, since the past and future observations are independent given $X_t$ (problem 6).
+On the casino sequence, guessing the most probable state at each step was right 77.3% of the time using filtering and 80.8% using smoothing: hindsight helps, especially just before switches.
+
+**Decoding: Viterbi.**
+The most likely **sequence** $\arg\max_{x_{1:T}} P(x_{1:T} \mid o_{1:T})$ comes from the same recursion with max in place of sum:
+
+$$
+\delta_t(j) = \max_i \big(\delta_{t-1}(i) + \log A_{ij}\big) + \log B_{j, o_t},
+$$
+
+storing the maximizing $i$ as a back-pointer and tracing back from the best final state.
+This is dynamic programming over a layered graph, exactly the shortest-path algorithm on a DAG.
+Viterbi got 77.4% of casino states right, between filtering and smoothing.
+It optimizes a different objective: the most likely sequence is not the sequence of most likely states, and the latter can even be impossible (problem 7).
+Use Viterbi when you need a coherent segmentation, such as words in speech or genes in DNA.
+
+**Learning: Baum-Welch.**
+If $\pi$, $A$, and $B$ are unknown, maximize the likelihood $P(o_{1:T})$ with the **Baum-Welch** algorithm (Baum et al., 1970), the special case of expectation-maximization (EM) for HMMs:
+
+- **E step:** run forward-backward to get the posterior state marginals $\gamma_t(i)$ and the pair marginals $\xi_t(i, j) = P(X_t = i, X_{t+1} = j \mid o_{1:T}) \propto \alpha_t(i)\,A_{ij}\,B_{j, o_{t+1}}\,\beta_{t+1}(j)$.
+- **M step:** re-estimate each parameter as an expected frequency, for example $A_{ij} \leftarrow \sum_{t < T} \xi_t(i, j) / \sum_{t < T} \gamma_t(i)$.
+
+Each iteration provably never decreases the likelihood (Unit 3 proves this for EM in general), but it converges only to a local optimum.
+The lab ran it on 20,000 casino rolls from a random starting guess.
+The log-likelihood climbed from $-36{,}242$ to $-34{,}871$, slightly **above** the $-34{,}878$ of the true parameters (the maximum-likelihood fit to a finite sample fits its quirks).
+It recovered one state with $P(\text{six}) = 0.509$ and another with all faces at $0.16$ to $0.17$, with staying probabilities 0.887 and 0.952 (true: 0.9 and 0.95).
+Which learned state is "loaded" is arbitrary: EM recovers the states only up to relabeling.
+
+## 6. Filtering in continuous state: Kalman and particle filters
+
+The forward algorithm works for any state space if you replace sums with integrals:
+
+$$
+p(x_t \mid z_{1:t}) \propto p(z_t \mid x_t) \int p(x_t \mid x_{t-1})\,p(x_{t-1} \mid z_{1:t-1})\,dx_{t-1}.
+$$
+
+This is **predict** (push the belief through the dynamics) then **update** (multiply by the likelihood of the new measurement and renormalize).
+The integral has a closed form in one important case.
+
+**The Kalman filter.**
+In a **linear-Gaussian** model,
+
+$$
+x_t = F x_{t-1} + w_t, \quad w_t \sim \mathcal{N}(0, Q), \qquad z_t = H x_t + v_t, \quad v_t \sim \mathcal{N}(0, R).
+$$
+
+If the belief at time $t - 1$ is Gaussian, it stays Gaussian forever, because linear maps and conditioning preserve Gaussians (lesson 01.03).
+So the filter only tracks a mean $m$ and covariance $P$:
+
+- **Predict:** $m^- = F m$, $P^- = F P F^\top + Q$.
+- **Update:** with innovation covariance $S = H P^- H^\top + R$ and **Kalman gain** $K = P^- H^\top S^{-1}$, set $m = m^- + K (z - H m^-)$ and $P = (I - K H) P^-$.
+
+In one dimension, the update is a precision-weighted average.
+With predicted belief $\mathcal{N}(m^-, p)$ and measurement noise variance $r$, the gain is $k = p / (p + r)$, the new mean is $m^- + k (z - m^-)$, and the new variance is $(1 - k)\,p = pr/(p + r)$, which is smaller than both $p$ and $r$.
+If the prediction is uncertain ($p \gg r$), $k \approx 1$ and the filter trusts the measurement; if the sensor is noisy ($r \gg p$), $k \approx 0$ and it trusts the prediction.
+Problem 8 finds the steady-state variance.
+
+The lab tracks an object moving at roughly constant velocity, with state (position, velocity), from position readings with noise standard deviation 2.
+Over 200 steps, the raw readings had position error (root mean square) 1.93, and the Kalman filter's estimates had error 0.98, while also estimating the velocity, which is never measured.
+The filter's own predicted standard deviation, 1.05, matched its actual error: when the model is right, the Kalman filter knows how uncertain it is.
+
+The Kalman filter is the exact Bayesian filter for this model, and also the best **linear** estimator for any noise with these covariances.
+For nonlinear models, the **extended** Kalman filter linearizes the dynamics around the current mean and the **unscented** Kalman filter propagates a few carefully chosen points; both are approximations.
+
+**The particle filter.**
+When the dynamics are nonlinear or the belief is multimodal (a robot that could be in either of two identical corridors), represent the belief by $N$ samples, called **particles**.
+The **bootstrap particle filter** (Gordon, Salmond, and Smith, 1993) repeats three steps:
+
+1. **Propagate:** move each particle through the dynamics with random noise. This samples from the predicted belief.
+2. **Weight:** weight each particle by the likelihood $p(z_t \mid x_t)$ of the new measurement. This is likelihood weighting applied at each time step.
+3. **Resample:** draw $N$ new particles from the weighted set, so that unlikely particles die and likely ones multiply.
+
+Without step 3, the weights **degenerate**: after a few steps one particle carries almost all the weight, and the effective sample size collapses to 1.
+Resampling resets the weights; **systematic** resampling, which uses one random offset and $N$ evenly spaced positions, adds less noise than drawing $N$ independent samples.
+
+On the same tracking problem, where the Kalman filter is exact, the particle filter is a test of convergence.
+The particle filter's estimates differed from Kalman's by 1.22 (root mean square) with 30 particles, 0.17 with 300, and 0.07 with 3,000, and from 300 particles on, its tracking error (0.99 and 1.00) matched Kalman's 0.98.
+The catch is dimension: the number of particles needed grows exponentially with the dimension of the state, which is why particle filters thrive in robot localization (3 dimensions) and struggle beyond about 10.
+
+## Summary
+
+- A Bayesian network factorizes a joint into local conditional tables, one per node given its parents, which shrinks $2^n$ parameters to about $n 2^k$.
+- d-separation reads independences off the graph: chains and forks block when observed; colliders block unless they or a descendant is observed, which is explaining away.
+- Variable elimination pushes sums inside products. Its cost is exponential in the size of the largest factor it creates, which depends on the elimination order and is at least exponential in the treewidth; exact inference is #P-hard in general.
+- Rejection sampling wastes all but a fraction $P(e)$ of samples; likelihood weighting clamps evidence and weights samples instead, but evidence does not steer the variables above it.
+- HMMs: the scaled forward algorithm filters in $O(TK^2)$; forward-backward smooths; Viterbi finds the single most likely path; Baum-Welch (EM) learns parameters up to relabeling, never decreasing the likelihood.
+- Continuous filtering is predict-then-update. In linear-Gaussian models, the Kalman filter is exact and tracks just a mean and covariance; particle filters handle anything else at a sampling cost that grows quickly with dimension.
+
+## Readings
+
+- **Required:** [Berkeley CS188](https://inst.eecs.berkeley.edu/~cs188/), the notes and lecture slides on Bayes nets (representation, independence, inference, sampling) and on HMMs and particle filters (about 3 hours): the standard treatment, with the same examples this lesson builds on.
+- **Required:** Jurafsky and Martin, *Speech and Language Processing* (3rd ed. draft), [Appendix A, "Hidden Markov Models"](https://web.stanford.edu/~jurafsky/slp3/A.pdf) (about 1.5 hours): forward, Viterbi, and forward-backward training, worked out carefully.
+- **Optional:** Roger Labbe, [*Kalman and Bayesian Filters in Python*](https://github.com/rlabbe/Kalman-and-Bayesian-Filters-in-Python): a free interactive book that builds intuition for Bayesian filtering, Kalman filters, and particle filters one notebook at a time.
+- **Optional:** Kevin Murphy, [*Probabilistic Machine Learning: An Introduction*](https://probml.github.io/pml-book/book1.html) (free PDF): the chapters on graphical models, for the modern ML view of everything here.
+
+## Tutor checkpoint
+
+<TutorCheckpoint />
+
+## Problem set
+
+Write your answers in `workspace/problems/02.06.md`.
+[Solutions](/units/02-classical-ai/06-probabilistic-reasoning-solutions/) are on a separate page.
+
+**Problem 1 (inference by hand).**
+In the sprinkler network, compute the table $P(S, R)$ by summing out $C$, then $P(W = 1) = 0.6471$, $P(S = 1 \mid W = 1) \approx 0.430$, and $P(S = 1 \mid W = 1, R = 1) \approx 0.194$.
+
+**Problem 2 (the collider).**
+For the network $A \to C \leftarrow B$, prove from the factorization that $A \perp B$.
+Then give binary tables for which $A$ and $B$ are dependent given $C$.
+
+**Problem 3 (d-separation).**
+Consider the network with edges $A \to C$, $B \to C$, $C \to D$, $C \to E$, $E \to F$, and $B \to F$.
+Decide each statement and give the blocking or active path:
+(a) $A \perp B$;
+(b) $A \perp B \mid D$;
+(c) $A \perp F \mid C$;
+(d) $A \perp F \mid C, B$;
+(e) $D \perp E \mid C$.
+
+**Problem 4 (elimination order).**
+A "star" network has a root $H$ with $n$ binary children $L_1, \ldots, L_n$.
+You want $P(L_1)$ with no evidence.
+(a) What is the largest factor created when you eliminate $H$ first?
+(b) And when you eliminate $L_n, \ldots, L_2$ first and then $H$?
+(c) In the second order, eliminating each leaf creates a trivial factor. What is it, and why?
+
+**Problem 5 (likelihood weighting is consistent).**
+Let $S(x)$ be the probability that likelihood weighting draws the assignment $x$ to the non-evidence variables, and $w(x)$ its weight.
+Show that $S(x) \cdot w(x) = P(x, e)$ for every assignment $x$ of the non-evidence variables.
+Conclude that the weighted estimate converges to $P(q \mid e)$.
+
+**Problem 6 (forward-backward).**
+(a) Derive the backward recursion for $\beta_t(i) = P(o_{t+1:T} \mid X_t = i)$.
+(b) Prove that $P(X_t = i, o_{1:T}) = \alpha_t(i)\,\beta_t(i)$, naming the independence you use.
+(c) Show that with the scaled forward algorithm, $\log P(o_{1:T}) = \sum_t \log c_t$.
+
+**Problem 7 (Viterbi versus smoothing).**
+Build an HMM over states $\{a, b, c\}$ with uninformative observations, over two time steps, in which the sequence of individually most likely states has probability zero.
+What does Viterbi return?
+
+**Problem 8 (steady-state Kalman filter).**
+For the one-dimensional random walk $x_t = x_{t-1} + w_t$, $w_t \sim \mathcal{N}(0, q)$, observed as $z_t = x_t + v_t$, $v_t \sim \mathcal{N}(0, r)$:
+(a) Write the recursion for the predicted variance $p_t$.
+(b) Show that it converges to $p = \tfrac{1}{2}\big(q + \sqrt{q^2 + 4qr}\big)$, and find the steady-state gain.
+(c) Interpret the limits $q \to 0$ and $r \to 0$.
+
+**Problem 9 (particle degeneracy).**
+Explain why the effective sample size of a particle filter without resampling tends to collapse to 1, and why resampling at every step also has a cost.
+When would you resample only when the effective sample size drops below a threshold?
+
+## Lab
+
+<Lab dir="02.06-probreason" compute="Laptop CPU" hours={4} />
+
+You will build variable elimination from factor operations, d-separation, and two samplers, then the scaled forward-backward, Viterbi, and Baum-Welch algorithms on the dishonest casino, and finally a Kalman filter and a particle filter tracking the same moving object.
+
+## Rabbit holes
+
+- **Causal inference.**
+  Pearl's do-calculus distinguishes observing $S = 1$ from setting the sprinkler on, which cuts the arrow from $C$; it answers which effects can be estimated from observational data.
+  Pearl's *The Book of Why* is the popular entry point; *Causality* is the full treatment.
+- **Loopy belief propagation.**
+  Running tree message passing on graphs with cycles has no guarantees, yet it decodes turbo codes and LDPC codes (inside every phone) near the theoretical limit.
+- **Structure learning.**
+  Learning the graph itself from data is NP-hard in general; score-based search and constraint-based methods (the PC algorithm) are the classical approaches.
+- **Sequential Monte Carlo in language models.**
+  Particle-filter style resampling over partial generations has been used to steer language models toward outputs that satisfy constraints.
+
+## External resources
+
+All free:
+
+- [Berkeley CS188](https://inst.eecs.berkeley.edu/~cs188/): lectures, notes, and projects on Bayes nets and HMMs, including a ghost-hunting project that uses exact and particle filtering.
+- [Bert Huang, "Bayesian Networks"](https://www.youtube.com/watch?v=TuGDMj43ehw): a clear lecture on the representation and independence properties of Bayes nets.
+- [Tim Babb, "How a Kalman filter works, in pictures"](https://www.bzarg.com/p/how-a-kalman-filter-works-in-pictures/): the best visual explanation of the predict and update steps.
+- [Roger Labbe, *Kalman and Bayesian Filters in Python*](https://github.com/rlabbe/Kalman-and-Bayesian-Filters-in-Python): runnable notebooks from discrete Bayes filters to unscented Kalman and particle filters.
+- [Kevin Murphy, "A brief introduction to graphical models and Bayesian networks"](https://www.cs.ubc.ca/~murphyk/Bayes/bnintro.html): a compact tutorial covering inference, learning, and dynamic Bayes nets.
+- [Jurafsky and Martin, *Speech and Language Processing*](https://web.stanford.edu/~jurafsky/slp3/): the free draft textbook whose appendix covers HMMs.

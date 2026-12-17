@@ -27,7 +27,7 @@ There are no grades, exams, or deadlines, and none should ever be added.
 ## Current state
 
 - Phase: building content (owner authorized continuous building on 2026-12-17; keep going until told to stop).
-- Published lessons: all of Unit 0 (00.01-00.06), all of Unit 1 (01.01-01.11), and 02.01-02.05. Next: 02.06 (probabilistic reasoning), which finishes Unit 2.
+- Published lessons: all of Units 0 (00.01-00.06), 1 (01.01-01.11), and 2 (02.01-02.06). Next: Unit 3 (classical ML), starting with its index.mdx.
 - Not yet verified end to end: completing GitHub sign-in (needs the owner to click "Authorize" on GitHub once); everything up to that redirect works locally and in production.
 
 ## Infrastructure
