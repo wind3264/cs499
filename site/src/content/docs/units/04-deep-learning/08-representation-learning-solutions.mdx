@@ -1,0 +1,138 @@
+---
+title: 'Solutions: Representation learning'
+description: Worked solutions to the lesson 04.08 problem set.
+sidebar:
+  hidden: true
+---
+
+Solutions to the [lesson 04.08](/units/04-deep-learning/08-representation-learning/) problem set.
+Try each problem seriously before reading its solution; the point is the reasoning, not the answer.
+
+## Problem 1
+
+(a) $(e_i^\top W)_k = \sum_j (e_i)_j W_{jk} = W_{ik}$, since only the $i$-th entry of $e_i$ is nonzero.
+So the product is row $i$ of $W$; a lookup computes it without the multiplication by zeros.
+
+(b) The gradient with respect to $W$ is $e_i\, g^\top$ for each occurrence (with $g$ the gradient with respect to the looked-up vector), which is zero outside row $i$.
+Only the 50 rows of words in the batch get a nonzero gradient, 0.1% of the table.
+Sparse updates touch only those rows, saving memory traffic and time; with dense Adam, the other rows would still be updated by their momentum, which is wasted work and also changes words that were not in the batch.
+
+(c) Two different one-hot vectors have dot product 0, so their cosine similarity is 0, and their distance is $\sqrt{1^2 + 1^2} = \sqrt 2$.
+Every pair of words looks equally unrelated.
+
+## Problem 2
+
+Write $s_o = u_o^\top v_c$ and $s_j = u_{n_j}^\top v_c$, and use $\frac{d}{dx}\log\sigma(x) = 1 - \sigma(x)$ and $\frac{d}{dx}\log\sigma(-x) = -\sigma(x)$.
+Then
+
+$$
+\begin{aligned}
+\frac{\partial \ell}{\partial v_c} &= -(1 - \sigma(s_o))\, u_o + \sum_j \sigma(s_j)\, u_{n_j}, \\
+\frac{\partial \ell}{\partial u_o} &= -(1 - \sigma(s_o))\, v_c, \\
+\frac{\partial \ell}{\partial u_{n_j}} &= \sigma(s_j)\, v_c.
+\end{aligned}
+$$
+
+A gradient step moves $v_c$ toward the real context vector $u_o$ and away from the negatives' vectors, moves $u_o$ toward $v_c$, and moves each $u_{n_j}$ away from $v_c$.
+The coefficients are the model's errors: $1 - \sigma(s_o)$ is the probability it fails to call the real pair real, and $\sigma(s_j)$ is the probability it wrongly calls a negative real.
+Once the real pair has a large score and the negatives small ones, both are near 0, and the updates stop.
+This is the same behavior as the cross-entropy gradient of logistic regression (lesson 03.01).
+
+## Problem 3
+
+Let $a = \#(w, c)$ and $b = k\, \#(w)\, \#(c) / D$, so the loss is $f(x) = -a \log \sigma(x) - b \log \sigma(-x)$.
+Its derivative is
+
+$$
+f'(x) = -a (1 - \sigma(x)) + b\, \sigma(x),
+$$
+
+which is zero when $\sigma(x) / (1 - \sigma(x)) = a / b$.
+Since $\sigma(x) / (1 - \sigma(x)) = e^x$, the minimizer is
+
+$$
+x = \log \frac ab = \log \frac{\#(w, c)\, D}{\#(w)\, \#(c)} - \log k = \operatorname{PMI}(w, c) - \log k.
+$$
+
+The function is convex ($f''(x) = (a + b)\,\sigma(x)(1 - \sigma(x)) > 0$), so this is the global minimum.
+With counts raised to the power 0.75, the probability of drawing $c$ as a negative becomes $\#(c)^{0.75} / \sum_{c'} \#(c')^{0.75}$ instead of $\#(c)/D$, and the same calculation gives a PMI computed with this smoothed context distribution in place of $P(c)$.
+Since rare contexts get a larger smoothed probability, their PMI values are reduced, which counteracts PMI's tendency to overrate rare pairs (problem 5).
+
+## Problem 4
+
+(a) Normalizing $\#^\alpha$:
+
+- power 0: $1^0 = 16^0 = 81^0 = 1$, so each word has probability $1/3$;
+- power 0.75: $1, 8, 27$, so $1/36$, $8/36$, $27/36$, about 0.03, 0.22, 0.75;
+- power 1: $1/98$, $16/98$, $81/98$, about 0.01, 0.16, 0.83.
+
+(b) With power 1, negatives are almost always the most frequent words ("the", "of"), so the model learns mostly to tell real contexts from function words, and rare words are hardly ever pushed away from anything.
+With power 0, negatives are drawn uniformly from the vocabulary, which is dominated by rare words; the model then rarely sees the common words as negatives, and those are the ones that co-occur with everything and most need pushing away.
+The power 0.75 is a compromise found by experiment.
+
+## Problem 5
+
+(a) $\operatorname{PMI}(\text{rome}, \text{italian}) = \log \frac{20 \cdot 10{,}000}{100 \cdot 200} = \log 10 \approx 2.30$: the pair occurs ten times as often as chance predicts, a strong association.
+$\operatorname{PMI}(\text{rome}, \text{the}) = \log \frac{15 \cdot 10{,}000}{100 \cdot 2{,}000} = \log 0.75 \approx -0.29$: slightly less often than chance, so "the" says almost nothing about *rome*, even though the raw count of 15 is close to the 20 of (rome, italian).
+This is why PMI is a better basis for word vectors than raw counts.
+
+(b) $\log \frac{1 \cdot 10{,}000}{2 \cdot 2} = \log 2{,}500 \approx 7.8$, the largest value so far, from a single co-occurrence.
+One more or one fewer occurrence would change it enormously, so it mostly measures noise; PMI systematically overrates pairs of rare words.
+
+(c) Negative PMI means two words co-occur less than chance would predict, and estimating "less than expected" needs many observations: with small counts, a pair that is merely unobserved gets $\log 0 = -\infty$, and slightly unlucky pairs get large negative values.
+These values are unreliable and dominate the matrix, so setting them to 0 (treating "less than chance" as "no association") works better in practice.
+
+## Problem 6
+
+(a) $DE$ has rank at most $k$, so $DEX$ is a matrix of rank at most $k$, where the columns of $X$ are the data points.
+By Eckart-Young, the closest rank-$k$ matrix to $X$ in Frobenius norm is $U_k U_k^\top X$, where $U_k$ holds the top $k$ left singular vectors of $X$, the principal directions.
+This is achieved by $D = U_k$ and $E = U_k^\top$, so the minimum is attained when $DE = U_k U_k^\top$, the projection onto the principal subspace.
+(When the $k$-th and $(k+1)$-th singular values differ, this is the only minimizing product.)
+
+(b) For any invertible $k \times k$ matrix $A$, the pair $D' = U_k A$ and $E' = A^{-1} U_k^\top$ has $D'E' = U_k U_k^\top$, so it is also optimal.
+These are all the minimizers: an optimal $DE$ must equal $U_k U_k^\top$, which forces the columns of $D$ to span the principal subspace, so $D = U_k A$ for some invertible $A$, and then $E = A^{-1} U_k^\top$ on the data's span.
+
+(c) The code is $z = Ex = A^{-1} U_k^\top x$: any invertible linear mixture of the principal components.
+The coordinates of $z$ can be rotated, sheared, or rescaled without changing the loss, so the network has no reason to make them the principal components themselves, ordered by variance and uncorrelated.
+Only the subspace is determined, not the coordinates.
+
+## Problem 7
+
+Since $\mathbb{E}[m_j] = 1 - p$, we have $\mathbb{E}[W \tilde x] = (1 - p) W x$.
+Split the error into the error of the mean and the variance around it (the bias-variance decomposition of lesson 01.10):
+
+$$
+\mathbb{E}\,\lVert x - W\tilde x \rVert^2 = \lVert x - \mathbb{E}[W\tilde x] \rVert^2 + \mathbb{E}\,\lVert W\tilde x - \mathbb{E}[W\tilde x] \rVert^2.
+$$
+
+The fluctuation is $W\tilde x - \mathbb{E}[W\tilde x] = \sum_j W_{:,j}\, (m_j - (1 - p))\, x_j$, a sum of independent terms with mean zero, so its expected squared norm is the sum of their variances: $\sum_j \operatorname{Var}(m_j)\, x_j^2 \lVert W_{:,j} \rVert^2 = p(1 - p) \sum_j x_j^2 \lVert W_{:,j} \rVert^2$.
+This gives the stated identity.
+
+The first term alone would be minimized by $W = I/(1 - p)$, a rescaled identity.
+The second term is a weighted ridge penalty on the columns of $W$, larger for coordinates with large values, and it charges the identity heavily: every column would have norm $1/(1 - p)$.
+It is cheaper to reconstruct each coordinate partly from the others, using the correlations in the data, which is exactly learning its structure.
+Averaged over the data, the penalty weights column $j$ by $\mathbb{E}[x_j^2]$, much like the classic result that training with input noise is equivalent to a form of ridge regularization.
+
+## Problem 8
+
+(a) The loss for view $a$ is $-\log\big(e^{s_{ap}/\tau} / \sum_{b \ne a} e^{s_{ab}/\tau}\big)$, and the positive is one of the terms in the denominator, so the fraction is at most 1 and its negative logarithm is at least 0.
+If all $2N - 1$ similarities are equal, the fraction is $1/(2N - 1)$ and the loss is $\log(2N - 1)$: the model is guessing uniformly among the candidates.
+
+(b) As $\tau \to 0$, the softmax puts all its weight on the largest similarity.
+If the positive is the most similar candidate, the loss tends to 0; if some negative is more similar, the loss is about $(s_{\text{hardest}} - s_{ap})/\tau$, and the gradient involves only the positive and that hardest negative.
+As $\tau \to \infty$, all the scaled similarities tend to 0, the loss tends to $\log(2N - 1)$, and the gradient treats all negatives equally, with a size proportional to $1/\tau$ that vanishes.
+Small temperatures focus learning on hard negatives, which helps uniformity, but too small a value makes training unstable and can push apart negatives that really are similar.
+
+(c) If all embeddings are equal, every similarity is the same, so the loss is $\log(2N - 1)$, its value for random guessing: collapse is as bad as possible.
+An objective that only asks positives to agree, such as minimizing $\lVert z - z^+ \rVert^2$, is zero under collapse, so gradient descent can reach it trivially.
+The negatives in the denominator are what make collapse costly.
+
+## Problem 9
+
+A harmful augmentation for shapes is one that changes the shape's identity: a 45-degree rotation turns a plus into a cross, and a flip of the triangle or the L changes which shape it is relative to the others.
+Views of the same image would then look like different shapes, so the encoder would be trained to ignore the differences between shapes, the very thing a probe needs.
+A safe addition is a small amount of blur, or random erasing of a few pixels away from the shape: neither changes which shape is present.
+
+For recognizing spoken words, safe augmentations include adding background noise, changing the volume, small speed or pitch changes, and simulating room reverberation, since none of them changes the words.
+Harmful ones include reversing the audio in time or cutting out long segments, which destroy or remove the words.
+(For a task like speaker identification, pitch shifts would become harmful, because pitch carries the speaker's identity: what is safe depends on the task.)

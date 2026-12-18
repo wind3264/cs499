@@ -1,0 +1,382 @@
+---
+title: Representation learning
+description: What makes a good representation, word2vec and negative sampling, the connection between word vectors and pointwise mutual information, autoencoders and denoising, and contrastive learning with InfoNCE.
+sidebar:
+  label: 04.08 Representation learning
+lesson:
+  id: '04.08'
+  hours: 5
+  accurateAsOf: '2026-12-17'
+  prereqs:
+    hard: ['04.01']
+    soft: ['01.06', '03.06', '04.06']
+  subskills:
+    - What a representation is, and how a linear probe measures its quality
+    - Skip-gram with negative sampling, its loss, and its gradient
+    - Word vectors as a factorization of pointwise mutual information, and GloVe
+    - Analogies by vector offsets, and their pitfalls
+    - Linear autoencoders as PCA, and why overcomplete autoencoders need a constraint
+    - Denoising autoencoders and their link to masked modeling
+    - Contrastive learning with InfoNCE, temperature, augmentations, and collapse
+---
+
+import TutorCheckpoint from '../../../../components/TutorCheckpoint.astro';
+import Lab from '../../../../components/Lab.astro';
+
+## Why this matters
+
+Every layer of a trained network turns its input into a vector, a **representation**, and the last layers of a classifier only work because the earlier ones made the classes easy to separate.
+Lesson 04.06 showed that these representations are valuable in their own right: features learned on one task transfer to another.
+But the features there were learned from labels, and labels are expensive.
+Text, images, and audio without labels are almost free.
+
+This lesson covers the three classic ways to learn representations without labels, each of which grew into a pillar of modern AI:
+
+- **predict the context**: word2vec learns word vectors by predicting the words around each word. Next-token prediction, the pretraining objective of every large language model (Unit 6), is the same idea at scale;
+- **reconstruct the input**: autoencoders compress and rebuild their input, and denoising autoencoders rebuild it from a corrupted copy. Masked language modeling (BERT), masked image modeling, and diffusion models (Unit 18) are all denoising;
+- **contrast examples**: contrastive learning pulls together two views of the same example and pushes apart different examples. CLIP, which connects images and text, and the text embedding models used for retrieval (Unit 16) are trained this way.
+
+The lab builds a small version of each and measures what it learns.
+
+**Buzzword decoder.**
+
+- **Representation, embedding:** a vector that stands for an input; an **embedding** usually means a learned vector for a discrete item such as a word.
+- **Distributional hypothesis:** words that occur in similar contexts have similar meanings.
+- **word2vec, skip-gram, negative sampling:** a method that learns word vectors by predicting context words, made cheap by contrasting real context words with random ones.
+- **Pointwise mutual information (PMI):** how much more often two words occur together than they would by chance, on a log scale.
+- **Autoencoder:** a network trained to output its own input through a narrow middle layer, the **bottleneck** or **code**. A **denoising** autoencoder reconstructs the clean input from a corrupted one.
+- **Self-supervised learning:** learning from unlabeled data with a training signal made from the data itself.
+- **Contrastive learning, InfoNCE:** learning by telling a matching pair (a **positive**) apart from non-matching ones (**negatives**), with a softmax cross-entropy loss.
+- **Collapse:** the failure where a representation maps every input to (nearly) the same vector.
+
+## 1. What a good representation is
+
+**One-hot vectors know nothing.**
+The simplest representation of a word in a vocabulary of $V$ words is a one-hot vector: all zeros except a 1 at the word's index.
+Every pair of different words is then at the same distance, $\sqrt 2$, and orthogonal, so "paris" is no more similar to "rome" than to "pizza".
+A model that learns something about one word learns nothing about any other.
+
+**Embeddings are learned lookup tables.**
+An embedding layer stores a matrix $W \in \mathbb{R}^{V \times d}$ and maps word $i$ to row $W_i$, which is the same as multiplying the one-hot vector by $W$.
+With $d$ much smaller than $V$, words must share dimensions, and training pushes words that behave alike toward similar vectors, so that what is learned about one transfers to the others.
+The input layer of every language model is such a table.
+
+**Good means useful.**
+There is no single definition of a good representation, but two properties matter almost everywhere:
+
+- similar inputs (in the sense the task cares about) get nearby vectors;
+- the information a task needs can be read off with a simple function, ideally a linear one.
+
+The second property is what a **linear probe** measures (lesson 04.06): freeze the representation, train only a linear classifier on top, and report its accuracy.
+High probe accuracy means the representation has already done the hard, nonlinear work.
+
+## 2. word2vec: predicting the context
+
+**The distributional hypothesis.**
+The linguist J. R. Firth put it as "You shall know a word by the company it keeps" (1957).
+Words that appear in the same contexts (*paris* and *rome* both follow "the capital of ... is") tend to mean similar things, so a representation that captures each word's typical contexts captures much of its meaning.
+
+**Skip-gram.**
+Mikolov et al. (2013) turned this into a training objective.
+Slide over the text; for each **center** word $c$ and each **context** word $o$ within a window of $m$ positions on either side, train the model to predict $o$ from $c$.
+Each word has two vectors: $v_w$ when it is the center and $u_w$ when it is the context.
+The natural model is a softmax over the whole vocabulary,
+
+$$
+p(o \mid c) = \frac{\exp(u_o^\top v_c)}{\sum_{w=1}^{V} \exp(u_w^\top v_c)},
+$$
+
+but the denominator costs $O(V)$ per training pair, and vocabularies have hundreds of thousands of words.
+
+**Negative sampling.**
+Instead, turn prediction into a yes-or-no question: is this a real (center, context) pair, or a fake one?
+For each real pair, draw $k$ random "negative" words $n_1, \dots, n_k$ from a noise distribution, and minimize
+
+$$
+\ell = -\log \sigma(u_o^\top v_c) - \sum_{j=1}^{k} \log \sigma(-u_{n_j}^\top v_c),
+$$
+
+where $\sigma$ is the logistic sigmoid.
+The first term raises the score of the real pair; the others lower the scores of the fake ones.
+Each update now touches only $k + 2$ vectors, with $k$ typically 5 to 20.
+The gradient with respect to $v_c$ is $-(1 - \sigma(u_o^\top v_c))\, u_o + \sum_j \sigma(u_{n_j}^\top v_c)\, u_{n_j}$ (problem 2): the center vector moves toward its real context and away from the random words, each by an amount that shrinks once the model gets that pair right.
+
+The noise distribution is the frequency of each word raised to the power 0.75, renormalized.
+The power boosts rare words relative to common ones: words occurring 1, 16, and 81 times are drawn in the ratio $1 : 8 : 27$ instead of $1 : 16 : 81$.
+Mikolov et al. chose 0.75 because it worked best, and it has stayed the default.
+
+**What the lab finds.**
+The lab generates 20,000 sentences from templates about eight countries, with each country's capital, language, dish, and landmark ("the capital of japan is tokyo", "in italy you can eat pizza", "spanish guides explain the alhambra"), mixed with filler sentences, for a vocabulary of 90 words.
+Training 16-dimensional skip-gram vectors with a window of 5 gives nearest neighbors that respect the categories, although nothing in the training says what a category is:
+
+| Word | Nearest words, by cosine similarity |
+| --- | --- |
+| paris | madrid, moscow, athens, france |
+| croissant | paella, souvlaki, borscht, pretzel |
+| german | spanish, russian, french, japanese |
+
+**Analogies.**
+Mikolov et al. noticed that relations show up as directions: the vector from *france* to *paris* is close to the vector from *japan* to *tokyo*.
+To answer "$a$ is to $b$ as $c$ is to ?", normalize the vectors to unit length, form $b - a + c$, and return the most cosine-similar word other than $a$, $b$, and $c$.
+On the lab's 168 questions of this kind (country to capital, country to language, and capital to language), the skip-gram vectors answer every one correctly.
+The window matters: the templates put related words up to five positions apart, so with a window of 2, many related words never appear as a pair, and accuracy falls to between 28% and 41%, depending on the dimension.
+
+Two cautions about analogies.
+First, the exclusion of $a$, $b$, and $c$ does a lot of work: without it, the answer is very often $b$ or $c$ itself, and benchmark scores drop sharply (Linzen, 2016).
+Second, embeddings reproduce whatever associations the training text contains, including social stereotypes; Bolukbasi et al. (2016) found analogies like "man is to computer programmer as woman is to homemaker" in vectors trained on news articles.
+
+## 3. Counting instead of predicting
+
+**Pointwise mutual information.**
+A more direct way to capture contexts is to count.
+Let $\#(w, c)$ be the number of times context word $c$ appears within the window of word $w$, and $D$ the total number of pairs.
+Pointwise mutual information compares how often the pair occurs with how often it would occur if the words were independent:
+
+$$
+\operatorname{PMI}(w, c) = \log \frac{P(w, c)}{P(w)\, P(c)} = \log \frac{\#(w, c)\, D}{\#(w)\, \#(c)}.
+$$
+
+It is positive for words that attract each other, zero for independent words, and negative for words that avoid each other (lesson 01.06 defines mutual information as its average).
+Negative values come from small counts and are unreliable, and pairs never seen give $-\infty$, so the usual choice is **positive PMI**, $\max(\operatorname{PMI}, 0)$.
+A truncated SVD of the PPMI matrix (lesson 01.01) then gives dense word vectors.
+
+**word2vec is secretly counting.**
+Levy and Goldberg (2014) showed that skip-gram with negative sampling, trained to its optimum with enough dimensions, sets
+
+$$
+u_c^\top v_w = \operatorname{PMI}(w, c) - \log k
+$$
+
+for every pair (problem 3).
+So word2vec implicitly factorizes a shifted PMI matrix, and the predictive and counting approaches are two routes to nearly the same object.
+**GloVe** (Pennington, Socher, and Manning, 2014) makes the connection explicit: it fits $u_c^\top v_w + b_w + \tilde b_c \approx \log \#(w, c)$ by weighted least squares, down-weighting rare pairs.
+
+The lab compares the three matrices, all factorized with a 16-dimensional SVD:
+
+| Matrix | Analogy accuracy |
+| --- | --- |
+| raw counts $\#(w, c)$ | 21% |
+| $\log(1 + \#(w, c))$ | 94% |
+| PPMI | 100% |
+
+Raw counts are dominated by the most frequent words ("the" occurs 10,458 times in 115,228 tokens), so the SVD spends its dimensions on them; the logarithm and the PMI normalization remove that effect.
+The number of dimensions matters too: PPMI vectors with 8 or 12 dimensions get only 24-25% of the analogies right, against 100% with 16.
+The vectors have to encode both which country a word belongs to and what kind of word it is, and too few dimensions cannot hold both.
+
+**Why offsets work.**
+Under the PMI view, the offset $v_{\text{paris}} - v_{\text{france}}$ encodes how the contexts of *paris* differ from those of *france*: log-ratios like $\log P(x \mid \text{paris}) / P(x \mid \text{france})$ for each context word $x$.
+If those ratios are the same for *tokyo* and *japan*, because the difference between a capital and its country is the same for every country, the offsets are equal (Allen and Hospedales, 2019, make this precise).
+In the lab's corpus that is true by construction; in real text it holds only roughly, which is why real analogy accuracy is far from perfect.
+
+**Static and contextual embeddings.**
+word2vec gives each word one vector, so the "bank" of a river and the "bank" that lends money share it.
+Transformers (Unit 5) compute **contextual** representations, a different vector for each occurrence of a word depending on its sentence, and these replaced static vectors for almost everything.
+The idea underneath is the same: learn representations by predicting words from their context.
+
+## 4. Autoencoders
+
+An **autoencoder** is an encoder $f$ that maps an input $x \in \mathbb{R}^d$ to a code $z = f(x) \in \mathbb{R}^k$ and a decoder $g$ that maps it back, trained to minimize the reconstruction error $\lVert x - g(f(x)) \rVert^2$.
+If $k < d$, the code is a compressed description, and the network has to keep what matters most for reconstruction.
+
+**Linear autoencoders are PCA.**
+With linear $f$ and $g$, the reconstruction $g(f(x))$ is $x$ times a matrix of rank at most $k$.
+By the Eckart-Young theorem (lessons 01.01 and 03.06), the best rank-$k$ approximation of the centered data, in squared error, is its projection onto the top $k$ principal directions.
+So the optimal linear autoencoder reconstructs exactly as PCA does, and its decoder's columns span the principal subspace (Baldi and Hornik, 1989).
+They need not be the principal directions themselves: for any invertible $k \times k$ matrix $A$, replacing the decoder $D$ by $DA$ and the encoder $E$ by $A^{-1}E$ gives the same reconstructions (problem 6).
+In the lab, a linear autoencoder trained by gradient descent on data near a 4-dimensional subspace of $\mathbb{R}^{20}$ ends with a decoder whose span is at distance 0.01 from the PCA subspace (on a scale where 0 means the same subspace and 1 means some direction is missed entirely; a random subspace scores 0.97).
+Its encoder converges more slowly (distance 0.24), because directions it should ignore carry little error signal.
+
+A nonlinear autoencoder can represent curved structure that PCA cannot, for example data lying on a curved surface, with the same small code.
+
+**Wide autoencoders learn nothing useful.**
+If the code is as large as the input, or larger, the network can learn the identity and reconstruct perfectly without discovering any structure.
+In the lab, an autoencoder with a 64-unit hidden layer on 20-dimensional inputs reconstructs them almost perfectly (mean squared error 0.0005).
+Some constraint must force it to learn about the data: a bottleneck, a sparsity penalty on the code, or noise.
+
+**Denoising autoencoders.**
+Vincent et al. (2008) corrupt the input and train the network to reconstruct the *clean* version: minimize $\lVert x - g(f(\tilde x)) \rVert^2$, where $\tilde x$ is $x$ with noise added or some entries set to zero.
+The identity no longer works, because it would return the corruption.
+To undo it, the network has to know what clean data looks like, for example how the entries of $x$ depend on each other, so that a missing entry can be filled in from the others.
+In the lab, with 20% of the entries set to zero:
+
+| Reconstruction of masked test inputs | Mean squared error |
+| --- | --- |
+| the masked input itself | 0.386 |
+| a plain autoencoder (64 hidden units) | 0.302 |
+| the same network trained as a denoising autoencoder | 0.039 |
+
+The plain autoencoder learned something close to the identity and passes the damage through; the denoising one learned the low-dimensional structure and repairs it.
+For a linear network, denoising with masking noise is equivalent to an explicit penalty on the weights (problem 7), so noise is a form of regularization, as in lesson 04.04.
+
+**Where denoising went.**
+Masking noise is the idea behind BERT's masked language modeling (Devlin et al., 2018), which hides 15% of the words of a sentence and trains a transformer to predict them, and behind masked autoencoders for images (He et al., 2021), which hide 75% of the image patches.
+With Gaussian noise of a small scale, the optimal denoiser moves a noisy point toward higher-density regions of the data, along the gradient of the log density (Vincent, 2011; Alain and Bengio, 2014); learning that gradient at many noise levels is exactly what diffusion models do (Unit 18).
+
+## 5. Contrastive learning
+
+**The idea.**
+Reconstruction makes a network describe every detail of its input, including details nobody cares about, such as the exact noise in each pixel.
+Contrastive learning asks for less: two **views** of the same example, such as two random crops of a photo, should get similar representations, and views of different examples should get different ones.
+What counts as "the same" is defined by the **augmentations** that produce the views; the representation learns to ignore whatever they change.
+
+**InfoNCE.**
+Van den Oord, Li, and Vinyals (2018) wrote the objective as a classification problem.
+Given an embedding $z$, its positive $z^+$, and $N - 1$ negatives, with similarity $s$ and **temperature** $\tau$,
+
+$$
+\mathcal{L} = -\log \frac{\exp(s(z, z^+)/\tau)}{\exp(s(z, z^+)/\tau) + \sum_{j=1}^{N-1} \exp(s(z, z_j^-)/\tau)}.
+$$
+
+This is the cross-entropy of picking the positive out of the $N$ candidates.
+It is also tied to information theory: $\log N - \mathcal{L}$ is a lower bound on the mutual information between the two views (lesson 01.06).
+
+**SimCLR.**
+Chen et al. (2020) built a simple, strong recipe around this loss:
+
+1. take a batch of $N$ images, and make two random augmentations of each (crops, color changes, blur), giving $2N$ views;
+2. pass each view through an encoder, giving a representation $h$, and then through a small MLP **projection head**, giving $z$;
+3. for each of the $2N$ views, the other view of the same image is the positive, and the other $2N - 2$ views are the negatives; the loss, called **NT-Xent**, is InfoNCE with cosine similarity, averaged over all $2N$ views;
+4. after training, throw away the head and use $h$.
+
+Discarding the head sounds odd, but the loss pushes $z$ to be invariant to the augmentations, throwing away information, and the layer before keeps more of what other tasks might need; Chen et al. found probes on $h$ to be substantially better than on $z$.
+SimCLR also needs large batches, since the other images in the batch are the negatives, and more negatives make the classification problem more informative.
+
+**The temperature** sets how sharply the softmax focuses.
+A small $\tau$ magnifies differences in similarity, so the loss is dominated by the hardest negatives (the ones most similar to the anchor); a large $\tau$ treats all negatives alike (problem 8).
+Values around 0.1 to 0.5 are typical.
+
+**Alignment, uniformity, and collapse.**
+Without negatives, the loss would be minimized by mapping every input to the same vector: all positives would agree perfectly.
+This failure is called **collapse**.
+Wang and Isola (2020) showed that the contrastive loss balances two measurable properties of the normalized embeddings: **alignment**, the mean squared distance between positive pairs (small is good), and **uniformity**, the logarithm of the average of $e^{-2\lVert z_i - z_j \rVert^2}$ over all pairs (more negative means the embeddings spread out over the sphere, which keeps different inputs distinguishable).
+In the lab, a randomly initialized encoder is close to collapsed: alignment 0.001 and uniformity $-0.002$, because a random network maps all inputs to nearly the same direction.
+Training trades a little alignment for a lot of uniformity, reaching 0.40 and $-2.44$ after 100 steps.
+
+**What the lab finds.**
+The lab trains a small CNN with NT-Xent on 3,000 unlabeled images of six shapes at random positions and brightnesses, using shifts, brightness changes, and noise as augmentations.
+A linear probe trained on 600 labeled images then measures what the encoder learned:
+
+| Encoder | Probe accuracy |
+| --- | --- |
+| random initialization | 65.1% |
+| contrastive, 100 steps | 94.9% |
+| contrastive, 200 steps | 99.3% |
+| contrastive, 400 steps | 99.9% |
+| trained with labels on the same 600 images (for comparison) | 99.0% |
+
+The augmentations change position, brightness, and noise but never the shape, so the only way to tell two images' views apart from other images' views is by their shape.
+The encoder learns shape features without ever seeing a label.
+If an augmentation changed the shape too (say, a random rotation that turns a plus into a cross), the representation would be pushed to ignore exactly the feature that matters.
+
+**Beyond SimCLR.**
+Methods such as BYOL (Grill et al., 2020), SimSiam (Chen and He, 2020), and DINO (Caron et al., 2021) avoid collapse without negatives, using an asymmetric architecture and stop-gradients.
+**CLIP** (Radford et al., 2021) applies InfoNCE across modalities: the image and the caption of the same picture are a positive pair, and the other captions in the batch are negatives.
+Trained on 400 million image-caption pairs, it can classify images into categories it was never trained on by comparing the image with captions like "a photo of a dog".
+Text embedding models for search and retrieval-augmented generation (Unit 16) are also trained contrastively, with a question and a passage that answers it as the positive pair.
+
+## Summary
+
+- A representation is good when similar inputs are close and the information a task needs is easy to read off; a linear probe measures the second property.
+- Skip-gram with negative sampling learns word vectors by telling real (word, context) pairs from random ones. At its optimum, it factorizes the PMI matrix shifted by $\log k$, so it is closely related to counting methods: PPMI with SVD, and GloVe.
+- Relations show up as vector offsets, which makes analogies work when the offset structure is consistent, but analogy scores depend on excluding the query words, and embeddings inherit the biases of their training text.
+- A linear autoencoder learns the PCA subspace. Autoencoders as wide as their input learn the identity unless something constrains them; a denoising autoencoder must learn the structure of the data to undo the corruption, the idea behind masked language modeling, masked image modeling, and diffusion.
+- Contrastive learning pulls together augmented views of the same example and pushes apart different examples, with the InfoNCE loss. The augmentations decide what the representation ignores, the negatives prevent collapse, and the temperature sets how hard the loss focuses on difficult negatives. Without any labels, it learned features that a linear classifier could use to recognize the lab's shapes almost perfectly.
+
+## Readings
+
+- **Required:** Jay Alammar, ["The Illustrated Word2vec"](https://jalammar.github.io/illustrated-word2vec/) (about 30 minutes): skip-gram and negative sampling, with clear diagrams.
+- **Required:** Mikolov et al., ["Distributed Representations of Words and Phrases and their Compositionality"](https://arxiv.org/abs/1310.4546) (2013), sections 1-3 (about 30 minutes).
+- **Required:** Chen et al., ["A Simple Framework for Contrastive Learning of Visual Representations"](https://arxiv.org/abs/2002.05709) (2020), sections 1-3 (about 45 minutes).
+- **Required:** Lilian Weng, ["Contrastive Representation Learning"](https://lilianweng.github.io/posts/2021-05-31-contrastive/), the sections on contrastive training objectives and on SimCLR (about 30 minutes).
+- **Optional:** Levy and Goldberg, ["Neural Word Embedding as Implicit Matrix Factorization"](https://proceedings.neurips.cc/paper_files/paper/2014/hash/b78666971ceae55a8e87efb7cbfd9ad4-Abstract.html) (2014).
+- **Optional:** Pennington, Socher, and Manning, ["GloVe: Global Vectors for Word Representation"](https://aclanthology.org/D14-1162/) (2014).
+- **Optional:** Wang and Isola, ["Understanding Contrastive Representation Learning through Alignment and Uniformity on the Hypersphere"](https://arxiv.org/abs/2005.10242) (2020).
+
+## Tutor checkpoint
+
+<TutorCheckpoint />
+
+## Problem set
+
+Write your answers in `workspace/problems/04.08.md`.
+[Solutions](/units/04-deep-learning/08-representation-learning-solutions/) are on a separate page.
+
+**Problem 1 (embedding layers).**
+(a) Show that looking up row $i$ of $W \in \mathbb{R}^{V \times d}$ equals $e_i^\top W$, where $e_i$ is the one-hot vector of word $i$.
+(b) For a batch that contains 50 distinct words out of a vocabulary of 50,000, how many rows of $W$ receive a nonzero gradient? Why do optimizers for embedding tables sometimes use sparse updates?
+(c) Compute the cosine similarity and the Euclidean distance between two different one-hot vectors.
+
+**Problem 2 (the SGNS gradient).**
+Compute the gradients of the negative-sampling loss $\ell$ of section 2 with respect to $v_c$, $u_o$, and each $u_{n_j}$, and describe in words what each update does.
+Why does the update for a pair stop once the model scores it correctly with high confidence?
+
+**Problem 3 (word2vec factorizes PMI).**
+Treat each score $x_{wc} = u_c^\top v_w$ as a free variable.
+Over the whole corpus, with negatives drawn from the unigram distribution $\#(c)/D$, the expected loss for the pair $(w, c)$ is $-\#(w, c) \log \sigma(x) - k\, \#(w) \frac{\#(c)}{D} \log \sigma(-x)$.
+Show that it is minimized at $x = \operatorname{PMI}(w, c) - \log k$.
+What changes when the negatives are drawn from counts raised to the power 0.75?
+
+**Problem 4 (the noise distribution).**
+(a) For words with counts 1, 16, and 81, compute the sampling probabilities with powers 0, 0.75, and 1.
+(b) What goes wrong with power 1, and with power 0?
+
+**Problem 5 (PMI).**
+In a corpus with $D = 10{,}000$ pairs, the word *rome* occurs in 100 pairs, *italian* in 200, *the* in 2,000, and the pairs (rome, italian) 20 times and (rome, the) 15 times.
+(a) Compute both PMIs, and interpret them.
+(b) A rare pair has $\#(w, c) = 1$ with $\#(w) = \#(c) = 2$. Compute its PMI and explain why it is unreliable.
+(c) Why is positive PMI used instead of PMI?
+
+**Problem 6 (linear autoencoders).**
+(a) Using the Eckart-Young theorem, show that the minimum over all $d \times k$ matrices $D$ and $k \times d$ matrices $E$ of $\sum_i \lVert x_i - DEx_i \rVert^2$ (centered data) is attained when $DE$ is the orthogonal projection onto the top-$k$ principal subspace.
+(b) Show that the minimizer is not unique, and describe the whole set of minimizers in terms of an invertible matrix $A$.
+(c) Why does this mean the individual code coordinates of a linear autoencoder have no special meaning, unlike PCA's?
+
+**Problem 7 (denoising as regularization).**
+A linear denoising autoencoder outputs $W \tilde x$, where $\tilde x_j = m_j x_j$ with independent $m_j \sim \text{Bernoulli}(1 - p)$.
+Show that
+
+$$
+\mathbb{E}\,\lVert x - W \tilde x \rVert^2 = \lVert x - (1 - p) W x \rVert^2 + p(1 - p) \sum_j x_j^2\, \lVert W_{:, j} \rVert^2,
+$$
+
+and explain why this stops $W$ from becoming the identity (up to scaling).
+
+**Problem 8 (InfoNCE).**
+(a) Show that the NT-Xent loss for one view is nonnegative, and that it equals $\log(2N - 1)$ when all similarities are equal.
+(b) Describe the loss and its gradient as $\tau \to 0$ and as $\tau \to \infty$.
+(c) Why does collapse (all embeddings equal) give a high InfoNCE loss, while it gives zero loss for an objective that only asks positive pairs to agree?
+
+**Problem 9 (augmentations).**
+For the lab's shape images, name an augmentation that would make contrastive learning useless for recognizing shapes, and one that is not in the lab but would be safe to add.
+For spoken audio, where the goal is to recognize words, suggest two safe augmentations and one harmful one.
+
+## Lab
+
+<Lab dir="04.08-representations" compute="Laptop CPU" hours={3} />
+
+You will train word vectors by skip-gram with negative sampling and by factorizing a PPMI matrix, and test them on nearest neighbors and analogies.
+You will show that a linear autoencoder finds the PCA subspace and that a denoising autoencoder learns to fill in missing values where a plain one does not.
+Finally, you will write the NT-Xent loss and augmentations, train an encoder on shape images without labels, and measure what it learned with a linear probe and with alignment and uniformity.
+
+## Rabbit holes
+
+- **Subword embeddings.**
+  fastText (Bojanowski et al., 2017) represents a word as the sum of vectors for its character n-grams, so it can embed words it has never seen; the tokenizers of Unit 6 solve the same problem differently.
+- **Embedding geometry.**
+  Contextual embeddings of language models are anisotropic: they occupy a narrow cone rather than spreading over the sphere (Ethayarajh, 2019), which hurts similarity search unless corrected.
+- **Masked autoencoders for images.**
+  He et al. (2021) hide 75% of the patches of an image and reconstruct them with a vision transformer; the high masking ratio forces the network to learn about objects rather than interpolate textures.
+- **Joint-embedding predictive architectures.**
+  I-JEPA (Assran et al., 2023) predicts the *representations* of hidden image regions rather than their pixels, combining ideas from denoising and from contrastive learning.
+- **Hard negatives.**
+  For retrieval, the most useful negatives are passages that look relevant but are not; mining them well is much of the craft of training embedding models.
+
+## External resources
+
+All free:
+
+- [Stanford CS224n lecture videos (2021)](https://www.youtube.com/playlist?list=PLoROMvodv4rOSH4v6133s9LFPRHjEmbmJ): lectures 1 and 2 derive word2vec and GloVe carefully.
+- [Chris McCormick, "Word2Vec Tutorial - The Skip-Gram Model"](https://mccormickml.com/2016/04/19/word2vec-tutorial-the-skip-gram-model/): a gentle walk through the model, and a second part on negative sampling.
+- [TensorFlow Embedding Projector](https://projector.tensorflow.org/): explore real word2vec vectors in 3-D, with nearest neighbors and PCA or t-SNE projections.
+- [Lilian Weng, "From Autoencoder to Beta-VAE"](https://lilianweng.github.io/posts/2018-08-12-vae/): autoencoders, denoising and sparse autoencoders, and the variational autoencoder that Unit 18 builds on.
+- [Meta AI, "Self-supervised learning: the dark matter of intelligence"](https://ai.meta.com/blog/self-supervised-learning-the-dark-matter-of-intelligence/): an overview of the self-supervised methods of this lesson and their successors, by Yann LeCun and Ishan Misra.
