@@ -26,8 +26,8 @@ There are no grades, exams, or deadlines, and none should ever be added.
 
 ## Current state
 
-- Phase: building content, currently paused after 04.05 while the owner reviews the navigation and dashboard UI; do not write more lessons until the owner gives the go-ahead.
-- Published lessons: all of Units 0 (00.01-00.06), 1 (01.01-01.11), 2 (02.01-02.06), and 3 (03.01-03.07), plus 04.01-04.05. Next: 04.06 (convolutional networks, with synthetic images; Unit 4 labs from 04.02 on use PyTorch on CPU with generated data).
+- Phase: building content (owner said on 2026-12-17 to keep building indefinitely until told to stop).
+- Published lessons: all of Units 0 (00.01-00.06), 1 (01.01-01.11), 2 (02.01-02.06), and 3 (03.01-03.07), plus 04.01-04.06. Next: 04.07 (recurrent networks and the origin of attention; Unit 4 labs from 04.02 on use PyTorch on CPU with generated data).
 
 ## Infrastructure
 

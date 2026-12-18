@@ -1,0 +1,460 @@
+---
+title: Convolutional networks
+description: Convolution as a sparse linear map with shared weights, translation equivariance and what breaks it, output sizes and receptive fields, the architectures from LeNet to ConvNeXt, how convolutions and their gradients are computed with im2col, transfer learning, and an overview of detection and segmentation.
+sidebar:
+  label: 04.06 Convolutional networks
+lesson:
+  id: '04.06'
+  hours: 5
+  accurateAsOf: '2026-12-17'
+  prereqs:
+    hard: ['04.03']
+    soft: ['01.02', '04.05']
+  subskills:
+    - Convolution as a sparse linear map with shared weights, and counting its parameters and multiply-adds
+    - Translation equivariance, how pooling gives invariance, and how strides break it
+    - Output sizes with padding, stride, and dilation, and computing receptive fields
+    - Pooling, 1x1, grouped, and depthwise-separable convolutions
+    - The architectures from LeNet to ConvNeXt and the idea each one added
+    - Computing a convolution and its gradients as matrix products with im2col and col2im
+    - Transfer learning with linear probes and fine-tuning, and when each one wins
+    - What detection and segmentation networks add to a classifier
+---
+
+import TutorCheckpoint from '../../../../components/TutorCheckpoint.astro';
+import Lab from '../../../../components/Lab.astro';
+
+## Why this matters
+
+An image is a grid of numbers, and an MLP can take that grid as one long vector.
+It works badly.
+In this lesson's lab, an MLP with 171,000 parameters trained on 4,000 images of shapes reaches 36% accuracy on new images, while a convolutional network with 20,000 parameters reaches 95%.
+Trained on shapes that appear only in the left half of the picture, the MLP scores 12% (chance is 10%) on shapes in the right half; the convolutional network scores 91%.
+
+The difference is not size or training time but structure.
+A convolutional layer looks at small neighborhoods and applies the same weights at every position, which builds in two facts about images: nearby pixels are related, and an object means the same thing wherever it appears.
+Building assumptions like these into an architecture, instead of hoping the network learns them, is called an **inductive bias**, and convolution is the cleanest example in deep learning.
+
+Convolutional networks (CNNs) were the engine of the deep learning revolution: the 2012 ImageNet result that started it was a CNN, and so were the residual networks of 2015 that made very deep networks trainable (lesson 04.03).
+Transformers have since taken over much of vision, but convolutions remain everywhere: in the U-Nets of diffusion models (Unit 18), in audio models, in phones and cameras, in the first layer of a vision transformer, and as short convolutions inside state-space models.
+The engineering in this lesson also carries over directly to Unit 7, where you will write GPU kernels for exactly this kind of computation.
+
+**Buzzword decoder.**
+
+- **Convolutional layer:** a layer that slides a small grid of weights (a **kernel** or **filter**) over its input, computing a weighted sum at each position.
+- **Channels:** the separate grids stacked at each layer, such as the red, green, and blue values of an image or the outputs of different filters. A layer's output is a stack of **feature maps**, one per filter.
+- **Stride, padding, dilation:** how far the kernel moves between positions, how many zeros are added around the border, and how far apart the kernel's taps are.
+- **Pooling:** summarizing each small region by its maximum or average, usually to shrink the feature maps.
+- **Receptive field:** the region of the input image that can affect one unit of a layer.
+- **Equivariance and invariance:** shifting the input shifts the output (equivariance), or does not change it at all (invariance).
+- **Depthwise-separable convolution:** a cheap factorization of a convolution into a per-channel spatial filter and a 1x1 channel-mixing layer.
+- **im2col:** rearranging image patches into the columns of a matrix so that a convolution becomes one matrix multiplication.
+- **Transfer learning, linear probe, fine-tuning:** reusing a network trained on one task for another, by training only a new last layer (a probe) or by continuing to train all of it (fine-tuning).
+
+## 1. Convolution as a structured linear map
+
+**Start from an MLP.**
+A dense layer from a $224 \times 224$ color image ($224 \cdot 224 \cdot 3 = 150{,}528$ numbers) to just 1,000 hidden units has 150 million weights.
+Each hidden unit has its own weight for every pixel, so a unit that learns to detect a vertical edge in the top-left corner knows nothing about vertical edges anywhere else; the network has to learn the same detector separately at every position, from separate examples.
+
+**Two assumptions fix this.**
+*Locality*: to decide what is at a position, a layer only needs to look at a small neighborhood, say $3 \times 3$ pixels; larger structures are built by later layers from the outputs of earlier ones.
+*Weight sharing*: the same detector is useful everywhere, so every position uses the same weights.
+A layer with both properties is a convolution.
+
+**The definition.**
+For a single-channel image $x$ and a $k \times k$ kernel $w$, the output at position $(i, j)$ is
+
+$$
+y[i, j] = b + \sum_{u=0}^{k-1}\sum_{v=0}^{k-1} w[u, v]\, x[i + u, j + v].
+$$
+
+Strictly, this is a cross-correlation: a mathematical convolution flips the kernel, using $x[i - u, j - v]$.
+Every deep learning library computes the unflipped version and calls it convolution; since the kernel is learned, the flip makes no difference, and this course follows the libraries.
+
+With channels, the input $x$ has shape $C_{\text{in}} \times H \times W$, and each of the $C_{\text{out}}$ output channels has its own kernel of shape $C_{\text{in}} \times k \times k$ that sums over all input channels:
+
+$$
+y[o, i, j] = b[o] + \sum_{c=1}^{C_{\text{in}}}\sum_{u, v} w[o, c, u, v]\, x[c, i + u, j + v].
+$$
+
+The layer has $C_{\text{out}} C_{\text{in}} k^2 + C_{\text{out}}$ parameters, and the count does not depend on the image size.
+A $3 \times 3$ layer from 64 to 64 channels has 36,928 parameters whether the image is $8 \times 8$ or $1000 \times 1000$.
+
+**It is a linear map, so it is a matrix.**
+Flatten $x$ and $y$ into vectors.
+Each output is a weighted sum of inputs, so $y = Ax + b$ for some matrix $A$, and the lab builds $A$ explicitly.
+For one channel, the row of $A$ for output $(i, j)$ holds the nine kernel weights in the columns of the nine pixels of the patch at $(i, j)$, and zeros everywhere else.
+So $A$ is:
+
+- **sparse**: each row has only $C_{\text{in}} k^2$ nonzero entries. For a $3 \times 3$ kernel on a $224 \times 224$ image, 9 entries out of 50,176 per channel, or 0.02%;
+- **shared**: every row contains the same numbers, shifted. (Matrices with constant diagonals are called Toeplitz; a 2-D convolution gives a "doubly block Toeplitz" matrix.)
+
+A convolutional layer is therefore a dense layer with most weights forced to zero and the rest tied together.
+That is fewer parameters to learn, but more importantly it is a constraint that matches images, and a constraint that is true is free information.
+
+## 2. Equivariance, invariance, and what breaks them
+
+**Translation equivariance.**
+Let $T_a$ shift a signal by $a$ positions: $(T_a x)[i] = x[i - a]$.
+For a 1-D convolution $(w \star x)[i] = \sum_u w[u]\, x[i + u]$, on a signal that extends infinitely or wraps around,
+
+$$
+(w \star T_a x)[i] = \sum_u w[u]\, x[i + u - a] = (w \star x)[i - a] = (T_a (w \star x))[i].
+$$
+
+Convolving a shifted image gives the shifted output: $w \star T_a x = T_a(w \star x)$.
+The same holds in 2-D, for any number of channels, and for elementwise nonlinearities such as ReLU, so a whole stack of stride-1 convolutions and activations is equivariant.
+The converse is also true: every linear map on wrap-around signals that commutes with all shifts is a convolution (problem 1), so convolution is not one choice among many but *the* translation-equivariant linear layer.
+
+**Invariance from pooling.**
+For classification, the label should not change at all when the object moves: we want invariance.
+Averaging each feature map over all positions, called **global average pooling**, turns equivariance into invariance, because a sum over all positions does not change when the terms are permuted by a shift.
+The lab checks this: a stride-1 convolution with wrap-around padding followed by global average pooling gives exactly the same output for every shifted input.
+
+**Strides break it.**
+Real networks shrink their feature maps with strides or pooling, and subsampling is not shift equivariant.
+Let $S$ keep every second entry: $(Sy)[i] = y[2i]$.
+Then $(S T_1 y)[i] = y[2i - 1]$: shifting the input by one pixel makes the subsampled output read the odd positions instead of the even ones, which is a different signal, not a shifted copy.
+Shifting by two pixels is fine: $(S T_2 y)[i] = y[2i - 2] = (T_1 S y)[i]$.
+In the lab, a stride-2 convolution followed by global average pooling changes its output by 14% for a one-pixel shift and by exactly 0 for a two-pixel shift.
+A network with total stride 32, like most ImageNet models, is only guaranteed to be invariant to shifts by multiples of 32 pixels.
+Zero padding also breaks equivariance near the border, since a shifted image meets the zeros at different places (the lab measures a 1-2% change).
+
+So CNNs are approximately, not exactly, shift invariant, and Azulay and Weiss (2019) showed that the prediction of an ImageNet classifier can change when the image moves by a single pixel.
+Approximate is still a lot.
+In the lab, the small ResNet trained only on shapes in the left half of the image keeps most of its accuracy on the right half (97% on the left, 91% on the right), while the MLP falls to chance.
+The MLP learned separate weights for each position, and the right half's weights were never trained.
+
+## 3. Shapes, strides, and cheaper convolutions
+
+**Output size.**
+Along one dimension, a kernel of size $k$ with dilation $d$ (taps $d$ apart) spans $d(k - 1) + 1$ input positions.
+With $p$ zeros of padding on each side, the padded length is $n + 2p$, and the kernel can start at positions $0, s, 2s, \dots$ as long as it fits, so the output length is
+
+$$
+n_{\text{out}} = \left\lfloor \frac{n + 2p - d(k - 1) - 1}{s} \right\rfloor + 1.
+$$
+
+For example, a $3 \times 3$ convolution with $p = 1$ and $s = 1$ keeps the size ("same" padding), and with $s = 2$ it halves it, rounding up: a 20-pixel input gives $\lfloor 19/2 \rfloor + 1 = 10$ outputs.
+
+**Pooling.**
+A $2 \times 2$ max pool with stride 2 keeps the largest value of each $2 \times 2$ block, halving the height and width.
+It has no parameters and makes the output insensitive to exactly where in the block a feature fired.
+Modern networks often downsample with strided convolutions instead, and almost all of them end with global average pooling and one linear layer, which replaced the huge fully connected layers of early CNNs and lets the network accept any input size.
+
+**Counting compute.**
+Each output value of a convolution costs $C_{\text{in}} k^2$ multiply-adds (MACs), so one layer costs
+
+$$
+\text{MACs} = C_{\text{out}}\, H_{\text{out}}\, W_{\text{out}}\, C_{\text{in}}\, k^2,
+$$
+
+and the number of floating-point operations is twice that.
+A $3 \times 3$ layer from 128 to 128 channels on a $56 \times 56$ map costs $128 \cdot 56 \cdot 56 \cdot 128 \cdot 9 \approx 462$ million MACs, for only 147,000 parameters.
+Convolutional networks are compute-heavy and parameter-light, the reverse of the dense layers of language models, which is why they behave so differently on hardware (Unit 7).
+
+**1x1 convolutions.**
+A $1 \times 1$ convolution applies the same $C_{\text{out}} \times C_{\text{in}}$ matrix to the channel vector at every pixel: a dense layer across channels, applied pixel by pixel.
+It changes the number of channels cheaply, and it is how networks mix information between channels without mixing positions.
+
+**Grouped and depthwise convolutions.**
+A grouped convolution with $g$ groups splits the channels into $g$ groups and convolves each group separately, dividing the parameters and MACs by $g$.
+At the extreme $g = C_{\text{in}} = C_{\text{out}}$, each channel gets its own $k \times k$ filter and channels never mix: a **depthwise** convolution.
+
+**Depthwise-separable convolutions.**
+A depthwise $k \times k$ convolution followed by a $1 \times 1$ convolution splits the two jobs of a convolution, filtering in space and mixing channels, into two cheap layers.
+Per output position, a full convolution costs $C_{\text{in}} C_{\text{out}} k^2$ MACs and the separable version costs $C_{\text{in}} k^2 + C_{\text{in}} C_{\text{out}}$, a ratio of
+
+$$
+\frac{C_{\text{in}} k^2 + C_{\text{in}} C_{\text{out}}}{C_{\text{in}} C_{\text{out}} k^2} = \frac1{C_{\text{out}}} + \frac1{k^2}.
+$$
+
+For $k = 3$ and $C_{\text{out}} = 256$ that is 0.115, almost 9 times cheaper.
+It is less expressive, since the spatial filter of each channel is fixed before mixing, but in practice the savings can be spent on more channels or layers, and this factorization is the basis of MobileNet, EfficientNet, and ConvNeXt.
+
+## 4. Receptive fields
+
+A unit in the first $3 \times 3$ layer sees a $3 \times 3$ patch of the image.
+A unit in the second layer sees a $3 \times 3$ patch of the first layer's units, each of which sees $3 \times 3$ pixels; together they cover $5 \times 5$ pixels.
+This region is the unit's **receptive field**, and it is the largest structure the unit can possibly respond to.
+
+**The formula.**
+Define the **jump** $j_\ell$ of layer $\ell$ as the distance in input pixels between neighboring units of that layer: $j_0 = 1$ for the image, and each stride multiplies it, $j_\ell = j_{\ell - 1} s_\ell$.
+A unit of layer $\ell$ looks at $k_\ell$ units of layer $\ell - 1$ spaced $d_\ell$ apart.
+The first and last of them are $(k_\ell - 1) d_\ell$ units apart, which is $(k_\ell - 1) d_\ell j_{\ell - 1}$ pixels, and each of them sees $r_{\ell - 1}$ pixels, so
+
+$$
+r_\ell = r_{\ell - 1} + (k_\ell - 1)\, d_\ell\, j_{\ell - 1}, \qquad r_0 = 1.
+$$
+
+Without strides or dilation, $L$ layers of $3 \times 3$ convolutions have receptive field $2L + 1$, growing only linearly with depth.
+Strides make every later layer count for more: after a stride-2 layer, each additional $3 \times 3$ convolution adds 4 pixels instead of 2.
+Dilations do the same without shrinking the feature map: kernels with dilations $1, 2, 4, \dots, 2^{L-1}$ reach a receptive field of $2^{L+1} - 1$, exponential in depth, which is how WaveNet covers long stretches of audio.
+The lab checks the formula against autograd, by backpropagating from one output unit and finding the pixels with nonzero gradient.
+
+**The effective receptive field is smaller.**
+The formula gives the region that *can* affect a unit, but the influence is far from uniform: central pixels reach the unit through many more paths than pixels at the edge.
+Luo et al. (2016) showed that the influence looks roughly Gaussian and occupies a fraction of the theoretical field.
+In the lab's trained network, a unit of the last block has a theoretical receptive field of 25 pixels, larger than the 20-pixel image, but its gradient with respect to rows 8 pixels from its center is about a fifth of the gradient at the center.
+
+## 5. Architectures, from LeNet to ConvNeXt
+
+The history of CNNs is a sequence of ideas, most of which are still in use.
+The numbers below are ImageNet results for the versions in PyTorch's torchvision library: top-1 accuracy is the fraction of 50,000 validation images, in 1,000 classes, whose most likely predicted class is correct, and compute is in billions of multiply-adds for one $224 \times 224$ image.
+
+| Model | Year | Parameters | Compute (GMACs) | Top-1 accuracy |
+| --- | --- | --- | --- | --- |
+| AlexNet | 2012 | 61.1M | 0.71 | 56.5% |
+| VGG-16 | 2014 | 138.4M | 15.5 | 71.6% |
+| GoogLeNet (Inception v1) | 2014 | 6.6M | 1.5 | 69.8% |
+| ResNet-50 | 2015 | 25.6M | 4.1 | 76.1% |
+| DenseNet-121 | 2017 | 8.0M | 2.8 | 74.4% |
+| MobileNetV2 | 2018 | 3.5M | 0.30 | 71.9% |
+| EfficientNet-B0 | 2019 | 5.3M | 0.39 | 77.7% |
+| ConvNeXt-T | 2022 | 28.6M | 4.5 | 82.5% |
+
+For comparison, the vision transformer ViT-B/16 (2020, Unit 5) has 86.6M parameters, costs 17.6 GMACs, and reaches 81.1%.
+
+**LeNet-5 (LeCun et al., 1998)** read handwritten digits with about 60,000 parameters: two convolution and subsampling stages followed by fully connected layers.
+The template has hardly changed: convolutions extract local features, downsampling trades resolution for more channels, and a classifier sits at the end.
+
+**AlexNet (Krizhevsky, Sutskever, and Hinton, 2012)** won the 2012 ImageNet competition with a top-5 error of 15.3%, against 26.2% for the runner-up.
+It was LeNet scaled up, with ReLU activations instead of saturating ones (lesson 04.02), dropout and data augmentation (lesson 04.04), and training on two GPUs.
+The ideas were mostly not new; the scale, the data, and the GPUs were.
+
+**VGG (Simonyan and Zisserman, 2014)** used nothing but $3 \times 3$ convolutions, stacked deep.
+Two $3 \times 3$ layers have the receptive field of one $5 \times 5$ layer with $18C^2$ weights instead of $25C^2$, and an extra nonlinearity in between; three of them match a $7 \times 7$ layer with $27C^2$ instead of $49C^2$.
+VGG's 138 million parameters were mostly in its final dense layers, a waste that later designs removed with global average pooling.
+
+**GoogLeNet, or Inception (Szegedy et al., 2014),** ran $1 \times 1$, $3 \times 3$, and $5 \times 5$ convolutions in parallel branches and concatenated their outputs, using $1 \times 1$ convolutions first to cut the channels and make the larger kernels affordable.
+It matched VGG with 20 times fewer parameters.
+
+**ResNet (He et al., 2015)** added residual connections, $y = x + F(x)$ (lesson 04.03), and trained networks with 152 layers.
+Its deeper versions use a **bottleneck block**: a $1 \times 1$ convolution reduces 256 channels to 64, a $3 \times 3$ convolution works at 64 channels, and another $1 \times 1$ convolution expands back to 256.
+That costs $256 \cdot 64 + 9 \cdot 64^2 + 64 \cdot 256 = 69{,}632$ weights, against $2 \cdot 9 \cdot 256^2 = 1{,}179{,}648$ for two $3 \times 3$ layers at 256 channels.
+ResNet's design (a stem, then stages of residual blocks, each stage halving the resolution and doubling the channels, then global pooling) became the default.
+The same ResNet-50 trained with a modern recipe (longer training, stronger augmentation, label smoothing, and other techniques from lessons 04.04 and 04.05) reaches 80.9% instead of 76.1%, a reminder that how a network is trained can matter as much as its architecture.
+
+**DenseNet (Huang et al., 2017)** concatenated the outputs of all earlier layers in a block instead of adding them, so that each layer can reuse every earlier feature; it reaches ResNet-level accuracy with fewer parameters, but at a high cost in memory.
+
+**MobileNet and EfficientNet** optimized for compute.
+MobileNet (2017) was built from depthwise-separable convolutions, and MobileNetV2 (2018) introduced the **inverted residual**: expand the channels with a $1 \times 1$ convolution, apply a cheap depthwise convolution in the wide space, and project back down.
+EfficientNet (Tan and Le, 2019) searched for a good small network and then scaled it up with **compound scaling**: depth by $\alpha^\phi$, width by $\beta^\phi$, and image resolution by $\gamma^\phi$ together, with $\alpha \beta^2 \gamma^2 \approx 2$ so each step of $\phi$ roughly doubles the compute.
+They found that scaling all three together works better than scaling any one of them.
+
+**ConvNeXt (Liu et al., 2022)** asked whether CNNs had fallen behind vision transformers because of convolution itself or because of everything else.
+Starting from ResNet-50, the authors applied one design choice at a time from transformers: the training recipe, a "patchify" stem (a $4 \times 4$ convolution with stride 4), depthwise $7 \times 7$ convolutions, inverted bottlenecks, GELU instead of ReLU, fewer activation and normalization layers, and LayerNorm instead of BatchNorm.
+The result matched transformers of the same size and compute.
+The lesson is that much of what looked like a difference between architectures was a difference in training recipes and design details.
+
+## 6. How convolutions are computed
+
+**Direct loops.**
+The definition is six nested loops (output channel, output row, output column, input channel, kernel row, kernel column).
+Written in Python with only the innermost sums vectorized, the lab's version runs at 1.4 GFLOP/s on a laptop CPU, which is roughly a hundred times slower than the hardware allows.
+
+**im2col.**
+The standard trick is to rearrange the input so that a convolution becomes one large matrix multiplication, which every library makes very fast (Unit 7 explains why).
+Copy each $C_{\text{in}} \times k \times k$ patch of the input into a column of a matrix $X_{\text{col}}$ with $C_{\text{in}} k^2$ rows and one column per output position.
+Reshape the weights into a matrix $W$ of shape $C_{\text{out}} \times C_{\text{in}} k^2$.
+Then
+
+$$
+Y = W X_{\text{col}}
+$$
+
+is the output, with one row per output channel and one column per position.
+The price is memory: every input pixel is copied into up to $k^2$ columns, so for a $3 \times 3$ kernel $X_{\text{col}}$ is 9 times the size of the input.
+On a batch of 32 images with 16 channels at $32 \times 32$ and a $3 \times 3$ convolution to 32 channels, the lab's loops take 213 ms, its im2col version 4.1 ms (75 GFLOP/s), and PyTorch's `F.conv2d` 2.3 ms (130 GFLOP/s).
+
+**Other algorithms.**
+Production libraries such as cuDNN choose among several algorithms per layer.
+**Implicit GEMM** does the im2col rearrangement on the fly inside a matrix multiplication kernel, without storing the big matrix.
+**Winograd's algorithm** (Lavin and Gray, 2016) computes a $2 \times 2$ block of outputs of a $3 \times 3$ convolution with 16 multiplications instead of 36, trading multiplications for additions.
+The **FFT** turns convolution into pointwise multiplication, which pays off only for large kernels.
+Memory layout matters too: storing the channels of each pixel together ("channels last", $N \times H \times W \times C$) makes the patch rows contiguous, and is the preferred layout on modern GPUs.
+
+**The backward pass is also a convolution.**
+In the im2col form, $Y = W X_{\text{col}}$ is a matrix product, so its gradients are the usual ones (lesson 01.02):
+
+$$
+\frac{\partial L}{\partial W} = \frac{\partial L}{\partial Y} X_{\text{col}}^\top, \qquad \frac{\partial L}{\partial X_{\text{col}}} = W^\top \frac{\partial L}{\partial Y}.
+$$
+
+The first is the weight gradient, summed over the batch.
+The second gives the gradient for every copy of every pixel; since each pixel was copied into several columns, its gradient is the sum over its copies.
+That summing operation, **col2im**, is the adjoint (transpose) of im2col.
+Working it through for a stride-1 layer, the input gradient turns out to be a convolution of the output gradient with the flipped kernel, padded so that the result has the input's size (problem 7).
+For a strided layer it is a **transposed convolution**: insert $s - 1$ zeros between the output gradient's entries, then convolve.
+Transposed convolutions are also used on purpose, as learned upsampling layers, in segmentation networks and generators.
+
+## 7. Transfer learning
+
+**Features are reusable.**
+Zeiler and Fergus (2014) visualized what the units of a trained CNN respond to: the first layer detects edges and color blobs, the next ones textures and simple patterns, and later layers object parts and whole objects.
+The early features are useful for almost any image task, and even the later ones transfer between related tasks.
+Yosinski et al. (2014) measured this by transferring layers between networks trained on different halves of ImageNet: the first layers transfer almost perfectly, and transferability falls off in the last layers, which specialize to the original task.
+
+**Three options.**
+With a network pretrained on a large dataset and a small labeled dataset for the new task, you can:
+
+1. **train from scratch**, ignoring the pretrained network;
+2. **linear probe**: freeze the pretrained network, compute its penultimate features for every example once, and train only a new linear classifier on them;
+3. **fine-tune**: replace the last layer and continue training the whole network on the new data, usually with a smaller learning rate than in pretraining, and often with an even smaller one for the pretrained layers than for the new head (**discriminative learning rates**).
+
+The lab pretrains a small ResNet on five shapes (two bars, a plus, a cross, and a square) and transfers it to five new ones (disk, ring, triangle, L, T), averaging over three seeds:
+
+| Examples per class | From scratch | Linear probe | Fine-tuning |
+| --- | --- | --- | --- |
+| 5 | 29% | 66% | 71% |
+| 20 | 46% | 73% | 84% |
+| 100 | 85% | 77% | 97% |
+
+With 5 examples per class, training from scratch is not far above guessing (20%), while the pretrained features already separate the new shapes well enough for a linear classifier.
+With 100 examples, scratch training overtakes the linear probe, because the frozen features were learned for other shapes and a linear classifier cannot fix what they miss.
+Fine-tuning wins at every size: it starts from good features and adapts them.
+One practical result here does not match the folklore: giving the pretrained layers a learning rate 10 times smaller than the head was not consistently better on this task (with 20 examples per class it was worse, 84% against 91%), because the new shapes need the features to change.
+The more the new task differs from the old one, the more the backbone has to move.
+
+**Practical points.**
+
+- Use the input preprocessing the network was pretrained with (image size, normalization), or its features will not mean what they meant in pretraining.
+- With small fine-tuning batches, batch normalization's statistics become noisy (lesson 04.03); a common choice is to freeze them by keeping the BN layers in evaluation mode.
+- A linear probe is also a measuring instrument: the accuracy of a probe on a network's features is the standard way to evaluate how good a self-supervised representation is (lesson 04.08).
+- The pattern of this section, pretrain on a lot of general data and adapt to a specific task, is exactly the pretraining and post-training split of language models (Units 6 and 14).
+
+## 8. Beyond classification
+
+Classification gives one label per image.
+Other vision tasks need more, and their standard networks are a CNN backbone with task-specific heads.
+
+**Object detection** outputs a box and a label for every object.
+Two-stage detectors such as **Faster R-CNN** (Ren et al., 2015) first propose candidate boxes with a small network that scores a fixed set of reference boxes ("anchors") at every position of the feature map, then classify and refine each candidate.
+One-stage detectors such as **YOLO** (Redmon et al., 2016) predict boxes and classes for every cell of a grid in a single pass, trading some accuracy for speed.
+Both produce many overlapping boxes per object, and **non-maximum suppression** keeps only the highest-scoring box among those that overlap a lot, measured by **intersection over union** (the area of the overlap divided by the area of the union).
+
+**Semantic segmentation** labels every pixel, which needs outputs at full resolution.
+**U-Net** (Ronneberger et al., 2015) downsamples with an encoder, upsamples with a decoder (using transposed convolutions or upsampling followed by convolution), and adds **skip connections** that concatenate each encoder resolution's features to the decoder at the same resolution, so fine detail lost in downsampling can be recovered.
+U-Nets are also the denoising networks of many diffusion models (Unit 18).
+**Instance segmentation** separates individual objects of the same class; **Mask R-CNN** (He et al., 2017) adds a small mask-predicting head to Faster R-CNN.
+
+## Summary
+
+- A convolution is a linear layer whose matrix is sparse (each output sees a $k \times k$ neighborhood) and shared (every position uses the same weights). It has $C_{\text{out}} C_{\text{in}} k^2$ weights, independent of image size, and costs $C_{\text{out}} H_{\text{out}} W_{\text{out}} C_{\text{in}} k^2$ multiply-adds.
+- Convolution is exactly the translation-equivariant linear map; global pooling turns equivariance into invariance. Strides and zero padding break both, so real CNNs are only approximately shift invariant, but that is enough to generalize across positions where an MLP cannot.
+- The output size is $\lfloor (n + 2p - d(k-1) - 1)/s \rfloor + 1$, and the receptive field grows by $(k - 1) d$ times the product of the earlier strides per layer. The effective receptive field is much smaller than the theoretical one.
+- $1 \times 1$ convolutions mix channels; depthwise-separable convolutions split spatial filtering from channel mixing for roughly $k^2$ times less compute.
+- The main architectural ideas: small stacked kernels (VGG), parallel branches and $1 \times 1$ bottlenecks (Inception), residual connections (ResNet), depthwise convolutions and compound scaling (MobileNet, EfficientNet), and transformer-style design details (ConvNeXt). Training recipes matter as much as architecture.
+- Convolutions are computed as matrix multiplications via im2col (or implicit GEMM, Winograd, or FFT). The input gradient uses col2im, the adjoint of im2col, and is a transposed convolution.
+- Pretrained features transfer: a linear probe wins with very little data, fine-tuning wins almost always, and training from scratch needs much more data.
+
+## Readings
+
+- **Required:** Simon Prince, [*Understanding Deep Learning*](https://udlbook.github.io/udlbook/), chapter 10 ("Convolutional networks") (about 1.5 hours): convolution, invariance and equivariance, receptive fields, downsampling and upsampling, with clear figures.
+- **Required:** Stanford CS231n, ["Convolutional Neural Networks"](https://cs231n.github.io/convolutional-networks/) notes (about 1 hour): layer shapes, im2col, and case studies of the classic architectures.
+- **Required:** He et al., ["Deep Residual Learning for Image Recognition"](https://arxiv.org/abs/1512.03385) (2015), sections 1, 3, and 4.1 (about 45 minutes).
+- **Required:** Liu et al., ["A ConvNet for the 2020s"](https://arxiv.org/abs/2201.03545) (2022), sections 1-2 (about 40 minutes): the step-by-step modernization of ResNet-50.
+- **Optional:** Dumoulin and Visin, ["A guide to convolution arithmetic for deep learning"](https://arxiv.org/abs/1603.07285) (2016): every combination of padding, stride, and dilation, and transposed convolutions, with diagrams.
+- **Optional:** Yosinski et al., ["How transferable are features in deep neural networks?"](https://arxiv.org/abs/1411.1792) (2014).
+- **Optional:** Zhang, ["Making Convolutional Networks Shift-Invariant Again"](https://arxiv.org/abs/1904.11486) (2019): aliasing from strides, and the anti-aliasing fix.
+
+## Tutor checkpoint
+
+<TutorCheckpoint />
+
+## Problem set
+
+Write your answers in `workspace/problems/04.06.md`.
+[Solutions](/units/04-deep-learning/06-convnets-solutions/) are on a separate page.
+
+**Problem 1 (convolution is the equivariant linear map).**
+Work with signals of length $n$ that wrap around (indices mod $n$), and let $T$ be the cyclic shift $(Tx)[i] = x[i - 1]$.
+(a) Show that circular cross-correlation $(w \star x)[i] = \sum_{u=0}^{n-1} w[u]\, x[i + u]$ commutes with $T$.
+(b) Conversely, let $A$ be any linear map with $AT = TA$. Show that $A$ is a circular cross-correlation with some kernel $w$. (Hint: look at what $A$ does to the unit vectors $e_j = T^j e_0$.)
+(c) Show that keeping every second entry, $(Sy)[i] = y[2i]$ for even $n$, does not commute with $T$, and find the relation between $S T^2$ and $S$.
+
+**Problem 2 (counting).**
+A $3 \times 3$ convolution maps a $128 \times 56 \times 56$ input to 256 channels with stride 1 and padding 1.
+(a) Find the output shape, the number of parameters (with biases), and the multiply-adds.
+(b) Repeat with stride 2.
+(c) Repeat for a depthwise-separable convolution (stride 1, no biases), and check the ratio $1/C_{\text{out}} + 1/k^2$.
+(d) A dense layer between the same input and output (stride 1) would have how many weights?
+
+**Problem 3 (small kernels).**
+(a) Show that two stacked $3 \times 3$ convolutions (stride 1) have a $5 \times 5$ receptive field, and that three have $7 \times 7$.
+(b) With $C$ channels throughout and no biases, compare the parameters of three $3 \times 3$ layers with one $7 \times 7$ layer.
+(c) Without nonlinearities between them, two stacked convolutions are a single convolution. Which one, and why does that make the ReLU between VGG's layers essential?
+
+**Problem 4 (receptive fields).**
+(a) Compute the receptive field and the jump after each layer of: $7 \times 7$ convolution with stride 2; $3 \times 3$ max pool with stride 2; four $3 \times 3$ convolutions with stride 1. (This is the start of a ResNet.)
+(b) Prove that $L$ layers of $3 \times 3$ convolutions with dilations $1, 2, 4, \dots, 2^{L-1}$ and stride 1 have receptive field $2^{L+1} - 1$.
+(c) How many stride-1 $3 \times 3$ layers would be needed to reach the same receptive field as in (b) with $L = 10$?
+
+**Problem 5 (output sizes).**
+(a) Derive the output size formula of section 3.
+(b) For stride 1 and odd $k$, which padding keeps the size unchanged? Why is "same" padding awkward for even $k$?
+(c) A $224 \times 224$ image goes through five layers that each halve the resolution with stride 2. What is the final size, and what is the total stride?
+
+**Problem 6 (im2col costs).**
+For the layer of problem 2(a), with a batch of 32 and float32 values:
+(a) How many bytes do the input and its im2col matrix take?
+(b) How many floating-point operations does the matrix product take?
+(c) The **arithmetic intensity** of a computation is its number of operations divided by the bytes it reads and writes. Compute it for the matrix product, counting the im2col matrix, the weights, and the output. What does a high intensity mean for how fast a GPU can run it? (Unit 7 develops this.)
+
+**Problem 7 (the backward pass).**
+Take a 1-D convolution with stride 1 and no padding: $y[i] = \sum_{u=0}^{k-1} w[u]\, x[i + u]$ for $i = 0, \dots, n - k$.
+(a) Derive $\partial L / \partial x[j]$ in terms of $g[i] = \partial L / \partial y[i]$, and show that it is a cross-correlation of $g$, padded with $k - 1$ zeros on each side, with the flipped kernel.
+(b) Derive $\partial L / \partial w[u]$, and show that it is a cross-correlation of $x$ with $g$.
+(c) For stride 2, show that the input gradient is the same computation applied to $g$ with a zero inserted between each pair of entries.
+
+**Problem 8 (transfer learning).**
+(a) Explain, in terms of bias and variance (lesson 01.10), why the linear probe beats training from scratch with 5 examples per class but loses with 100.
+(b) Why might a learning rate for the pretrained layers 10 times smaller than for the head help when the new task is very close to the pretraining task, and hurt when it is not?
+(c) You have a network pretrained on photographs and a few thousand labeled X-ray images. Describe the approach you would try first, and what you would check.
+
+**Problem 9 (Winograd, optional).**
+For a 3-tap filter $w$ and inputs $x_0, \dots, x_3$, the two outputs $y_0 = w_0 x_0 + w_1 x_1 + w_2 x_2$ and $y_1 = w_0 x_1 + w_1 x_2 + w_2 x_3$ take 6 multiplications.
+Verify that with
+
+$$
+\begin{aligned}
+m_1 &= (x_0 - x_2)\, w_0, & m_2 &= (x_1 + x_2) \cdot \tfrac12 (w_0 + w_1 + w_2), \\
+m_3 &= (x_2 - x_1) \cdot \tfrac12 (w_0 - w_1 + w_2), & m_4 &= (x_1 - x_3)\, w_2,
+\end{aligned}
+$$
+
+$y_0 = m_1 + m_2 + m_3$ and $y_1 = m_2 - m_3 - m_4$, using 4 multiplications once the filter terms are precomputed.
+Why is precomputing them worthwhile in a convolutional layer?
+
+## Lab
+
+<Lab dir="04.06-convnets" compute="Laptop CPU" hours={3} />
+
+You will compute a convolution with loops, as an explicit sparse matrix, and as one matrix multiplication with im2col, then write col2im and use it for the backward pass.
+You will check the receptive field formula against autograd and measure how strides break shift invariance.
+Then you will build depthwise-separable convolutions and the ResNet block, watch a small ResNet recognize shapes in positions it never saw while an MLP cannot, and transfer a pretrained network to new shapes with a linear probe and with fine-tuning.
+
+## Rabbit holes
+
+- **Anti-aliasing.**
+  Zhang (2019) blurs feature maps before subsampling, as signal processing prescribes, and makes CNNs much more stable under small shifts; Azulay and Weiss (2019) analyze why CNNs are not shift invariant in the first place.
+- **Group equivariant networks.**
+  Convolution builds in translations. Cohen and Welling (2016) generalize it to rotations and reflections, and the theory of geometric deep learning (Bronstein et al., 2021) derives CNNs, graph networks, and transformers from the symmetries of their inputs.
+- **Neural architecture search.**
+  EfficientNet's base network was found by search over architectures. The field has since become skeptical about how much search beats well-tuned hand design.
+- **Feature visualization.**
+  Optimize an input image to excite one unit, and you see what the unit detects (Olah et al., 2017); Unit 19 builds on this for interpretability.
+- **Self-supervised pretraining.**
+  The pretrained networks of section 7 needed labels. Contrastive learning (lesson 04.08) and masked image modeling learn transferable features without them.
+
+## External resources
+
+All free:
+
+- [3Blue1Brown, "But what is a convolution?"](https://www.youtube.com/watch?v=KuXjwB4LzSA): convolution from probability and image blurring to the FFT, with excellent animations.
+- [Stanford CS231n lecture videos (2017)](https://www.youtube.com/playlist?list=PL3FW7Lu3i5JvHM8ljYj-zLfQRF3EO8sYv): lectures 5 and 9 cover convolutional layers and the architectures of section 5.
+- [Vincent Dumoulin, convolution arithmetic animations](https://github.com/vdumoulin/conv_arithmetic): animated diagrams of padding, strides, dilation, and transposed convolutions.
+- [Distill, "Feature Visualization"](https://distill.pub/2017/feature-visualization/): what the units of a trained CNN respond to, layer by layer.
+- [Distill, "Deconvolution and Checkerboard Artifacts"](https://distill.pub/2016/deconv-checkerboard/): why transposed convolutions leave checkerboard patterns in generated images, and the fix.
+- [fast.ai, "Practical Deep Learning for Coders"](https://course.fast.ai/): a hands-on course built around fine-tuning pretrained CNNs, with many practical tricks.

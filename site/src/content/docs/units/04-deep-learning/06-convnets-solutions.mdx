@@ -1,0 +1,198 @@
+---
+title: 'Solutions: Convolutional networks'
+description: Worked solutions to the lesson 04.06 problem set.
+sidebar:
+  hidden: true
+---
+
+Solutions to the [lesson 04.06](/units/04-deep-learning/06-convnets/) problem set.
+Try each problem seriously before reading its solution; the point is the reasoning, not the answer.
+
+## Problem 1
+
+(a) For every $i$, with indices mod $n$,
+
+$$
+\begin{aligned}
+(w \star Tx)[i] &= \sum_u w[u]\, (Tx)[i + u] = \sum_u w[u]\, x[i + u - 1] \\
+&= (w \star x)[i - 1] = (T(w \star x))[i].
+\end{aligned}
+$$
+
+(b) Let $a = Ae_0$, the image of the first unit vector.
+Since $e_j = T^j e_0$ and $A$ commutes with $T$ (hence with every power of $T$),
+
+$$
+Ae_j = AT^je_0 = T^jAe_0 = T^ja, \quad\text{so}\quad (Ae_j)[i] = a[i - j].
+$$
+
+By linearity, for any $x = \sum_j x[j] e_j$,
+
+$$
+(Ax)[i] = \sum_j x[j]\, a[i - j] = \sum_u a[-u]\, x[i + u],
+$$
+
+substituting $j = i + u$.
+This is the circular cross-correlation with kernel $w[u] = a[-u \bmod n]$.
+The kernel is just the first column of $A$, read backwards: the whole map is determined by its response to one impulse.
+
+(c) $(STy)[i] = (Ty)[2i] = y[2i - 1]$, which reads only odd positions of $y$, while any shift of $Sy$ reads only even positions.
+Concretely, take $y = e_1$: then $Sy = 0$, so $T^mSy = 0$ for every $m$, but $STe_1 = Se_2 = e_1 \ne 0$ (in the half-length signal).
+So $ST$ is not $T^mS$ for any shift $m$.
+With two shifts, $(ST^2y)[i] = y[2i - 2] = (Sy)[i - 1]$, so $ST^2 = T'S$, where $T'$ is the shift of the half-length signal: shifting the input by 2 shifts the output by 1.
+
+## Problem 2
+
+(a) The output is $256 \times 56 \times 56$ (padding 1 keeps the size).
+Parameters: $256 \cdot 128 \cdot 9 + 256 = 295{,}168$.
+Multiply-adds: $256 \cdot 56 \cdot 56 \cdot 128 \cdot 9 = 924{,}844{,}032 \approx 925$ million, about 1.85 GFLOPs.
+
+(b) The output size is $\lfloor (56 + 2 - 2 - 1)/2 \rfloor + 1 = 28$, so the output is $256 \times 28 \times 28$.
+The parameters are unchanged, 295,168, and the multiply-adds fall by 4, to 231,211,008.
+
+(c) The depthwise layer has $128 \cdot 9 = 1{,}152$ parameters and costs $128 \cdot 56 \cdot 56 \cdot 9 = 3{,}612{,}672$ multiply-adds.
+The pointwise layer has $128 \cdot 256 = 32{,}768$ parameters and costs $256 \cdot 56 \cdot 56 \cdot 128 = 102{,}760{,}448$.
+In total, 33,920 parameters and 106,373,120 multiply-adds.
+The ratio of multiply-adds is $106{,}373{,}120 / 924{,}844{,}032 = 0.1150$, and $1/256 + 1/9 = 0.0039 + 0.1111 = 0.1150$, as predicted.
+
+(d) A dense layer from $128 \cdot 56 \cdot 56 = 401{,}408$ inputs to $256 \cdot 56 \cdot 56 = 802{,}816$ outputs has $401{,}408 \cdot 802{,}816 \approx 3.2 \times 10^{11}$ weights, about a million times as many as the convolution, and 1.3 terabytes in float32.
+
+## Problem 3
+
+(a) By the receptive field formula with no strides, each $3 \times 3$ layer adds $3 - 1 = 2$: two layers give $1 + 2 + 2 = 5$, three give 7.
+Directly: an output of the second layer sees 3 units of the first layer at offsets $-1, 0, 1$, each of which sees pixels at offsets $-1, 0, 1$ from its own position, so the pixels seen are at offsets $-2, \dots, 2$.
+
+(b) Three $3 \times 3$ layers: $3 \cdot 9C^2 = 27C^2$ weights.
+One $7 \times 7$ layer: $49C^2$.
+The stack uses 45% fewer parameters (and multiply-adds), and has two more nonlinearities.
+
+(c) For one channel, $y[i] = \sum_v w_2[v] \sum_u w_1[u]\, x[i + v + u] = \sum_t \big(\sum_{u + v = t} w_1[u] w_2[v]\big) x[i + t]$, so the stack is one convolution whose kernel $w[t] = \sum_{u + v = t} w_1[u]\, w_2[v]$ is the (true) convolution of the two kernels, of size 5 (and $5 \times 5$ in 2-D; with channels, the same holds with a sum over the middle channels).
+Without a nonlinearity, then, the stack can only represent some $5 \times 5$ convolutions, never anything a single linear layer could not.
+The ReLU between the layers is what makes depth add expressive power rather than only a factorization of one big linear map.
+
+## Problem 4
+
+(a) Using $r_\ell = r_{\ell - 1} + (k_\ell - 1) j_{\ell - 1}$ and $j_\ell = j_{\ell - 1} s_\ell$:
+
+| Layer | Receptive field | Jump |
+| --- | --- | --- |
+| input | 1 | 1 |
+| $7 \times 7$ conv, stride 2 | $1 + 6 \cdot 1 = 7$ | 2 |
+| $3 \times 3$ max pool, stride 2 | $7 + 2 \cdot 2 = 11$ | 4 |
+| $3 \times 3$ conv | $11 + 2 \cdot 4 = 19$ | 4 |
+| $3 \times 3$ conv | 27 | 4 |
+| $3 \times 3$ conv | 35 | 4 |
+| $3 \times 3$ conv | 43 | 4 |
+
+After only six layers, each unit sees a $43 \times 43$ region.
+
+(b) With stride 1 the jump stays 1, and layer $\ell$ has dilation $2^{\ell - 1}$, so it adds $(3 - 1) 2^{\ell - 1} = 2^\ell$.
+Then $r_L = 1 + \sum_{\ell = 1}^{L} 2^\ell = 1 + (2^{L+1} - 2) = 2^{L+1} - 1$.
+
+(c) For $L = 10$ the receptive field is $2^{11} - 1 = 2{,}047$.
+Undilated stride-1 $3 \times 3$ layers reach $2L' + 1$, so they would need $L' = 1{,}023$ layers.
+
+## Problem 5
+
+(a) With dilation $d$, a kernel of size $k$ covers $d(k - 1) + 1$ consecutive input positions.
+The padded input has length $n + 2p$, and the kernel can start at positions $0, s, 2s, \dots, ms$ as long as $ms + d(k - 1) + 1 \le n + 2p$.
+The largest such $m$ is $\lfloor (n + 2p - d(k - 1) - 1)/s \rfloor$, and the number of positions is that plus one.
+
+(b) With $s = d = 1$, the output size is $n + 2p - k + 1$, which equals $n$ when $p = (k - 1)/2$.
+For odd $k$ this is an integer, and the kernel is centered on its output pixel.
+For even $k$ it is a half-integer, so the padding has to be uneven (one more zero on one side), and the output is shifted by half a pixel relative to the input; repeated layers accumulate the shift.
+This is one reason kernels are almost always odd.
+
+(c) $224 \to 112 \to 56 \to 28 \to 14 \to 7$: the final map is $7 \times 7$, and the total stride is $2^5 = 32$.
+This is exactly the shape of the last feature map of a ResNet on a $224 \times 224$ image.
+
+## Problem 6
+
+(a) The input has $32 \cdot 128 \cdot 56 \cdot 56 = 12{,}845{,}056$ values, 51.4 MB.
+The im2col matrix has $C_{\text{in}} k^2 = 1{,}152$ rows and $56 \cdot 56 = 3{,}136$ columns per image, $32 \cdot 1{,}152 \cdot 3{,}136 = 115{,}605{,}504$ values, 462.4 MB, nine times the input.
+
+(b) Twice the multiply-adds: $2 \cdot 32 \cdot 924{,}844{,}032 \approx 5.92 \times 10^{10}$, about 59 GFLOP.
+
+(c) The weights are $256 \cdot 1{,}152 \cdot 4 = 1.18$ MB and the output $32 \cdot 256 \cdot 3{,}136 \cdot 4 = 102.8$ MB.
+Reading the im2col matrix and the weights and writing the output moves about 566.4 MB, so the intensity is $5.92 \times 10^{10} / 5.664 \times 10^8 \approx 105$ FLOP per byte.
+A processor can only run at its peak arithmetic rate if each byte it loads from memory feeds enough operations; modern GPUs need very roughly tens of FLOP per byte from main memory.
+At about 105, this layer is **compute-bound**: arithmetic, not memory traffic, limits its speed.
+Note that most of the traffic is the im2col matrix itself; implicit GEMM, which never writes it out, reads only the 51.4 MB input and raises the intensity to about 380.
+
+## Problem 7
+
+(a) Each $x[j]$ appears in $y[i]$ with coefficient $w[j - i]$ whenever $0 \le j - i \le k - 1$ (and $0 \le i \le n - k$), so
+
+$$
+\frac{\partial L}{\partial x[j]} = \sum_i g[i]\, w[j - i].
+$$
+
+Pad $g$ with $k - 1$ zeros on each side, $\tilde g[m] = g[m - (k - 1)]$ (zero outside the range of $g$), and flip the kernel, $w'[u] = w[k - 1 - u]$.
+Then
+
+$$
+(w' \star \tilde g)[j] = \sum_{u=0}^{k-1} w[k - 1 - u]\, g[j + u - (k - 1)] = \sum_i w[j - i]\, g[i],
+$$
+
+substituting $i = j + u - (k - 1)$.
+The padded $\tilde g$ has length $(n - k + 1) + 2(k - 1)$, so the result has length $n$, one entry per input.
+The input gradient is a "full" cross-correlation of the output gradient with the flipped kernel.
+
+(b) $\dfrac{\partial L}{\partial w[u]} = \displaystyle\sum_i g[i]\, x[i + u]$, for $u = 0, \dots, k - 1$: the cross-correlation of the input $x$ with the output gradient $g$ used as the kernel.
+In 2-D with channels, this is a sum over the batch and the positions, which im2col writes as the matrix product $\frac{\partial L}{\partial Y} X_{\text{col}}^\top$.
+
+(c) With stride 2, $y[i] = \sum_u w[u]\, x[2i + u]$, so $\partial L/\partial x[j] = \sum_i g[i]\, w[j - 2i]$.
+Define $\hat g$ by $\hat g[2i] = g[i]$ and $\hat g = 0$ at odd positions.
+Then $\sum_i g[i]\, w[j - 2i] = \sum_t \hat g[t]\, w[j - t]$, which is the formula of (a) with $\hat g$ in place of $g$.
+So the input gradient of a strided convolution is a stride-1 full convolution of the zero-stuffed gradient with the flipped kernel: a transposed convolution.
+(If the last input positions were not covered by any output, their gradient is zero, which corresponds to padding $\hat g$ with extra zeros at the end.)
+
+## Problem 8
+
+(a) Training from scratch has thousands of free parameters and 25 examples: very high variance, so it fits the training set perfectly and generalizes badly.
+The linear probe has only $32 \cdot 5 + 5 = 165$ parameters on top of fixed features: low variance, but a bias, because the features were learned for different shapes and some distinctions the new task needs may be weak or missing.
+With 5 examples per class the variance dominates, and the probe wins.
+With 100, the variance of the scratch model has fallen enough for its lower bias to pay off, while the probe's bias does not shrink with more data, so it plateaus (at 77% in the lab).
+Fine-tuning gets the best of both: it starts from the good features, which acts as a strong prior, and can still adapt them.
+
+(b) When the tasks are close, the pretrained features are already nearly right, and the main risk is damaging them.
+Early in fine-tuning the new head is random, so the gradients flowing into the backbone are large and noisy, and a high learning rate can distort good features before the head has learned to use them (a further fix is to train a linear probe first and then fine-tune from it).
+When the tasks differ, the features have to change, and a small learning rate on the backbone slows down exactly the adaptation that is needed, as in the lab.
+
+(c) A reasonable plan:
+
+- Start from the pretrained network, not from scratch: even for medical images, pretraining usually speeds up training and rarely hurts.
+- Match the input format: X-rays are grayscale, so repeat the channel three times, resize to the pretraining resolution, and use the pretraining normalization.
+- Fit a linear probe first, as a quick baseline and a sanity check of the pipeline, then fine-tune the whole network with a small learning rate, keeping batch normalization statistics frozen if batches are small.
+- Choose augmentations that make sense for the domain: small rotations and crops are fine, but color jitter is meaningless, and horizontal flips change anatomy (the heart is on the left).
+- Split the data by patient, not by image, so the same patient never appears in both training and validation; otherwise the validation score is inflated (lesson 03.07).
+- Check class balance, and evaluate with metrics suited to it, such as ROC AUC or sensitivity at a fixed specificity, not accuracy alone.
+
+## Problem 9
+
+Expanding,
+
+$$
+\begin{aligned}
+m_2 + m_3 &= \tfrac12\big[(x_1 + x_2)(w_0 + w_1 + w_2) + (x_2 - x_1)(w_0 - w_1 + w_2)\big] \\
+&= x_1 w_1 + x_2 w_0 + x_2 w_2,
+\end{aligned}
+$$
+
+since the terms $x_1 w_0$, $x_1 w_2$, and $x_2 w_1$ cancel.
+Adding $m_1 = x_0 w_0 - x_2 w_0$ gives $y_0 = x_0 w_0 + x_1 w_1 + x_2 w_2$.
+Similarly,
+
+$$
+\begin{aligned}
+m_2 - m_3 &= \tfrac12\big[(x_1 + x_2)(w_0 + w_1 + w_2) - (x_2 - x_1)(w_0 - w_1 + w_2)\big] \\
+&= x_1 w_0 + x_1 w_2 + x_2 w_1,
+\end{aligned}
+$$
+
+and subtracting $m_4 = x_1 w_2 - x_3 w_2$ gives $y_1 = x_1 w_0 + x_2 w_1 + x_3 w_2$.
+
+The filter terms $w_0$, $\frac{w_0 + w_1 + w_2}2$, $\frac{w_0 - w_1 + w_2}2$, and $w_2$ depend only on the weights, which are the same for every position of every image in the batch.
+They are computed once per filter, and their cost is spread over millions of outputs, so per pair of outputs only the 4 multiplications (and some additions on the inputs) remain, instead of 6.
+In 2-D, the same idea computes a $2 \times 2$ output block of a $3 \times 3$ convolution with 16 multiplications instead of 36.
+The price is extra additions and some loss of numerical accuracy, which grows for larger blocks.
