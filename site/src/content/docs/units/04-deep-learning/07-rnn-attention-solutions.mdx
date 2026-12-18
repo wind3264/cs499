@@ -1,0 +1,137 @@
+---
+title: 'Solutions: Recurrent networks and attention'
+description: Worked solutions to the lesson 04.07 problem set.
+sidebar:
+  hidden: true
+---
+
+Solutions to the [lesson 04.07](/units/04-deep-learning/07-rnn-attention/) problem set.
+Try each problem seriously before reading its solution; the point is the reasoning, not the answer.
+
+## Problem 1
+
+(a) The state $h_t$ affects the loss in two ways: directly, through the loss terms that read it (giving $g_t$), and through the next pre-activation $a_{t+1} = W_{xh} x_{t+1} + W_{hh} h_t + b$.
+By the chain rule,
+
+$$
+\delta_t = g_t + \Big(\frac{\partial a_{t+1}}{\partial h_t}\Big)^{\!\top} \frac{\partial L}{\partial a_{t+1}} = g_t + W_{hh}^\top \frac{\partial L}{\partial a_{t+1}},
+\qquad
+\frac{\partial L}{\partial a_{t+1}} = (1 - h_{t+1}^2) \odot \delta_{t+1},
+$$
+
+since $h_{t+1} = \tanh(a_{t+1})$ acts elementwise.
+At $t = T$ there is no next step, so $\delta_T = g_T$.
+The bias is added at every step, with derivative 1, so $\partial L / \partial b = \sum_{t=1}^{T} (1 - h_t^2) \odot \delta_t$.
+
+(b) The backward pass needs every $h_t$ (to compute $1 - h_t^2$ and the weight gradients), so it stores $T \cdot N \cdot H$ numbers, plus the inputs.
+Truncated BPTT only backpropagates within a chunk, so it needs $K \cdot N \cdot H$, independent of the length of the stream.
+
+(c) The output at time $t + 2K$ and the input at time $t$ are in different chunks, separated by at least one boundary where the gradient is stopped.
+So no gradient ever tells the network that storing the symbol at time $t$ would reduce the loss at time $t + 2K$.
+The hidden state can carry the information, since it is passed across boundaries, but the network would have to store it for some other reason, which gradient descent has no way to find.
+In practice, choose $K$ longer than the dependencies you care about.
+
+## Problem 2
+
+(a) The spectral norm is submultiplicative, $\lVert AB \rVert \le \lVert A \rVert \lVert B \rVert$, and $\lVert \operatorname{diag}(1 - h_s^2) \rVert = \max_i (1 - h_{s,i}^2) \le 1$.
+So each factor satisfies $\lVert \operatorname{diag}(1 - h_s^2) W_{hh} \rVert \le \lVert W_{hh} \rVert$, and the product of $T - t$ factors has norm at most $\lVert W_{hh} \rVert^{T - t}$.
+
+(b) For the linear RNN, $\partial h_s / \partial h_{s-1} = W$ at every step, so the product is $W^{T - t}$.
+Write $W = P \Lambda P^{-1}$ with $\Lambda$ diagonal. Then $W^n = P \Lambda^n P^{-1}$, so
+
+$$
+\rho(W)^n = \rho(W^n) \le \lVert W^n \rVert \le \lVert P \rVert \lVert P^{-1} \rVert\, \rho(W)^n,
+$$
+
+using that the spectral norm is at least the largest absolute eigenvalue.
+So $\lVert W^n \rVert$ grows or shrinks like $\rho(W)^n$, up to a constant factor: it vanishes if $\rho < 1$ and explodes if $\rho > 1$.
+
+(c) If $W$ is orthogonal, every power $W^n$ is orthogonal and has norm exactly 1, so in a linear RNN gradients neither vanish nor explode, at any distance.
+In a tanh RNN each step also multiplies by $\operatorname{diag}(1 - h_s^2)$, whose entries are strictly less than 1 whenever the state is nonzero.
+These factors still shrink the gradient at every step, so it vanishes anyway, only more slowly: in the lab, with an orthogonal $W_{hh}$, the gradient 60 steps back is $7 \times 10^{-8}$ of its value at the last step.
+
+## Problem 3
+
+Clipping rescales the gradient when its norm exceeds a threshold.
+It can only make gradients smaller, which is exactly what is needed when one exploding term dominates, and it keeps the direction, so training continues sensibly.
+It never makes a gradient larger, so it cannot restore contributions that have vanished.
+
+A vanishing gradient is not a small gradient overall.
+The gradient with respect to the weights is a sum of contributions, one for each pair of a loss term and an earlier step it depends on.
+The short-range contributions are of normal size, so the total gradient looks healthy; it is the long-range contributions that are tiny, by factors like $10^{-8}$.
+Even scaling the whole gradient up would not help, because it would scale the short-range terms too, and the long-range ones would still be lost among them.
+
+## Problem 4
+
+(a) After $n$ steps the value is multiplied by $f^n$, which reaches 0.01 when $n = \ln(0.01) / \ln f$:
+
+- $f = 0.5$: $n = 4.61 / 0.693 \approx 6.6$, so about 7 steps;
+- $f = 0.731$: $n = 4.61 / 0.313 \approx 14.7$, so about 15 steps;
+- $f = 0.953$: $n = 4.61 / 0.048 \approx 96$ steps.
+
+(b) To learn to keep its forget gate high, the network needs a gradient that says remembering helps, and that gradient comes from distant loss terms, through the cell path.
+If the forget gates start near 0.5, the gradient along that path decays like $0.5^n$, so the signal that would teach the network to remember is itself vanishing: a chicken-and-egg problem.
+Starting the gates near 1 makes the long-range gradient present from the beginning, so the network can learn which things to forget instead of having to discover remembering.
+
+(c) The gates depend on $h_{t-1} = o_{t-1} \odot \tanh(c_{t-1})$, so the full Jacobian is
+
+$$
+\frac{\partial c_t}{\partial c_{t-1}} = \operatorname{diag}(f_t) + \Big(\operatorname{diag}(c_{t-1}) \frac{\partial f_t}{\partial h_{t-1}} + \operatorname{diag}(g_t) \frac{\partial i_t}{\partial h_{t-1}} + \operatorname{diag}(i_t) \frac{\partial g_t}{\partial h_{t-1}}\Big) \frac{\partial h_{t-1}}{\partial c_{t-1}}.
+$$
+
+The ignored term goes through the recurrent weight matrices and the derivatives of the sigmoid and tanh, like a vanilla RNN step, so products of it can vanish.
+But the gradient over many steps is a sum over paths, and one of them stays on the cell state the whole way, contributing $\prod_s \operatorname{diag}(f_s)$.
+The other paths vanishing does not remove this one, so as long as the forget gates are near 1, long-range gradients survive.
+
+## Problem 5
+
+A vanilla RNN cell has $W_{ih}$ ($H \times D$), $W_{hh}$ ($H \times H$), and two biases of size $H$: $512 \cdot 512 + 512 \cdot 512 + 2 \cdot 512 = 525{,}312$ parameters.
+An LSTM has four such blocks: $4 \cdot 525{,}312 = 2{,}101{,}248$.
+A GRU has three: $3 \cdot 525{,}312 = 1{,}575{,}936$.
+
+One step for a single sequence costs one multiply-add per weight: $H(D + H) = 524{,}288$ for the RNN, $2{,}097{,}152$ for the LSTM, and $1{,}572{,}864$ for the GRU, plus a few elementwise operations per hidden unit.
+
+## Problem 6
+
+(a) With $z_t = 1$, $h_t = 0 \cdot n_t + 1 \cdot h_{t-1} = h_{t-1}$: the state is copied unchanged.
+With $z_t = 0$, $h_t = n_t$, and with $r_t = 0$ the candidate is $n_t = \tanh(W_n x_t + b_n)$ (in PyTorch's version, the reset gate also removes the bias of the hidden term), which depends only on the current input: the state is reset.
+
+(b) Along the direct path, $\partial h_t / \partial h_{t-1} = \operatorname{diag}(z_t)$, with no weight matrix and no squashing derivative, just like the LSTM's $\operatorname{diag}(f_t)$ along its cell path.
+The difference is that the GRU ties keeping and writing together: it keeps a fraction $z_t$ of the old state and writes a fraction $1 - z_t$ of the new one, while the LSTM's forget and input gates are independent, so it can keep everything and write something new at the same time.
+
+## Problem 7
+
+(a) Additive attention computes $W_k h_j$ for every position ($LAH$ multiply-adds), $W_q s$ once ($AH$), and then $v^\top \tanh(\cdot)$ for every position ($LA$), about $LAH + AH + LA$ in total.
+Dot-product attention computes $s^\top h_j$ for every position: $LH$.
+The keys $W_k h_j$ do not depend on the decoder state, so they can be computed once per input sequence and reused at every decoder step, leaving $AH + LA$ per step (plus the additions).
+
+(b) If all scores are equal, every weight is $1/L$, and the context is $\frac1L \sum_j h_j$, the mean.
+If score $j$ exceeds every other by at least $\Delta$, then $\alpha_j = 1/(1 + \sum_{k \ne j} e^{e_k - e_j}) \ge 1/(1 + (L - 1)e^{-\Delta})$, which tends to 1 as $\Delta$ grows, so the context tends to $h_j$: a hard lookup.
+
+(c) By independence, $\mathbb{E}[q^\top k] = \sum_i \mathbb{E}[q_i]\,\mathbb{E}[k_i] = 0$, and the terms $q_i k_i$ are independent with variance $\mathbb{E}[q_i^2]\,\mathbb{E}[k_i^2] = 1$, so $\operatorname{Var}(q^\top k) = d$.
+The scores therefore have standard deviation $\sqrt d$, and as $d$ grows the largest score is far above the others, so the softmax becomes nearly one-hot.
+A nearly one-hot softmax has nearly zero gradient (lesson 04.02's saturation problem again), so learning slows down.
+Dividing the scores by $\sqrt d$ restores variance 1 for every $d$.
+
+## Problem 8
+
+(a) Let the first token be A with probability 0.6 and B with 0.4.
+After A, both tokens have probability 0.5; after B, A has probability 0.9 and B 0.1.
+Greedy decoding picks A first, then gets a sequence of probability $0.6 \cdot 0.5 = 0.3$.
+The best sequence is BA, with $0.4 \cdot 0.9 = 0.36$.
+Beam search with $k = 2$ keeps both A and B after the first step, then scores AA (0.3), AB (0.3), BA (0.36), and BB (0.04), and finds BA.
+
+(b) There are $V^m$ sequences.
+Beam search scores $V$ candidates at the first step and $kV$ at each later step, $V + (m - 1)kV \approx mkV$ in total, linear rather than exponential in $m$.
+
+(c) During training, the decoder always conditions on correct previous tokens; at test time it conditions on its own, possibly wrong, predictions, a distribution of inputs it was never trained on.
+Errors can compound: one wrong token leads to an unusual context, which leads to more errors.
+In practice a well-trained model's predictions are usually right, so most of the contexts it sees at test time look like training contexts, and the mismatch matters mostly after a mistake.
+
+## Problem 9
+
+In an RNN, $h_t$ needs $h_{t-1}$, so the forward pass has $T$ steps that must run one after another, each a small matrix-vector product.
+In a self-attention layer, the queries, keys, and values of all positions are computed at once with large matrix multiplications, and all positions attend at the same time, so the critical path is a constant number of operations, independent of $T$ (or logarithmic, counting the sums).
+During training, the whole target sequence is known in advance (teacher forcing), so a transformer computes all positions in parallel and keeps a GPU busy, while an RNN must loop over time.
+During generation, each token depends on the previous one, so both models produce tokens one at a time, and the transformer's advantage disappears; worse, its cost per token grows with the length of the text, while an RNN's stays constant.
+This is why the new recurrent architectures aim to be parallel in training and recurrent in generation.

@@ -1,0 +1,384 @@
+---
+title: Recurrent networks and the origin of attention
+description: Recurrent networks and backpropagation through time, why gradients vanish and explode over long sequences, LSTMs and GRUs, sequence-to-sequence models with teacher forcing, and the attention mechanism of Bahdanau and Luong that led to the transformer.
+sidebar:
+  label: 04.07 Recurrent networks and attention
+lesson:
+  id: '04.07'
+  hours: 5
+  accurateAsOf: '2026-12-17'
+  prereqs:
+    hard: ['04.01', '04.02']
+    soft: ['01.02', '04.03', '04.05']
+  subskills:
+    - The recurrent network as a deep network with weights shared across time
+    - Deriving backpropagation through time, and what truncation gives up
+    - Why gradients vanish or explode over long sequences, and the fixes for each
+    - The LSTM and GRU equations, and why gating keeps gradients alive
+    - Sequence-to-sequence models, teacher forcing, exposure bias, and decoding
+    - Bahdanau and Luong attention as a soft, differentiable lookup
+    - Why attention replaced recurrence, and what recurrence still offers
+---
+
+import TutorCheckpoint from '../../../../components/TutorCheckpoint.astro';
+import Lab from '../../../../components/Lab.astro';
+
+## Why this matters
+
+Text, speech, music, and time series are sequences, and their length varies.
+A network that reads a sentence has to handle three words or three hundred with the same weights, and the meaning of a word can depend on something said much earlier.
+From about 2014 to 2017, the answer was the recurrent neural network (RNN): read the sequence one element at a time, and carry a hidden state forward that summarizes everything seen so far.
+Google's production translation system of 2016 was a stack of recurrent networks.
+
+This lesson matters for transformers, even though transformers replaced RNNs.
+Attention was invented in 2014 to fix one specific weakness of recurrent translation models: they had to squeeze a whole sentence into one fixed-size vector.
+The transformer (Unit 5) is what you get when you keep the attention and drop the recurrence, and its design choices make most sense as answers to the problems you will see here: gradients that vanish over long distances, and computation that cannot be parallelized over time.
+Recurrence has also come back, in a new form: state-space models and linear RNNs such as Mamba and RWKV are trained in parallel like transformers but generate text with a fixed-size state like an RNN.
+
+**Buzzword decoder.**
+
+- **Recurrent neural network (RNN):** a network applied once per sequence element, with a **hidden state** passed from each step to the next.
+- **Backpropagation through time (BPTT):** backpropagation on the network unrolled over the steps of the sequence. **Truncated** BPTT only backpropagates a fixed number of steps.
+- **Vanishing and exploding gradients:** gradients that shrink or grow exponentially as they are carried back over many steps.
+- **LSTM and GRU:** recurrent cells with **gates**, learned values between 0 and 1 that control what is kept, written, and read.
+- **Sequence to sequence (seq2seq), encoder-decoder:** one network reads the input sequence and another writes the output sequence.
+- **Teacher forcing:** training the decoder by feeding it the correct previous output token instead of its own prediction. **Exposure bias** is the mismatch this creates at test time.
+- **Greedy decoding, beam search:** ways of generating an output sequence, by taking the most likely token at each step or by keeping several candidate sequences.
+- **Attention:** computing, at each output step, a weighted average of the input representations, with weights given by how well each one matches the current query.
+
+## 1. Recurrent networks
+
+A vanilla RNN reads inputs $x_1, \dots, x_T$ and updates a hidden state $h_t \in \mathbb{R}^H$:
+
+$$
+h_t = \tanh(W_{xh} x_t + W_{hh} h_{t-1} + b), \qquad h_0 = 0 \text{ (usually)}.
+$$
+
+An output, when one is needed, is read off the hidden state, for example $\hat y_t = W_{hy} h_t$.
+The same three weight matrices are used at every step, so the number of parameters does not depend on the length of the sequence, just as the weights of a convolution do not depend on the size of the image (lesson 04.06).
+An RNN is weight sharing across time.
+
+**Unrolling.**
+Writing out the computation for a sequence of length $T$ gives a feedforward network with $T$ layers, one per step, in which every layer has the same weights and also receives an input.
+This view explains both how to train an RNN (backpropagate through the unrolled network) and its main problem (it is a very deep network).
+
+**Shapes of tasks.**
+The same recurrence serves several kinds of task:
+
+- **many to one**: read a whole sequence, then classify it from the last hidden state (sentiment of a review; the adding problem in the lab);
+- **many to many, aligned**: one output per input (tagging each word with its part of speech);
+- **language modeling**: at each step, predict the next element, $p(x_{t+1} \mid x_1, \dots, x_t)$, and generate text by sampling a token and feeding it back in. Karpathy's character-level RNNs, which learned to write plausible Shakespeare and Linux source code one character at a time, made this famous in 2015;
+- **sequence to sequence**: read one sequence, then write another of a different length (translation; section 5).
+
+Compared with a 1-D convolution, which only sees a fixed window, an RNN's hidden state can in principle carry information from arbitrarily far back.
+Whether it actually learns to is the subject of section 3.
+
+## 2. Backpropagation through time
+
+Write $a_t = W_{xh} x_t + W_{hh} h_{t-1} + b$, so $h_t = \tanh(a_t)$, and let the loss $L$ be a sum of terms that read the hidden states, for example one per step.
+Define $g_t = \partial L / \partial h_t$ counting only the loss terms that read $h_t$ directly, and $\delta_t$ as the total gradient with respect to $h_t$, which also includes everything that flows back through $h_{t+1}, h_{t+2}, \dots$.
+
+Since $h_t$ affects the loss directly and through $a_{t+1} = \dots + W_{hh} h_t$,
+
+$$
+\delta_T = g_T, \qquad \delta_t = g_t + W_{hh}^\top \big((1 - h_{t+1}^2) \odot \delta_{t+1}\big) \quad (t < T),
+$$
+
+using $\tanh'(a) = 1 - \tanh(a)^2$.
+This is the backward pass: start at the last step and walk back, carrying $\delta$.
+At each step, the gradient with respect to the pre-activation is $(1 - h_t^2) \odot \delta_t$, and because the same weights are used at every step, their gradients are sums over time:
+
+$$
+\frac{\partial L}{\partial W_{hh}} = \sum_{t=1}^{T} \big((1 - h_t^2) \odot \delta_t\big) h_{t-1}^\top, \qquad
+\frac{\partial L}{\partial W_{xh}} = \sum_{t=1}^{T} \big((1 - h_t^2) \odot \delta_t\big) x_t^\top.
+$$
+
+The lab implements exactly this and checks it against autograd.
+
+**Cost.**
+The backward pass needs every hidden state of the forward pass, so memory grows linearly with $T$, and the $T$ steps must run one after another in both directions.
+**Truncated BPTT** handles very long sequences by cutting them into chunks of $K$ steps: the hidden state is carried forward from one chunk to the next, but the gradient is stopped at the chunk boundary (with `.detach()` in PyTorch).
+This bounds the memory, at a price: no gradient ever connects events more than $K$ steps apart, so the network cannot learn dependencies longer than that, except by accident.
+
+## 3. Vanishing and exploding gradients
+
+How much does the last state depend on an early one?
+By the chain rule, the Jacobian from $h_t$ to $h_T$ is a product of one factor per step:
+
+$$
+\frac{\partial h_T}{\partial h_t} = \prod_{s = t + 1}^{T} \frac{\partial h_s}{\partial h_{s-1}} = \prod_{s = t + 1}^{T} \operatorname{diag}(1 - h_s^2)\, W_{hh}.
+$$
+
+Each factor has norm at most $\lVert W_{hh} \rVert$ (the largest singular value), because $0 \le 1 - h_s^2 \le 1$.
+So if $\lVert W_{hh} \rVert < 1$, the gradient from step $T$ back to step $t$ shrinks at least as fast as $\lVert W_{hh} \rVert^{T - t}$: exponentially in the distance.
+If $W_{hh}$ is large and the tanh is not saturated, the product can instead grow exponentially.
+This analysis is due to Hochreiter (1991) and Bengio, Simard, and Frasconi (1994); Pascanu, Mikolov, and Bengio (2013) give a clear modern treatment.
+
+The lab measures it.
+With 32 hidden units, an orthogonal $W_{hh}$ (all singular values 1) multiplied by a scale factor, and random inputs, the gradient of a fixed projection of $h_{60}$ with respect to earlier states, relative to its value at $h_{60}$ itself, is:
+
+| Scale of $W_{hh}$ | 10 steps back | 30 steps back | 60 steps back |
+| --- | --- | --- | --- |
+| 0.5 | $1.5 \times 10^{-4}$ | $3.6 \times 10^{-12}$ | 0 (underflow) |
+| 0.9 | $3.0 \times 10^{-2}$ | $2.4 \times 10^{-5}$ | $5.8 \times 10^{-10}$ |
+| 1.0 | $6.7 \times 10^{-2}$ | $2.7 \times 10^{-4}$ | $6.9 \times 10^{-8}$ |
+| 1.5 | 0.94 | 0.56 | 1.5 |
+| 3.0 | 20 | $5.7 \times 10^{3}$ | $4.1 \times 10^{7}$ |
+
+Even at scale 1, where $W_{hh}$ preserves lengths exactly, the derivative of tanh shrinks every step, and the gradient falls by a factor of ten every few steps.
+At scale 1.5 the growth of $W_{hh}$ and the shrinking from saturated tanh units roughly balance in this run; at scale 3 the gradient explodes.
+
+**What each problem does.**
+Exploding gradients make training unstable: one large gradient throws the weights far away.
+Clipping the gradient norm (lesson 04.05) fixes this cheaply, and it was introduced for exactly this reason.
+Vanishing gradients are worse, because nothing visibly goes wrong.
+The gradient of the loss is a sum of contributions from every distance, and the contributions from distant steps are so small that they are lost among the nearby ones.
+The network then learns short-range patterns and never discovers long-range ones, even though the architecture could represent them.
+Clipping cannot help, since there is nothing to clip.
+Careful initialization (orthogonal or identity recurrent weights) delays the problem but does not remove it, because the tanh derivative still shrinks the gradient.
+The real fix is to change the architecture.
+
+## 4. Gated cells: LSTM and GRU
+
+**The LSTM.**
+Hochreiter and Schmidhuber (1997) designed the long short-term memory (LSTM) cell around one idea: give the network a memory that is updated by *adding* to it, so that information, and gradient, can pass through many steps unchanged.
+The modern LSTM, with the forget gate added by Gers, Schmidhuber, and Cummins (2000), keeps two vectors, a cell state $c_t$ and a hidden state $h_t$, and computes four quantities from the input and the previous hidden state:
+
+$$
+\begin{aligned}
+i_t &= \sigma(W_i x_t + U_i h_{t-1} + b_i) && \text{input gate: how much to write}\\
+f_t &= \sigma(W_f x_t + U_f h_{t-1} + b_f) && \text{forget gate: how much to keep}\\
+o_t &= \sigma(W_o x_t + U_o h_{t-1} + b_o) && \text{output gate: how much to show}\\
+g_t &= \tanh(W_g x_t + U_g h_{t-1} + b_g) && \text{candidate values to write}\\
+c_t &= f_t \odot c_{t-1} + i_t \odot g_t\\
+h_t &= o_t \odot \tanh(c_t).
+\end{aligned}
+$$
+
+Here $\sigma$ is the logistic sigmoid, so every gate is a vector of numbers between 0 and 1, and $\odot$ is elementwise multiplication.
+
+**Why it works.**
+Along the cell state, ignoring the dependence of the gates on earlier states, $\partial c_t / \partial c_{t-1} = \operatorname{diag}(f_t)$, and so
+
+$$
+\frac{\partial c_T}{\partial c_t} \approx \prod_{s = t + 1}^{T} \operatorname{diag}(f_s).
+$$
+
+There is no weight matrix and no squashing derivative in this product, only the forget gates, which the network controls.
+When a cell needs to remember something, it learns to keep its forget gate near 1, and both the value and its gradient survive for as long as needed.
+This is the same idea as the residual connection of lesson 04.03, $x_{\ell+1} = x_\ell + F(x_\ell)$: an additive path that the gradient can travel without being repeatedly multiplied.
+The connection is historical as well as mathematical: highway networks (Srivastava et al., 2015) brought LSTM-style gates to feedforward networks, and residual networks were their simplification.
+
+A standard trick is to initialize the forget gate's bias to 1 or more, so that cells start out remembering (Jozefowicz et al., 2015): with bias $b$, an untrained forget gate is about $\sigma(b)$, and information decays like $\sigma(b)^{T - t}$ (problem 4).
+
+**The GRU.**
+The gated recurrent unit of Cho et al. (2014) merges the cell and hidden state and uses two gates:
+
+$$
+\begin{aligned}
+r_t &= \sigma(W_r x_t + U_r h_{t-1} + b_r) && \text{reset gate}\\
+z_t &= \sigma(W_z x_t + U_z h_{t-1} + b_z) && \text{update gate}\\
+n_t &= \tanh\big(W_n x_t + r_t \odot (U_n h_{t-1}) + b_n\big) && \text{candidate state}\\
+h_t &= (1 - z_t) \odot n_t + z_t \odot h_{t-1}.
+\end{aligned}
+$$
+
+The update gate interpolates between keeping the old state ($z_t = 1$) and replacing it with the candidate ($z_t = 0$), playing the role of the LSTM's forget and input gates together; the reset gate decides how much of the old state the candidate may use.
+(This is PyTorch's version, which applies $r_t$ after multiplying by $U_n$; the original paper applies it before. The difference is minor but matters when matching implementations, as the lab does.)
+A GRU has three blocks of weights against the LSTM's four, and in comparisons the two usually perform similarly (Chung et al., 2014; Jozefowicz et al., 2015).
+
+**The adding problem.**
+Hochreiter and Schmidhuber's adding problem tests long-range memory directly.
+Each of $T$ steps has a random value in $[0, 1)$ and a marker; exactly two steps are marked, one in each half of the sequence, and the target is the sum of the two marked values.
+The network must notice the first marked value, remember it while reading many unmarked ones, and add the second.
+Always predicting the average, 1, gives a mean squared error of $2/12 \approx 0.167$, the variance of a sum of two uniform values.
+In the lab, after 400 training steps with 32 hidden units:
+
+| Sequence length $T$ | Vanilla RNN | GRU | LSTM |
+| --- | --- | --- | --- |
+| 20 | 0.109 | 0.001 | 0.001 |
+| 50 | 0.176 | 0.001 | 0.010 |
+| 100 | 0.157 | 0.001 | 0.155 |
+
+The vanilla RNN stays near the baseline (it learns a little at length 20), while the GRU solves every length.
+The LSTM is less consistent at this training budget: with 300 steps it solved the problem in only one of five runs with different seeds at lengths 30 and 50, while the GRU solved all of them.
+Trained for 1,500 steps instead of 300, the LSTM solved length 30 for both seeds tried.
+Gated cells can sit on a long plateau before the loss starts to fall, and "can learn long-range dependencies" does not mean "learns them quickly".
+
+## 5. Sequence to sequence
+
+Translation needs an output sequence whose length and word order differ from the input's.
+Sutskever, Vinyals, and Le (2014) and Cho et al. (2014) solved this with two recurrent networks.
+The **encoder** reads the source sequence and produces a summary, its final hidden state.
+The **decoder** is a language model conditioned on that summary: it starts from the summary and generates the target one token at a time, each step receiving the previous output token, until it produces an end-of-sequence token.
+The model defines $p(y_1, \dots, y_m \mid x) = \prod_t p(y_t \mid y_1, \dots, y_{t-1}, x)$ and is trained to maximize the log-likelihood of the correct translations, which is the sum of cross-entropies over the target positions.
+
+**Teacher forcing.**
+During training, the decoder's input at step $t$ is the *correct* token $y_{t-1}$, not the model's own prediction.
+This makes training stable and fast, since every step learns from the right context even when the model is still bad, and each position's loss is just a classification loss.
+It also creates a mismatch, called **exposure bias**: at test time the decoder reads its own predictions, a situation it never saw during training, and one early mistake can put it in unfamiliar territory where it makes more.
+Scheduled sampling (Bengio et al., 2015) mixes in the model's own predictions during training; in practice, teacher forcing remains the standard, and it is exactly how language models are pretrained (Unit 6).
+
+**Decoding.**
+**Greedy decoding** takes the most likely token at each step.
+It can miss the most likely *sequence*, because a token that looks best now may lead to poor continuations.
+**Beam search** keeps the $k$ most likely partial sequences (by total log-probability) at each step, extends each by every possible token, and keeps the best $k$ of the results; with $k$ around 4 to 10 it was the standard for translation.
+
+**The bottleneck.**
+The decoder sees the input only through one fixed-size vector, whether the input has 5 words or 50.
+Sutskever et al. found that their model translated better when the *source* sentence was fed in reversed, which puts the first source words close to the first target words and shortens the paths the gradient has to travel.
+That trick is a symptom: a fixed-size summary carried through many recurrent steps loses information about long inputs.
+The lab measures this on the task of reversing a sequence of digits, using a bidirectional GRU encoder (one GRU reads left to right, another right to left, and their states are concatenated) and a GRU decoder:
+
+The table gives the fraction of output sequences that are entirely correct after 600 training steps, with the fraction of correct digits in parentheses:
+
+| Length $L$ | No attention | Additive attention | Dot-product attention |
+| --- | --- | --- | --- |
+| 6 | 88% (96%) | 100% (100%) | 99% (100%) |
+| 12 | 2% (53%) | 100% (100%) | 98% (99%) |
+| 20 | 0% (28%) | 97% (99%) | 94% (97%) |
+
+Without attention, accuracy collapses as the sequences get longer.
+
+## 6. Attention
+
+Bahdanau, Cho, and Bengio (2014) removed the bottleneck.
+Keep *all* the encoder states $h_1, \dots, h_L$, one per source position, and let the decoder look back at them at every step.
+At output step $t$, with decoder state $s$:
+
+1. score each source position against the decoder state: $e_j = \operatorname{score}(s, h_j)$;
+2. turn the scores into weights that sum to 1: $\alpha_j = \exp(e_j) / \sum_{k} \exp(e_k)$;
+3. compute the **context vector** $c_t = \sum_j \alpha_j h_j$, an average of the source states weighted by relevance, and use it, together with $s$, to update the decoder and predict the next token.
+
+Bahdanau et al. scored with a small neural network, now called **additive attention**:
+
+$$
+\operatorname{score}(s, h_j) = v^\top \tanh(W_q s + W_k h_j).
+$$
+
+Luong, Pham, and Manning (2015) compared simpler scores, including the **dot product** $s^\top h_j$ and the bilinear form $s^\top W h_j$, and found the cheap ones work as well.
+The dot product is what transformers use.
+
+**Attention as a soft lookup.**
+Think of the source states as a table of entries.
+The decoder state is a **query**; each source state serves as a **key**, which the query is compared with, and as a **value**, which is what gets returned.
+A dictionary lookup returns the value of the one key that matches; attention returns an average of all the values, weighted by how well each key matches.
+Because the weights come from a softmax, the whole operation is differentiable, and the network learns what to look for by gradient descent.
+The transformer makes this explicit, with separate learned projections for queries, keys, and values (Unit 5).
+
+**Alignment.**
+The weights $\alpha$ show where the decoder looks.
+In translation they trace out a soft alignment between source and target words, mostly diagonal, with crossings where the languages order words differently; Bahdanau et al.'s paper is titled "jointly learning to align and translate".
+In the lab's reversal task, output step $t$ needs source position $L - 1 - t$, and the trained model's attention concentrates there.
+With $L = 12$, the most heavily weighted source position is exactly $L - 1 - t$ in 91% of output steps; at step 3, for example, 53% of the weight is on position 8 and most of the rest on its two neighbors.
+No one told the model where to look: the alignment emerges from training on the reversal task alone.
+
+**Why it works.**
+Attention gives every output a direct path to every input, of length one, instead of a path through many recurrent steps.
+The gradient from an output to a relevant input no longer has to survive a long product of Jacobians, and the decoder no longer has to rely on a single summary vector.
+The cost is computing $L$ scores at each of the $m$ output steps, $O(Lm)$ in total, cheap for sentences.
+
+**From here to the transformer.**
+Attention was added on top of recurrence, but it was doing the hard work.
+Vaswani et al. (2017), in "Attention Is All You Need", dropped the recurrence entirely: every position of a sequence attends to every other position of the same sequence (**self-attention**), with dot-product scores scaled by $1/\sqrt{d}$.
+Without recurrence, all positions of a training sequence can be processed at once instead of one after another, which suits GPUs far better and is the main reason transformers displaced RNNs.
+What was lost is the RNN's fixed-size state: a transformer generating text must look back at every earlier token, so its cost per generated token grows with the length of the text.
+Recent recurrent architectures such as Mamba (Gu and Dao, 2023) and RWKV aim to get both: recurrences that are linear in the state, so they can be computed in parallel over a training sequence, with a fixed-size state when generating.
+
+## Summary
+
+- An RNN applies the same cell at every step and carries a hidden state forward. Unrolled, it is a deep feedforward network with shared weights, trained by backpropagation through time; truncating BPTT bounds memory but also the dependencies that can be learned.
+- The gradient from step $T$ back to step $t$ is a product of $T - t$ Jacobians $\operatorname{diag}(1 - h_s^2) W_{hh}$, so it shrinks or grows exponentially with the distance. Clipping fixes explosion; vanishing needs a different architecture.
+- LSTMs and GRUs add a gated, additive memory path whose Jacobian is a product of gates the network controls, so information and gradients can survive many steps. In the lab, a GRU solves the adding problem at length 100 while a vanilla RNN fails at length 20.
+- Sequence-to-sequence models encode the input and decode the output one token at a time, trained with teacher forcing and decoded greedily or with beam search. A single summary vector is a bottleneck that fails on long inputs.
+- Attention lets each decoder step take a softmax-weighted average of all encoder states, scored by an additive network (Bahdanau) or a dot product (Luong). It is a soft, differentiable lookup with a direct path from every output to every input, and the transformer is built from it.
+
+## Readings
+
+- **Required:** Christopher Olah, ["Understanding LSTM Networks"](https://colah.github.io/posts/2015-08-Understanding-LSTMs/) (2015) (about 30 minutes): the clearest diagrams of the LSTM's gates.
+- **Required:** Andrej Karpathy, ["The Unreasonable Effectiveness of Recurrent Neural Networks"](https://karpathy.github.io/2015/05/21/rnn-effectiveness/) (2015) (about 40 minutes): character-level language models, with samples and visualizations of what individual units track.
+- **Required:** Bahdanau, Cho, and Bengio, ["Neural Machine Translation by Jointly Learning to Align and Translate"](https://arxiv.org/abs/1409.0473) (2014), sections 1-3 and the alignment figures in section 5 (about 45 minutes).
+- **Optional:** Pascanu, Mikolov, and Bengio, ["On the difficulty of training recurrent neural networks"](https://arxiv.org/abs/1211.5063) (2013), sections 1-3: the vanishing and exploding gradient analysis, and gradient clipping.
+- **Optional:** Zhang, Lipton, Li, and Smola, [*Dive into Deep Learning*](https://d2l.ai/), the chapters on recurrent networks, sequence-to-sequence learning, and attention: the same material with runnable code.
+- **Optional:** Luong, Pham, and Manning, ["Effective Approaches to Attention-based Neural Machine Translation"](https://arxiv.org/abs/1508.04025) (2015).
+
+## Tutor checkpoint
+
+<TutorCheckpoint />
+
+## Problem set
+
+Write your answers in `workspace/problems/04.07.md`.
+[Solutions](/units/04-deep-learning/07-rnn-attention-solutions/) are on a separate page.
+
+**Problem 1 (BPTT).**
+(a) Derive the backward recursion for $\delta_t$ in section 2, and the formula for $\partial L / \partial b$.
+(b) How much memory does BPTT need for a sequence of length $T$ with batch size $N$ and hidden size $H$, counting only stored hidden states? What does truncated BPTT with chunks of $K$ steps need?
+(c) With truncation at $K$ steps, the network is trained on a stream in which a symbol at time $t$ determines the correct output at time $t + 2K$. Explain why the network is unlikely to learn this, even though its hidden state could carry the information.
+
+**Problem 2 (the vanishing bound).**
+(a) Prove that $\lVert \partial h_T / \partial h_t \rVert \le \lVert W_{hh} \rVert^{T - t}$, where $\lVert \cdot \rVert$ is the spectral norm.
+(b) For the linear RNN $h_t = W h_{t-1} + U x_t$ with $W$ diagonalizable, show that $\partial h_T / \partial h_t = W^{T - t}$ and that its size grows or shrinks like $\rho(W)^{T - t}$, where $\rho$ is the spectral radius.
+(c) Why does an orthogonal $W_{hh}$ prevent vanishing gradients in a linear RNN but not in a tanh RNN?
+
+**Problem 3 (clipping).**
+Explain why gradient clipping fixes exploding gradients but cannot fix vanishing ones.
+Then explain why a vanishing gradient does not show up as a small total gradient norm.
+
+**Problem 4 (forget gates).**
+(a) An LSTM cell keeps its forget gate at a constant value $f$. After how many steps has a stored value decayed to 1% of its original size, for $f = 0.5$, $\sigma(1) \approx 0.731$, and $\sigma(3) \approx 0.953$?
+(b) Why does initializing the forget-gate bias to 1 or more help learning, when the network could learn the bias anyway?
+(c) The approximation $\partial c_t / \partial c_{t-1} \approx \operatorname{diag}(f_t)$ ignores the paths through the gates. Write the term it ignores, and say why it does not reintroduce the vanishing problem in practice.
+
+**Problem 5 (counting parameters).**
+With input size $D = 512$ and hidden size $H = 512$, and PyTorch's layout (two bias vectors per block), count the parameters of a vanilla RNN cell, an LSTM cell, and a GRU cell.
+How many multiply-adds does one step of each take for a batch of one?
+
+**Problem 6 (the GRU).**
+(a) Show that with $z_t = 1$ the GRU copies its state, and with $z_t = 0$ and $r_t = 0$ the new state depends only on the current input.
+(b) Compute $\partial h_t / \partial h_{t-1}$ along the direct path through $z_t \odot h_{t-1}$, and compare it with the LSTM's cell path.
+
+**Problem 7 (attention).**
+(a) Count the multiply-adds needed to score $L$ encoder states of size $H$ against one decoder state of size $H$ with additive attention (attention size $A$) and with dot-product attention. Which part of the additive computation can be shared across all decoder steps?
+(b) Show that if all scores are equal, the context is the mean of the values, and if one score is much larger than the others, the context is approximately that position's value.
+(c) Let the entries of $q, k \in \mathbb{R}^d$ be independent with mean 0 and variance 1. Find the mean and variance of $q^\top k$. What happens to the softmax as $d$ grows, and how does dividing the scores by $\sqrt{d}$ help? (Transformers do this; Unit 5.)
+
+**Problem 8 (decoding).**
+(a) Construct a two-step example, with a vocabulary of two tokens, where greedy decoding does not find the most likely sequence but beam search with $k = 2$ does.
+(b) How many sequences of length $m$ over a vocabulary of size $V$ are there, and how many candidates does beam search with width $k$ score in total?
+(c) Explain exposure bias in your own words, and why a model trained with teacher forcing can still decode well in practice.
+
+**Problem 9 (parallelism).**
+For a sequence of length $T$, compare how many steps must run one after another (the critical path) in the forward pass of an RNN and of a self-attention layer.
+Why does this matter more for training than for generating text one token at a time?
+
+## Lab
+
+<Lab dir="04.07-rnn" compute="Laptop CPU" hours={3} />
+
+You will write a vanilla RNN and backpropagation through time by hand, and measure vanishing and exploding gradients directly.
+You will implement LSTM and GRU cells that match PyTorch's exactly, and watch a GRU solve the adding problem that defeats a vanilla RNN.
+Finally, you will train a sequence-to-sequence model with teacher forcing, write greedy decoding and both kinds of attention, and see the attention weights trace the alignment between input and output.
+
+## Rabbit holes
+
+- **Linear recurrences and state-space models.**
+  S4 (Gu et al., 2021) and Mamba (Gu and Dao, 2023) use recurrences that are linear in the state, which can be computed for a whole sequence with a parallel scan or a convolution, and which handle very long sequences. Orvieto et al. (2023) show that a carefully parametrized linear RNN matches them.
+- **Neural Turing machines and memory networks.**
+  Before the transformer, attention was also used to read and write an external memory (Graves et al., 2014; the Distill article below).
+- **Echo state networks.**
+  Fix a random recurrent network near the edge of stability and train only the output layer; the "reservoir" view of RNNs as dynamical systems.
+- **WaveNet and temporal convolutions.**
+  Dilated causal convolutions (lesson 04.06) model audio and other sequences without recurrence, and Bai et al. (2018) argue they often match RNNs.
+- **Pointer networks.**
+  Use the attention weights themselves as the output distribution, to point at input positions; this solves problems like sorting and convex hulls (Vinyals et al., 2015).
+
+## External resources
+
+All free:
+
+- [Andrej Karpathy, min-char-rnn](https://gist.github.com/karpathy/d4dee566867f8291f086): a complete character-level RNN with BPTT in about 100 lines of NumPy, the code behind the reading above.
+- [Stanford CS224n lecture videos (2021)](https://www.youtube.com/playlist?list=PLoROMvodv4rOSH4v6133s9LFPRHjEmbmJ): lectures 5 to 7 cover language models, RNNs, LSTMs, seq2seq, and attention for translation.
+- [Jay Alammar, "Visualizing A Neural Machine Translation Model"](https://jalammar.github.io/visualizing-neural-machine-translation-mechanics-of-seq2seq-models-with-attention/): animated diagrams of seq2seq with attention, step by step.
+- [Distill, "Attention and Augmented Recurrent Neural Networks"](https://distill.pub/2016/augmented-rnns/): attention, neural Turing machines, and adaptive computation, with interactive figures.
+- [PyTorch tutorial, "Translation with a Sequence to Sequence Network and Attention"](https://docs.pytorch.org/tutorials/intermediate/seq2seq_translation_tutorial.html): a small French-English translator with Bahdanau attention, trainable on a laptop.
